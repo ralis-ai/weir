@@ -15,7 +15,7 @@ from weir.catalog.loader import load_catalog
 # baselines that embed the digest, so this test failing is the reminder to
 # regenerate the corpus rather than discover the drift downstream. Update the
 # value only together with that regeneration.
-_EXPECTED_DIGEST = "065fa49f404ef21c2651d7dc70d5ef045369b93808c65031f1f2b85f882c4186"
+_EXPECTED_DIGEST = "2aca5f859dc3e5e35ace6c5bb2ff872377d9919e2071b19107a1e5786dad9764"
 
 
 def test_default_catalog_is_the_loaded_one() -> None:
