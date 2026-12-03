@@ -63,6 +63,17 @@
   ([docs/inventory.md](docs/inventory.md)).
 
 ### Fixed
+- **`weir scan` reads nested OpenTelemetry attribute values** (`weir-scan`).
+  Content recorded as the OpenTelemetry GenAI semantic conventions allow, as
+  a structured value (an array or kvlist at any depth, in camelCase or
+  snake_case wrappers) or as bytes, is now read for the flow scan as the JSON
+  it records, the same as content held as a JSON string. Previously only a
+  string was read, so such a trace read as missing content and its flows
+  were not checked. The key scan now decodes a span's bytes value as UTF-8
+  text, as it already did in log records. A message part that records only
+  its `type` (any other member null or unset) counts as content not
+  recorded, and content the scan cannot read (nested past 64 levels, past
+  100,000 values, an unknown wrapper or malformed) is never passed as clean.
 - **`weir scan` reads span attributes in both camelCase and snake_case
   value wrappers** (`weir-scan`). An OTLP/JSON export written with the
   original protobuf field names (`string_value`, `array_value`,

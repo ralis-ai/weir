@@ -79,8 +79,20 @@ An export may hold traces,
 logs or both, in one file, with camelCase or snake_case (proto field name)
 structural keys. Attribute values are read from both the camelCase OTLP/JSON
 wrappers (`stringValue`, ...) and the snake_case spellings (`string_value`,
-...) in spans and log records alike. In a log record a bytes value is
-decoded and scanned when it is UTF-8 text.
+...) in spans and log records alike, a structured value (an array or
+kvlist) at every depth, and a bytes value decoded and scanned when it is
+UTF-8 text.
+
+The flow scan reads each step's content attribute (`gen_ai.input.messages`,
+`gen_ai.output.messages`, `gen_ai.tool.call.arguments` and
+`gen_ai.tool.call.result`) as a JSON string, or as the OpenTelemetry GenAI
+semantic conventions record it, as a structured value, read as the JSON it
+records, or bytes holding UTF-8 text. A message part that records only its
+`type`, any other member null or unset (its content redacted or kept
+elsewhere), counts as content not recorded (`missing_content`), and
+content in a shape the scan cannot read counts as `unparseable_content`
+(see [contract](contract.md)): either way the step is left out of
+verdict-eligible coverage, never read as clean.
 
 Each check is a rule, and a rule is a short JSON file naming a source, a
 destination and a match mode ([bundled
@@ -163,9 +175,10 @@ Any that can export OpenTelemetry spans to a file.
   (`data in 1 batch not scanned`) instead of reporting them clean. So are
   input lines that are not valid JSON, lines or top-level array members
   that decode to something other than an object, span or log-record data
-  in a shape the scan cannot read, such as a span that fails to decode, a
-  span value in a `bytesValue` or `bytes_value` wrapper, or
-  log-record bytes that are not UTF-8 (`1 value not scanned`), and so is
+  in a shape the scan cannot read, such as a span that fails to decode,
+  bytes that are not UTF-8, or a value nested more than 64 levels deep or
+  past the first 100,000 values of one attribute value
+  (`1 value not scanned`), and so is
   a field OTLP does not define that holds anything but `null` or an empty
   string, list or object, at any level from the `resourceSpans` or
   `resourceLogs` element down to an attribute value, and a string escaped
