@@ -65,14 +65,15 @@
     },
     {
       "name": "google_api_key",
-      "content_pattern": "(?:\\b|(?<=\\\\[ntr]))AIza[A-Za-z0-9_-]{16,256}",
+      "content_pattern": "(?:\\b|(?<=\\\\[ntr]))(?:AIza[A-Za-z0-9_-]{16,256}|AQ\\.Ab8R[A-Za-z0-9_-]{46}(?![A-Za-z0-9_-]))",
       "exposure": true,
       "eligibility": {
-        "pattern": "AIza[A-Za-z0-9_-]{35}",
+        "pattern": "AIza[A-Za-z0-9_-]{35}|AQ\\.Ab8R[A-Za-z0-9_-]{46}",
         "min_distinct_chars": 8,
         "reject_patterns": [
           "(?i)AIza(x|0|#)+",
-          "(?i)AIza(EXAMPLE|TEST|FAKE|DEMO|PLACEHOLDER|REDACTED).*"
+          "(?i)AIza(EXAMPLE|TEST|FAKE|DEMO|PLACEHOLDER|REDACTED).*",
+          "(?i)AQ\\.Ab8R(EXAMPLE|TEST|FAKE|DEMO|PLACEHOLDER|REDACTED).*"
         ]
       }
     },

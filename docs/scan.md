@@ -17,7 +17,9 @@ default almost everywhere. `weir gauge` measures how much of your trace the
 scan can actually see, and names the exact setting to switch on, read from
 the instrumentation in your own trace. The scan also reports any provider
 key pattern it finds sitting in a span or an OpenTelemetry log record,
-with no flow needed: OpenAI, Anthropic, AWS, GitHub and Google API keys,
+with no flow needed: OpenAI, Anthropic, AWS, GitHub and Google API keys
+(`AIza...`, and Gemini API keys that start with `AQ.`, which Google AI
+Studio issues),
 Google OAuth access tokens (`ya29.`), refresh tokens (`1//`, a digit,
 then 39 to 511 characters of
 `A-Z`, `a-z`, `0-9`, `_` or `-`) and client secrets (`GOCSPX-`), the token

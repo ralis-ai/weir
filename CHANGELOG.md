@@ -3,6 +3,20 @@
 ## [Unreleased]
 
 ### Added
+- **Gemini API keys that start with `AQ.` are now detected** (`weir-scan`).
+  Google AI Studio issues Gemini API keys in this form beside the `AIza`
+  one: `AQ.`, a fixed four-character marker, then 46 characters of
+  `A-Z`, `a-z`, `0-9`, `_` or `-`. `weir scan` reports one as
+  `google_api_key` wherever it reads text, bare in a span attribute, a log
+  body or a URL as well as in a `key=value` assignment, and prints it as
+  `AQ.` and its last four characters. A value one character longer or
+  shorter, with another marker, or glued to a longer token is not one.
+  Before, such a key was reported clean unless it sat in a `key=value`
+  assignment, and then only in the review queue.
+- **weir-run plants Gemini API keys that start with `AQ.`** (`weir-run`).
+  The new shape `google-aq` is `AQ.Ab8R` and 46 random letters and digits,
+  a key weir's catalog judges as `google_api_key`, so a flow can be tested
+  with both forms of Google key (`google` is still `AIza` + 35).
 - **`weir statusline guard`: a command guard for Claude Code** (`weir-scan`).
   A `PreToolUse` command hook for the Bash tool. Before Claude Code runs a
   Bash call, the guard lexes `tool_input.command` into its simple commands and

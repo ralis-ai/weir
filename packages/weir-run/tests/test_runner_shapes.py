@@ -32,6 +32,7 @@ CLASS_OF_SHAPE = {
     "anthropic": "anthropic_api_key",
     "github": "github_token",
     "google": "google_api_key",
+    "google-aq": "google_api_key",
     "aws-access-key-id": "aws_access_key_id",
 }
 

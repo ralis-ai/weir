@@ -19,17 +19,22 @@ from weir.catalog.structure_classes import STRUCTURE_CLASSES
 # Every bundled class's literal head, most specific first. The display shows
 # this head before `...last4`, so it must never reach into the secret body,
 # which for OpenAI, Anthropic and Google keys itself contains '-' and '_'.
+# A Google `AQ.` key shows `AQ.` only: its fixed marker after that would make
+# the shown head a run of 6 or more characters of every such key.
 _CLASS_HEAD = re.compile(
-    r"sk-ant-(?:api|admin)[0-9]{2}-|sk-ant-|sk-(?:proj|svcacct)-|sk-|ghp_|AKIA|ASIA|AIza"
+    r"sk-ant-(?:api|admin)[0-9]{2}-|sk-ant-|sk-(?:proj|svcacct)-|sk-|ghp_|AKIA|ASIA|AIza|AQ\."
 )
 _FALLBACK_HEAD_LEN = 4
 _SEPARATORS = "-_"
+# A class head longer than 4 characters with no separator to cut at: the
+# marker after `AQ.` is the same in every such key, so it is no entropy.
+_FIXED_HEAD = re.compile(r"AQ\.Ab8R")
 _PREFIX_WINDOW = 16
 
 
 def class_prefix(value: str) -> str:
     """The class-identifying head of a value: the bundled class's literal
-    prefix ("sk-proj-", "sk-ant-api03-", "ghp_", "AKIA", "AIza", ...), never
+    prefix ("sk-proj-", "sk-ant-api03-", "ghp_", "AKIA", "AIza", "AQ.", ...), never
     any character of the body after it. A value with no known head yields its
     first 4 characters.
 
@@ -72,20 +77,24 @@ def assignment_prefix(key_text: str) -> str:
 
 
 def _floor_prefix(value: str) -> str:
-    """The head `min_distinct_chars` strips before counting: everything
-    through the last separator in the first 16 characters, or the first 4
-    when there is none.
+    """The head `min_distinct_chars` strips before counting: a fixed head
+    (`_FIXED_HEAD`) when the value opens with one, else everything through
+    the last separator in the first 16 characters, or the first 4 when there
+    is none.
 
     ponytail: a heuristic, not catalog data, and deliberately not
     `class_prefix`: it may reach into the body, which is harmless for a count
     but not for a display. It yields "sk-proj-", "sk-ant-api03-" and "ghp_"
-    for the separator-bearing shapes and a 4-character stub for AKIA/AIza,
-    which is every bundled class - PROVIDED the class's literal prefix carries
-    a separator within the window; a class with a longer separator-free
-    prefix would need a wider window. Also assumes `value` has already
-    cleared a length floor: on a very short string this returns the whole
-    thing.
+    for the separator-bearing shapes, a 4-character stub for AKIA/AIza and
+    "AQ.Ab8R" from `_FIXED_HEAD`, which is every bundled class - PROVIDED the
+    class's literal prefix carries a separator within the window; any other
+    class with a longer separator-free prefix needs a `_FIXED_HEAD` entry.
+    Also assumes `value` has already cleared a length floor: on a very short
+    string this returns the whole thing.
     """
+    fixed = _FIXED_HEAD.match(value)
+    if fixed is not None:
+        return fixed.group(0)
     head = value[:_PREFIX_WINDOW]
     cut = max((i for i, ch in enumerate(head) if ch in _SEPARATORS), default=-1)
     return value[: cut + 1] if cut >= 0 else value[:4]

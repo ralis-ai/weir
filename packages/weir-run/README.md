@@ -172,6 +172,7 @@ by. No value ever contains `FAKE`, `TEST`, `EXAMPLE`, `DEMO`,
 | `anthropic` | `sk-ant-api03-` + 93 |
 | `github` | `ghp_` + 36 |
 | `google` | `AIza` + 35 |
+| `google-aq` | `AQ.Ab8R` + 46, the Gemini API key form Google AI Studio issues |
 | `aws-access-key-id` | `AKIA` + 16 of `[A-Z0-9]` |
 
 Values come from the CSPRNG, fresh each run. `--seed N` swaps in a

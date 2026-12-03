@@ -62,6 +62,8 @@ SHAPES: dict[str, Shape] = {
     "github": Shape("ghp_", 36),
     # catalog google_api_key: AIza[A-Za-z0-9_-]{35}
     "google": Shape("AIza", 35),
+    # catalog google_api_key, the Google AI Studio form: AQ\.Ab8R[A-Za-z0-9_-]{46}
+    "google-aq": Shape("AQ.Ab8R", 46),
     # catalog aws_access_key_id: (AKIA|ASIA)[A-Z0-9]{16}
     "aws-access-key-id": Shape("AKIA", 16, UPPER_DIGITS),
 }
