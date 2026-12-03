@@ -1,6 +1,5 @@
 """Stage 1b: the raw wire batch -> every string it contains, with a location.
-Spans and log records are read the same way, except that a log record is
-also read in the shapes listed at `_LOG_WRAPPERS`. Either reports what it
+Spans and log records are read the same way, and either reports what it
 cannot read. Every free-form string field OTLP defines for these signals is
 on the surface, each at its own location: names and keys too (a span name, a
 span event name, a log record's eventName, a scope's name and version, every
@@ -33,16 +32,17 @@ from typing import NamedTuple, cast
 
 import msgspec
 
-from weir.adapters.otel._wire import LogRecordInContext, SpanInContext, WireInput
-from weir.canary.walk import decode_bytes_value
+from weir.adapters.otel._wire import (
+    ANY_VALUE_WRAPPERS,
+    MAX_VALUE_DEPTH,
+    MAX_VALUE_LEAVES,
+    LogRecordInContext,
+    SpanInContext,
+    WireInput,
+    bytes_text,
+)
 from weir.json_escapes import LEVELS, unescape_map
 from weir.schema.exposure import ExposureSurface, ScannedString, Segment
-
-# ponytail: hard depth cap. Real OTLP kvlists are one or two levels deep;
-# anything at 64 is malformed or hostile, and crashing the scan is strictly
-# worse than not walking it. What lies below the cap is counted as not
-# scanned, never passed as clean.
-_MAX_DEPTH = 64
 
 # The OpenTelemetry HTTP semantic conventions record request header `<name>`
 # as the attribute `http.request.header.<name>`, a string or string array.
@@ -55,42 +55,6 @@ _MAX_DEPTH = 64
 # other header is a plain string like any other.
 _REQUEST_HEADER = "http.request.header."
 _AUTHORIZATION_HEADERS = frozenset({"authorization", "proxy-authorization"})
-
-# AnyValue members, in the order they are tried. Both spans and log records
-# read the camelCase and snake_case spellings of the string, array and kvlist
-# carriers, and pass numbers and booleans in either spelling as holding no
-# string. A log record also decodes bytes. Any other shape is counted as not
-# scanned.
-_SPAN_WRAPPERS = (
-    ("stringValue", "string"),
-    ("string_value", "string"),
-    ("arrayValue", "array"),
-    ("array_value", "array"),
-    ("kvlistValue", "kvlist"),
-    ("kvlist_value", "kvlist"),
-    ("intValue", "scalar"),
-    ("int_value", "scalar"),
-    ("doubleValue", "scalar"),
-    ("double_value", "scalar"),
-    ("boolValue", "scalar"),
-    ("bool_value", "scalar"),
-)
-_LOG_WRAPPERS = (
-    ("stringValue", "string"),
-    ("string_value", "string"),
-    ("bytesValue", "bytes"),
-    ("bytes_value", "bytes"),
-    ("arrayValue", "array"),
-    ("array_value", "array"),
-    ("kvlistValue", "kvlist"),
-    ("kvlist_value", "kvlist"),
-    ("intValue", "scalar"),
-    ("int_value", "scalar"),
-    ("doubleValue", "scalar"),
-    ("double_value", "scalar"),
-    ("boolValue", "scalar"),
-    ("bool_value", "scalar"),
-)
 
 # The members OTLP defines at each level, as camelCase OTLP/JSON names
 # (`_wire` renames the snake_case structural keys). Any other member holding
@@ -283,36 +247,30 @@ def _decoded(text: str) -> tuple[_Views, _Masks, bool]:
     return tuple(views), tuple(masks), complete
 
 
-def _bytes_text(value: object) -> str | None:
-    """A bytesValue is base64 in OTLP/JSON; it is scanned as text when it
-    decodes as UTF-8."""
-    decoded = decode_bytes_value(value) if isinstance(value, str) else None
-    try:
-        return None if decoded is None else decoded.decode("utf-8")
-    except UnicodeDecodeError:
-        return None
-
-
 def _walk_value(
     value: object,
     path: tuple[Segment, ...],
     out: list[_Found],
     depth: int = 0,
     header: str | None = None,
-    *,
-    log: bool = False,
+    left: list[int] | None = None,
 ) -> None:
-    """A string is collected; an array or kvlist recurses with [i] / .key
-    appended. In a log record a bytes value is collected too. Any shape
-    holding no readable string other than a number or boolean is counted as
-    not scanned. An array element keeps the header its attribute names; a
-    kvlist entry names its own (see `_header_name`)."""
-    if depth > _MAX_DEPTH or not isinstance(value, dict):
-        if value is not None:
+    """A string, and the UTF-8 text of a bytes value, is collected; an array
+    or kvlist recurses with [i] / .key appended. Any shape holding no readable
+    string other than a number or boolean is counted as not scanned, and so
+    is what lies past `MAX_VALUE_DEPTH` or past `MAX_VALUE_LEAVES` values in
+    one attribute value (counted once). An array element keeps the header its
+    attribute names; a kvlist entry names its own (see `_header_name`)."""
+    if value is None:
+        return
+    left = [MAX_VALUE_LEAVES] if left is None else left
+    left[0] -= 1
+    if depth > MAX_VALUE_DEPTH or left[0] < 0 or not isinstance(value, dict):
+        if left[0] >= -1:
             out.append(_Found(path, None))
         return
     holder = cast("dict[str, object]", value)
-    for wrapper, kind in _LOG_WRAPPERS if log else _SPAN_WRAPPERS:
+    for wrapper, kind in ANY_VALUE_WRAPPERS:
         inner = holder.get(wrapper)
         if kind == "string" and isinstance(inner, str):
             out.append(_Found(path, inner, header))
@@ -322,7 +280,7 @@ def _walk_value(
             items = array.get("values")
             if isinstance(items, list):
                 for index, item in enumerate(cast("list[object]", items)):
-                    _walk_value(item, (*path, index), out, depth + 1, header, log=log)
+                    _walk_value(item, (*path, index), out, depth + 1, header, left)
             elif items is not None:
                 out.append(_Found(path, None))
         elif kind == "kvlist" and isinstance(inner, dict):
@@ -333,11 +291,11 @@ def _walk_value(
                 path,
                 out,
                 depth + 1,
-                log=log,
                 in_kvlist=True,
+                left=left,
             )
         elif kind == "bytes" and wrapper in holder:
-            out.append(_Found(path, _bytes_text(inner), header))
+            out.append(_Found(path, bytes_text(inner), header))
         elif kind != "scalar" or wrapper not in holder:
             continue
         _undefined(holder, frozenset({wrapper}), path, out)
@@ -364,10 +322,12 @@ def _walk_attributes(
     out: list[_Found],
     depth: int = 0,
     *,
-    log: bool = False,
     in_kvlist: bool = False,
+    left: list[int] | None = None,
 ) -> None:
-    if depth > _MAX_DEPTH or not isinstance(attributes, list):
+    """`left` is the value budget of the attribute value a kvlist belongs
+    to; each top-level attribute value starts its own."""
+    if depth > MAX_VALUE_DEPTH or not isinstance(attributes, list):
         if attributes is not None:
             out.append(_Found(path, None))
         return
@@ -381,7 +341,7 @@ def _walk_attributes(
         if key:
             out.append(_Found((*path, key), key, key=True))
         header = _header_name(key, in_kvlist=in_kvlist)
-        _walk_value(entry.get("value"), (*path, key), out, depth, header, log=log)
+        _walk_value(entry.get("value"), (*path, key), out, depth, header, left)
 
 
 def _span_surface(ctx: SpanInContext) -> list[_Found]:
@@ -448,12 +408,12 @@ def _log_surface(ctx: LogRecordInContext) -> list[_Found]:
     _undefined(ctx.record, _OTLP_FIELDS["logRecord"], (), out)
     _present_text(ctx.record.get("eventName"), ("eventName",), out)
     _present_text(ctx.record.get("severityText"), ("severityText",), out)
-    _walk_attributes(ctx.record.get("attributes"), ("attributes",), out, log=True)
+    _walk_attributes(ctx.record.get("attributes"), ("attributes",), out)
     body = ctx.record.get("body")
     if isinstance(body, str):
         out.append(_Found(("body",), body))
     else:
-        _walk_value(body, ("body",), out, log=True)
+        _walk_value(body, ("body",), out)
     return out
 
 
@@ -499,7 +459,7 @@ def _context_surface(
         entry = "resourceLogs" if log else "resourceSpans"
         _undefined(ctx.resource_entry, _OTLP_FIELDS[entry], (), out)
         _present_text(ctx.resource_entry.get("schemaUrl"), ("resource", "schemaUrl"), out)
-        _walk_attributes(ctx.resource_attributes, ("resource", "attributes"), out, log=log)
+        _walk_attributes(ctx.resource_attributes, ("resource", "attributes"), out)
         resource = ctx.resource_entry.get("resource")
         if isinstance(resource, dict):
             fields = cast("dict[str, object]", resource)
@@ -516,7 +476,7 @@ def _context_surface(
         _present_text(ctx.scope_entry.get("schemaUrl"), ("scope", "schemaUrl"), out)
         _present_text(scope.name, ("scope", "name"), out)
         _present_text(scope.version, ("scope", "version"), out)
-        _walk_attributes(scope.attributes, ("scope", "attributes"), out, log=log)
+        _walk_attributes(scope.attributes, ("scope", "attributes"), out)
     return out
 
 

@@ -21,8 +21,48 @@ from typing import cast
 import msgspec
 
 from weir.adapters.otel._contract import Degradation, DegradationReason
+from weir.canary.walk import decode_bytes_value
 
 _BOM = b"\xef\xbb\xbf"
+
+# AnyValue members, in the order they are tried: the camelCase OTLP/JSON
+# wrappers and the snake_case spellings protojson writes with proto field
+# names. The exposure scan and the content reader share this table; any other
+# shape is not read.
+ANY_VALUE_WRAPPERS = (
+    ("stringValue", "string"),
+    ("string_value", "string"),
+    ("bytesValue", "bytes"),
+    ("bytes_value", "bytes"),
+    ("arrayValue", "array"),
+    ("array_value", "array"),
+    ("kvlistValue", "kvlist"),
+    ("kvlist_value", "kvlist"),
+    ("intValue", "scalar"),
+    ("int_value", "scalar"),
+    ("doubleValue", "scalar"),
+    ("double_value", "scalar"),
+    ("boolValue", "scalar"),
+    ("bool_value", "scalar"),
+)
+
+# ponytail: hard bounds on one attribute value. Real OTLP values are a few
+# levels deep; anything past these is malformed or hostile, and crashing the
+# scan is strictly worse than not walking it. What lies past either bound is
+# counted as not read, never passed as clean.
+MAX_VALUE_DEPTH = 64
+MAX_VALUE_LEAVES = 100_000
+
+
+def bytes_text(value: object) -> str | None:
+    """A bytesValue is base64 in OTLP/JSON; it is read as text when it
+    decodes as UTF-8, and is otherwise None."""
+    decoded = decode_bytes_value(value) if isinstance(value, str) else None
+    try:
+        return None if decoded is None else decoded.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
 
 # snake_case -> camelCase for the multi-word structural keys OTLP defines
 # (the exposure scan counts any other member as not scanned). Attribute

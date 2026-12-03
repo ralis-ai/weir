@@ -18,7 +18,15 @@ from typing import cast
 import msgspec
 
 from weir.adapters.otel._contract import Degradation, DegradationReason
-from weir.adapters.otel._wire import SpanInContext, WireInput, WireSpan
+from weir.adapters.otel._wire import (
+    ANY_VALUE_WRAPPERS,
+    MAX_VALUE_DEPTH,
+    MAX_VALUE_LEAVES,
+    SpanInContext,
+    WireInput,
+    WireSpan,
+    bytes_text,
+)
 from weir.schema.dialect import DIALECT_REGISTRY, OTEL_GENAI_1_42_0, DialectProfile
 from weir.schema.trace import (
     SCHEMA_VERSION,
@@ -72,12 +80,97 @@ def attr_str(attributes: list[dict[str, object]], key: str) -> str | None:
         entry = cast("dict[str, object]", raw_entry)
         if entry.get("key") == key:
             value = entry.get("value")
-            if isinstance(value, dict):
-                s = cast("dict[str, object]", value).get("stringValue")
-                if isinstance(s, str):
+            holder = cast("dict[str, object]", value) if isinstance(value, dict) else {}
+            for wrapper, kind in ANY_VALUE_WRAPPERS:
+                s = holder.get(wrapper)
+                if kind == "string" and isinstance(s, str):
                     return s
             return None
     return None
+
+
+class _Unreadable(Exception):
+    """A content value in a shape the content reader does not read."""
+
+
+def _holds_other(fields: dict[str, object], member: str) -> bool:
+    """Whether a member besides `member` holds data (anything but null or an
+    empty string, list or object)."""
+    return any(v is not None and v not in ("", [], {}) for k, v in fields.items() if k != member)
+
+
+def _plain(value: object, depth: int, left: list[int]) -> object:
+    """One AnyValue as the JSON value it records: a kvlist is an object, an
+    array a list, bytes the UTF-8 text they hold, an absent or empty value
+    null. The exposure scan's wrappers and bounds; anything else raises."""
+    if value is None:
+        return None
+    left[0] -= 1
+    if depth > MAX_VALUE_DEPTH or left[0] < 0 or not isinstance(value, dict):
+        raise _Unreadable
+    holder = cast("dict[str, object]", value)
+    wrapper, kind = next(((w, k) for w, k in ANY_VALUE_WRAPPERS if w in holder), ("", ""))
+    inner = holder.get(wrapper)
+    if _holds_other(holder, wrapper):
+        raise _Unreadable
+    if not wrapper or kind == "scalar" or (kind == "string" and isinstance(inner, str)):
+        return inner
+    if kind == "bytes" and (text := bytes_text(inner)) is not None:
+        return text
+    if kind not in ("array", "kvlist") or not isinstance(inner, dict):
+        raise _Unreadable
+    container = cast("dict[str, object]", inner)
+    raw_items: object = container.get("values") or []
+    if not isinstance(raw_items, list) or _holds_other(container, "values"):
+        raise _Unreadable
+    items = cast("list[object]", raw_items)
+    if kind == "array":
+        return [_plain(item, depth + 1, left) for item in items]
+    plain: dict[str, object] = {}
+    for raw in items:
+        entry = cast("dict[str, object]", raw) if isinstance(raw, dict) else {}
+        key, item = entry.get("key"), entry.get("value")
+        if not isinstance(key, str) or key in plain or set(entry) - {"key", "value"}:
+            raise _Unreadable
+        plain[key] = _plain(item, depth + 1, left)
+    return plain
+
+
+def attr_content(attributes: list[dict[str, object]], key: str) -> tuple[str | None, bool]:
+    """(text, read) of a content attribute. A string is its text as written;
+    a structured value (OpenTelemetry GenAI content recorded as an array or
+    kvlist, at any depth) is the JSON it records; bytes are their UTF-8 text.
+    (None, True) when absent or empty, (None, False) when not readable."""
+    for raw_entry in cast("list[object]", attributes):
+        entry = cast("dict[str, object]", raw_entry) if isinstance(raw_entry, dict) else {}
+        if entry.get("key") == key:
+            try:
+                plain = _plain(entry.get("value"), 0, [MAX_VALUE_LEAVES])
+            except _Unreadable:
+                return None, False
+            if plain is None or isinstance(plain, str):
+                return plain, True
+            return json.dumps(plain, ensure_ascii=False), True
+    return None, True
+
+
+def has_part_without_content(text: str) -> bool:
+    """Whether GenAI message content (a list of messages, each holding its
+    `parts`) has a part recording only its `type`, any other member null (its
+    content redacted or offloaded): that content is not recorded."""
+    try:
+        messages: object = json.loads(text)
+    except (ValueError, RecursionError):
+        return False
+    for message in cast("list[object]", messages) if isinstance(messages, list) else []:
+        parts: object = (
+            cast("dict[str, object]", message).get("parts") if isinstance(message, dict) else []
+        )
+        for part in cast("list[object]", parts) if isinstance(parts, list) else []:
+            fields = cast("dict[str, object]", part) if isinstance(part, dict) else {}
+            if "type" in fields and all(v is None for k, v in fields.items() if k != "type"):
+                return True
+    return False
 
 
 def has_genai_marker(attributes: list[dict[str, object]]) -> bool:
@@ -367,9 +460,13 @@ def _payload_for(
     mined_id: str | None = None
     if kind == NodeKind.TOOL_CALL:
         tool_name = attr_str(attrs, "gen_ai.tool.name") or ""
-        raw_args = attr_str(attrs, "gen_ai.tool.call.arguments")
+        raw_args, read = attr_content(attrs, "gen_ai.tool.call.arguments")
         args: dict[str, object] = {}
-        if raw_args is None:
+        if not read:
+            degraded = True
+            degradations.append(Degradation(
+                reason=DegradationReason.UNPARSEABLE_CONTENT, subject=subject))
+        elif raw_args is None:
             degraded = True
             degradations.append(Degradation(
                 reason=DegradationReason.MISSING_CONTENT, subject=subject))
@@ -393,12 +490,17 @@ def _payload_for(
         NodeKind.LLM_CALL: "gen_ai.output.messages",
         NodeKind.USER_INPUT: "gen_ai.input.messages",
     }
-    raw = attr_str(attrs, key_by_kind[kind])
-    if raw is None:
+    text, read = attr_content(attrs, key_by_kind[kind])
+    raw = text or ""
+    if (
+        not read
+        or text is None
+        or (kind != NodeKind.TOOL_RESULT and has_part_without_content(raw))
+    ):
         degraded = True
         degradations.append(Degradation(
-            reason=DegradationReason.MISSING_CONTENT, subject=subject))
-        raw = ""
+            reason=(DegradationReason.UNPARSEABLE_CONTENT if not read
+                    else DegradationReason.MISSING_CONTENT), subject=subject))
     if kind == NodeKind.TOOL_RESULT and raw.startswith("{"):
         parsed, _ = parse_json_object(raw)
         if parsed is not None:
@@ -437,8 +539,8 @@ def _tool_node_plan(
     Non-tool spans and no-content tool spans emit exactly one node, unchanged."""
     if kind not in (NodeKind.TOOL_CALL, NodeKind.TOOL_RESULT):
         return [(kind, token, False)]
-    has_args = attr_str(ctx.span.attributes, _ARGS_KEY) is not None
-    has_result = attr_str(ctx.span.attributes, _RESULT_KEY) is not None
+    has_args = attr_content(ctx.span.attributes, _ARGS_KEY) != (None, True)
+    has_result = attr_content(ctx.span.attributes, _RESULT_KEY) != (None, True)
     if has_args and has_result:
         return [(NodeKind.TOOL_CALL, token, False),
                 (NodeKind.TOOL_RESULT, f"{token}#result", True)]

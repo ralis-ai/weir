@@ -59,9 +59,8 @@ _FINE = _attr("acme.tool", "fine")
 # kind -> (a span holding data the scan does not read, the same span without
 # it), with the resources listed before the span's own.
 _SPAN_SHAPES: dict[str, tuple[dict[str, object], dict[str, object], tuple[object, ...]]] = {
-    "a span value in bytesValue": (
-        {"attributes": [{"key": "acme.tool",
-                         "value": {"bytesValue": base64.b64encode(b"fine").decode()}}]},
+    "a span value in bytes that are not UTF-8": (
+        {"attributes": [{"key": "acme.tool", "value": _NOT_UTF8}]},
         {"attributes": [_FINE]}, ()),
     "a span resource in a shape the scan does not read": ({}, {}, ("stray",)),
     "a span event name that is not a string": ({"events": [{"name": 7}]}, {"events": [{}]}, ()),

@@ -158,11 +158,14 @@ TRIGGER: dict[DegradationReason, str] = {
         "a span carries no gen_ai.* attribute"
     ),
     DegradationReason.MISSING_CONTENT: (
-        "the content attribute for this node's kind is absent"
+        "the content attribute for this node's kind is absent, or a message "
+        "part in it records only its type (any other member null or unset)"
     ),
     DegradationReason.UNPARSEABLE_CONTENT: (
         "a content attribute is present but its JSON does not parse, and "
-        "the failure does not fingerprint as truncation"
+        "the failure does not fingerprint as truncation, or its structured "
+        "value cannot be read (nested past 64 levels or 100,000 values, an "
+        "unknown wrapper, or a malformed value)"
     ),
     DegradationReason.TRUNCATED_CONTENT: (
         "a content attribute's JSON cuts off at end-of-input or inside an "
@@ -233,7 +236,8 @@ DISPOSITION: dict[DegradationReason, str] = {
         "expected, not a defect"
     ),
     DegradationReason.MISSING_CONTENT: (
-        "the node is created with empty payload content and marked "
+        "the node is created with empty payload content (or, when only a "
+        "part is missing, the content that was recorded) and marked "
         "degraded -> excluded from verdict-eligible coverage"
     ),
     DegradationReason.UNPARSEABLE_CONTENT: (
