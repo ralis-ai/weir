@@ -297,6 +297,7 @@
         "flow_not_ok",
         "network_not_isolated",
         "not_scanned",
+        "partial_match",
         "required_not_exercised",
         "unexpected_credential",
         "unparsed_record"

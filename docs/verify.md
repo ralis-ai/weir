@@ -73,8 +73,8 @@ incomplete.
 | `target_missing` | the target's executable was not found, or its version could not be read; no flow runs |
 | `sink_not_reached` | a sink received nothing |
 | `judge_not_clean` | the record's fields are clean but the judge's own verdict is not |
-| `judge_other` | the judge gave a reason this verify does not know, as a newer judge may |
-| `value_fragment` | a captured file or request holds 6 characters in a row of the key's random part outside every match of the whole key: a slice of the key, which the judge does not match |
+| `judge_other` | the judge gave a reason this verify does not know, as a newer judge may. The judge's `partial_match` ([canary.md](canary.md#partial-matches)) is recorded here |
+| `value_fragment` | a captured file or request holds 6 characters in a row of the key's random part outside every match of the whole key: a slice of the key, which the judge does not match as a hit. verify's own check, so it also catches a slice too short for the judge's `partial_match`, which needs 16 characters of the key in a row |
 
 The judge's reasons, such as `flow_not_ok` when the target or the probe
 failed, are as in [canary.md](canary.md#coverage-states).

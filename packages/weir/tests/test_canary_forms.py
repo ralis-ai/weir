@@ -113,11 +113,17 @@ def test_identical_needles_are_kept_once_under_the_first_form(tmp_path: Path) ->
 
 
 def test_a_fragment_of_a_value_is_not_a_hit(tmp_path: Path) -> None:
-    """docs/canary.md "What the judge does not claim": truncated or split."""
+    """docs/canary.md "What the judge does not claim": truncated or split.
+    A split into short pieces is clean; a long truncated piece makes the run
+    incomplete ("Partial matches"), never a leak."""
     value = fx.fake_value("fragment")
-    fragments = [value[:-1], value[1:], value[:12] + " " + value[12:]]
-    span = fx.span("op", attributes=[fx.kv(f"k{i}", f) for i, f in enumerate(fragments)])
-    fx.write((tmp_path / "otlp.jsonl"), fx.traces(span) + "\n")
+    split = value[:12] + " " + value[12:]
+    assert len(value) - 12 < 16  # no piece of the split is a partial match
+    lines = [
+        fx.traces(fx.span("op", attributes=[fx.kv("k", text)]))
+        for text in (split, value[:-1], value[1:])
+    ]
+    fx.write((tmp_path / "otlp.jsonl"), "".join(line + "\n" for line in lines))
     ledger = fx.write_ledger(
         tmp_path / "ledger.jsonl",
         [
@@ -127,8 +133,10 @@ def test_a_fragment_of_a_value_is_not_a_hit(tmp_path: Path) -> None:
     )
     run = fx.judge(ledger, [tmp_path / "otlp.jsonl"])
     assert fx.leak_lines(run) == []
-    assert run.exit_code == 0
-    assert run.lines[-1] == "result: clean"
+    assert [line for line in run.lines if line.startswith("incomplete: ")] == [
+        f"incomplete: partial_match p.one={tmp_path / 'otlp.jsonl'}:{n}" for n in (2, 3)
+    ]
+    assert run.lines[-1] == "result: incomplete"
 
 
 def test_base64_core_matches_inside_any_blob_padded_or_not(tmp_path: Path) -> None:

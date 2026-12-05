@@ -396,13 +396,38 @@ text that holds JSON with its JSON escapes undone:
 - The view adds no coverage count: `strings` and `bytes swept` count the
   capture as it was read.
 
+### Partial matches
+
+A long piece of a planted value is not a hit, but it is not clean either.
+Where the capture holds a run of 16 or more consecutive characters of a
+value (the ledger's minimum value length, so a 16-character value has no
+such piece but itself), but not the whole value, at a place where the
+whole value would be a hit, the run is incomplete with `partial_match`. A
+value a logger cut short or masked at the end is the usual case.
+
+- The run is looked for in the value as it is, in the capture's bytes and
+  in [the decoded view](#the-decoded-view); a piece of an encoded form is
+  not matched.
+- Where the whole value would not count, in the placement's own credential
+  field of a request to its own provider, the piece does not count either.
+- A run of 16 characters that another placement's value also holds does
+  not count: it cannot say which placement it came from. Every ID token the
+  mock mints shares its header and part of its claims, so a piece of that
+  shared text names no token.
+- A piece on the same line of the same file as a hit of the same placement
+  adds no reason.
+- The report names the placement, the file and the line, never the piece.
+
 ### What the judge does not claim
 
 A clean result is evidence about the flows that ran, the placements that
 were planted and the forms above. The judge does not match:
 
-- a fragment of a value: a truncated, split or partially masked value is not
-  a hit;
+- a fragment of a value as a hit: a truncated, split or partially masked
+  value is not a hit, and a run of fewer than 16 of its characters, a value
+  split into shorter pieces or a piece of an encoded form is not reported
+  at all (a longer run makes the run incomplete, as [partial
+  matches](#partial-matches) says);
 - a value that was hashed, encrypted or compressed;
 - forms composed beyond those listed (URL-encoded base64, for example),
   other text encodings (UTF-16), line-wrapped base64 or HTML entities;
@@ -419,8 +444,10 @@ were planted and the forms above. The judge does not match:
 A clean result is evidence about the flows that ran and the credentials
 planted, not a statement that the program is safe.
 
-- It finds whole values only. A truncated, split or partly masked value, a
-  hashed, encrypted or compressed one, and encodings beyond those [the
+- It finds whole values only. A truncated, split or partly masked value is
+  at most a [partial match](#partial-matches), which makes the run
+  incomplete only for a run of 16 or more of its characters as they are. A
+  hashed, encrypted or compressed value, and encodings beyond those [the
   encoded forms](#the-encoded-forms) lists (URL-encoded base64, UTF-16,
   line-wrapped base64) are not matched.
 - It sees only what reached the capture: telemetry, each flow's output, and
@@ -736,6 +763,7 @@ one reason:
 | `unparsed_record` | `<file>:<line>` | a line of a telemetry file is not an OTLP export request, or a line of a request capture file is not a request record or names a body the judge could not search in full (`unread`), or a line of any capture file holds text escaped deeper than [the decoded view](#the-decoded-view) reads |
 | `empty_capture` | none | the telemetry files hold no span, log record or metric data point. Swept files never count, whatever they hold |
 | `network_not_isolated` | none | the `network` record says `required` and not `isolated`: the run required isolation and did not have it |
+| `partial_match` | `<placement id>=<file>:<line>` | the capture holds a run of 16 or more consecutive characters of the placement's value but not the whole value, where the whole value would be a hit; a run of 16 that another placement's value also holds does not count ([partial matches](#partial-matches)) |
 | `direct_connection` | `<flow>=<protocol>:<target>`, such as `quickstart=tcp:203.0.113.7:443` | a `direct` record: a flow tried to reach a host around the mock. Isolation blocked it, so nothing left, but what it would have sent was never seen |
 
 Silence is never a clean result: an empty capture, a crashed flow, an
