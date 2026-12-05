@@ -30,12 +30,19 @@ placement's own provider is evidence that it was exercised, a needle
 anywhere else in any request is a hit naming that request's sink. Only a
 line that is not a request record gets the raw sweep, since nothing says
 where it went.
+
+Each block of a value is one more needle, found by the same searches and
+counted only inside a run of FRAGMENT_LENGTH or more of the value's
+characters that no other value holds; where one is found but no whole value
+of its placement is a hit on that line, the run is incomplete
+(`partial_match`).
 """
 
 from __future__ import annotations
 
 import bisect
 import json
+import os
 import re
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
@@ -45,6 +52,7 @@ import msgspec
 
 from weir.canary._types import (
     EXIT_CODES,
+    MIN_VALUE_LENGTH,
     REPORT_SCHEMA,
     Blocked,
     BlockedKind,
@@ -78,11 +86,72 @@ _JSON_START = re.compile(r"[\[{]")
 _DECODER = json.JSONDecoder()
 
 
+# docs/canary.md, "Partial matches": the shortest run of a value's
+# characters that counts, the ledger's own minimum value length, so a value
+# that short has no fragment but itself.
+FRAGMENT_LENGTH = MIN_VALUE_LENGTH
+# Every run of FRAGMENT_LENGTH characters of a value holds one whole block
+# of _BLOCK characters that starts at a multiple of _BLOCK, so a value is
+# searched for its len / _BLOCK blocks, each match extended to the run of
+# the value around it, not for its len - FRAGMENT_LENGTH + 1 runs.
+_BLOCK = FRAGMENT_LENGTH // 2
+
+
+def _common(a: bytes, b: bytes) -> int:
+    return len(os.path.commonprefix([a, b]))
+
+
+@dataclass(frozen=True)
+class _Pieces:
+    """A value as it is, where each of its characters starts in it and
+    where the last ends (`starts`), and how many of its runs of
+    FRAGMENT_LENGTH characters no other value holds start before each
+    character (`own`)."""
+
+    data: bytes
+    starts: tuple[int, ...]
+    own: tuple[int, ...]
+
+    def own_run(self, haystack: bytes, pos: int, at: int, size: int, lo: int, hi: int) -> bool:
+        """Whether the `size` bytes at `at` of the value, found at `pos`,
+        lie in a run of the value inside haystack[lo:hi] that holds a run of
+        FRAGMENT_LENGTH characters no other value holds."""
+        start = at - _common(haystack[max(lo, pos - at) : pos][::-1], self.data[:at][::-1])
+        end = at + size
+        end += _common(haystack[pos + size : min(hi, pos + len(self.data) - at)], self.data[end:])
+        first = bisect.bisect_left(self.starts, start)
+        last = bisect.bisect_right(self.starts, end) - 1
+        if last - first < FRAGMENT_LENGTH:
+            return False
+        return self.own[last - FRAGMENT_LENGTH + 1] > self.own[first]
+
+
 @dataclass(frozen=True)
 class _Needle:
     data: bytes
     placement: Placement
     form: Form
+    # A block of the value, not the whole value: the value's pieces and
+    # where the block starts in the value.
+    pieces: _Pieces | None = None
+    at: int = 0
+
+    @property
+    def fragment(self) -> bool:
+        return self.pieces is not None
+
+    @property
+    def key(self) -> tuple[str, bool]:
+        """What a match counts once for: the placement, whole or fragment."""
+        return (self.placement.id, self.fragment)
+
+    def counts(self, haystack: bytes, pos: int, lo: int, hi: int) -> bool:
+        """Whether a match at `pos`, inside haystack[lo:hi], counts: a whole
+        value always, a block only inside a run of the value it alone
+        holds."""
+        if self.pieces is None:
+            return True
+        return self.pieces.own_run(haystack, pos, self.at, len(self.data), lo, hi)
 
 
 def _all_needles(ledger: Ledger) -> list[_Needle]:
@@ -91,6 +160,37 @@ def _all_needles(ledger: Ledger) -> list[_Needle]:
         for placement in ledger.placements
         for data, form in needles(placement.value)
     ]
+
+
+def _runs(value: str) -> list[str]:
+    return [value[i : i + FRAGMENT_LENGTH] for i in range(len(value) - FRAGMENT_LENGTH + 1)]
+
+
+def _fragment_needles(ledger: Ledger) -> list[_Needle]:
+    """The blocks of each value longer than FRAGMENT_LENGTH that holds a run
+    of FRAGMENT_LENGTH characters no other value holds, as it is (`raw`). A
+    run another value holds too cannot say which placement it came from."""
+    held: Counter[str] = Counter()
+    for placement in ledger.placements:
+        held.update(set(_runs(placement.value)))
+    out: list[_Needle] = []
+    for placement in ledger.placements:
+        value = placement.value
+        own = [0]
+        for run in _runs(value):
+            own.append(own[-1] + (held[run] == 1))
+        if len(value) == FRAGMENT_LENGTH or own[-1] == 0:
+            continue
+        starts = [0]
+        for char in value:
+            starts.append(starts[-1] + len(char.encode("utf-8", errors="surrogatepass")))
+        data = value.encode("utf-8", errors="surrogatepass")
+        pieces = _Pieces(data, tuple(starts), tuple(own))
+        out += [
+            _Needle(data[starts[k] : starts[k + _BLOCK]], placement, Form.RAW, pieces, starts[k])
+            for k in range(0, len(value) - _BLOCK + 1, _BLOCK)
+        ]
+    return out
 
 
 def ledger_display(ledger: Ledger) -> Display:
@@ -103,17 +203,22 @@ def ledger_display(ledger: Ledger) -> Display:
     )
 
 
-def _find(haystack: bytes, needle: bytes, ends: Sequence[int]) -> Iterator[int]:
+def _find(haystack: bytes, needle: _Needle, ends: Sequence[int]) -> Iterator[int]:
     """Indexes of the spans (ending at `ends`, exclusive) where `needle`
-    starts and fits; each span reported once."""
-    pos = haystack.find(needle)
+    starts, fits and counts; each span reported once."""
+    pos = haystack.find(needle.data)
     while pos != -1:
         index = bisect.bisect_right(ends, pos)
-        if pos + len(needle) <= ends[index]:
+        lo = ends[index - 1] if index else 0
+        if pos + len(needle.data) <= ends[index] and needle.counts(haystack, pos, lo, ends[index]):
             yield index
-            pos = haystack.find(needle, ends[index])
+            pos = haystack.find(needle.data, ends[index])
         else:
-            pos = haystack.find(needle, pos + 1)
+            pos = haystack.find(needle.data, pos + 1)
+
+
+def _holds(text: bytes, needle: _Needle) -> bool:
+    return next(_find(text, needle, [len(text)]), None) is not None
 
 
 @dataclass(frozen=True)
@@ -195,10 +300,10 @@ def _views(origins: Sequence[tuple[int, bytes]]) -> tuple[list[_Text], list[int]
 
 
 def _view_hits(
-    texts: Sequence[_Text], table: Sequence[_Needle], found: set[tuple[str, int]]
+    texts: Sequence[_Text], table: Sequence[_Needle], found: set[tuple[tuple[str, bool], int]]
 ) -> list[tuple[_Needle, _Text]]:
     """Every needle in a text of the view whose origin does not hold that
-    placement itself (`found`: placement id, origin), at the fewest
+    placement itself (`found`: needle key, origin), at the fewest
     unescapings that hold one of the placement's needles."""
     ends: list[int] = []
     offset = 0
@@ -209,17 +314,17 @@ def _view_hits(
     matches = [
         (needle, texts[index])
         for needle in table
-        for index in _find(haystack, needle.data, ends)
-        if (needle.placement.id, texts[index].origin) not in found
+        for index in _find(haystack, needle, ends)
+        if (needle.key, texts[index].origin) not in found
     ]
-    fewest: dict[tuple[str, int], int] = {}
+    fewest: dict[tuple[tuple[str, bool], int], int] = {}
     for needle, text in matches:
-        key = (needle.placement.id, text.origin)
+        key = (needle.key, text.origin)
         fewest[key] = min(fewest.get(key, text.unescapings), text.unescapings)
     return [
         (needle, text)
         for needle, text in matches
-        if fewest[(needle.placement.id, text.origin)] == text.unescapings
+        if fewest[(needle.key, text.origin)] == text.unescapings
     ]
 
 
@@ -240,8 +345,11 @@ def _raw_sweep(data: bytes, table: Sequence[_Needle], viewed: Callable[[int], bo
         pos = data.find(needle.data)
         while pos != -1:
             line = bisect.bisect_right(line_ends, pos)
-            hits.append(_RawHit(needle, line + 1, needle.form))
-            pos = data.find(needle.data, line_ends[line])
+            if needle.counts(data, pos, 0, len(data)):
+                hits.append(_RawHit(needle, line + 1, needle.form))
+                pos = data.find(needle.data, line_ends[line])
+            else:
+                pos = data.find(needle.data, pos + 1)
     if b"\\" not in data:
         return _Swept(hits, [])
     starts = [0, *line_ends[:-1]]
@@ -254,7 +362,7 @@ def _raw_sweep(data: bytes, table: Sequence[_Needle], viewed: Callable[[int], bo
     ]
     texts, too_deep = _views(spans)
     # Line numbers are origins counted from 1.
-    found = {(hit.needle.placement.id, hit.line - 1) for hit in hits}
+    found = {(hit.needle.key, hit.line - 1) for hit in hits}
     hits += [
         _RawHit(needle, text.origin + 1, decoded_form(needle.form, text.unescapings))
         for needle, text in _view_hits(texts, table, found)
@@ -316,12 +424,12 @@ def _walk_telemetry(data: bytes, table: Sequence[_Needle]) -> _Telemetry:
         offset += len(site.data)
         ends.append(offset)
     haystack = b"".join(site.data for site, _ in sites)
-    found: set[tuple[str, int]] = set()
+    found: set[tuple[tuple[str, bool], int]] = set()
     for needle in table:
-        for index in _find(haystack, needle.data, ends):
+        for index in _find(haystack, needle, ends):
             site, number = sites[index]
             telemetry.site_hits.append(_SiteHit(needle, site, number, needle.form))
-            found.add((needle.placement.id, index))
+            found.add((needle.key, index))
 
     viewed = [
         (index, span) for index, (site, _) in enumerate(sites) for span in _json_spans(site.data)
@@ -344,12 +452,22 @@ _BLOCKED_KIND = {"refused": BlockedKind.REQUEST, "connect": BlockedKind.CONNECTI
 @dataclass
 class _Requests:
     hits: list[Hit] = field(default_factory=lambda: [])
+    # (placement id, line) of every fragment where a whole value is a hit.
+    partial: list[tuple[str, int]] = field(default_factory=lambda: [])
     evidence: dict[str, set[str]] = field(default_factory=lambda: {})
     blocked: Counter[tuple[BlockedKind, str, int]] = field(default_factory=lambda: Counter())
     unparsed_lines: list[int] = field(default_factory=lambda: [])
     requests: int = 0
     refused: int = 0
     connections: int = 0
+
+    def add_raw(self, data: bytes, line: int, path: str, table: Sequence[_Needle]) -> None:
+        """The raw sweep of one line that is not a request record."""
+        for raw in _raw_sweep(data, table, _every_line).hits:
+            if raw.needle.fragment:
+                self.partial.append((raw.needle.placement.id, line))
+            else:
+                self.hits.append(_raw_hit(raw.needle, path, line, raw.form))
 
 
 def _own_provider(placement: Placement, record: Request) -> bool:
@@ -382,12 +500,12 @@ def _part_needles(
     """Every needle in a part's texts (unescapings, text), each placement at
     the fewest unescapings that hold it."""
     out: list[tuple[_Needle, Form]] = []
-    seen: set[str] = set()
+    seen: set[tuple[str, bool]] = set()
     for unescapings in sorted({level for level, _ in texts}):
         at = [text for level, text in texts if level == unescapings]
-        now = [n for n in present if n.placement.id not in seen and any(n.data in t for t in at)]
+        now = [n for n in present if n.key not in seen and any(_holds(t, n) for t in at)]
         out += [(n, decoded_form(n.form, unescapings)) for n in now]
-        seen.update(n.placement.id for n in now)
+        seen.update(n.key for n in now)
     return out
 
 
@@ -412,14 +530,14 @@ def _part_texts(
 
 def _found(
     parts: Sequence[Part], table: Sequence[_Needle], credentials: set[tuple[str, str]]
-) -> tuple[set[tuple[str, str, Form, bool]], bool]:
-    """(placement id, location, form, in a credential field) for every
+) -> tuple[set[tuple[tuple[str, bool], str, Form, bool]], bool]:
+    """(needle key, location, form, in a credential field) for every
     needle in the request; a whole query or body only where no finer part
     of it found the placement. And whether any part is escaped past the
     decoded view's bound."""
-    fine: set[tuple[str, str, Form, bool]] = set()
-    whole: set[tuple[str, str, Form, str | None]] = set()
-    grouped: set[tuple[str, str | None]] = set()
+    fine: set[tuple[tuple[str, bool], str, Form, bool]] = set()
+    whole: set[tuple[tuple[str, bool], str, Form, str | None]] = set()
+    grouped: set[tuple[tuple[str, bool], str | None]] = set()
     read = [_part_texts(part, credentials) for part in parts]
     texts = [part_texts for part_texts, _ in read]
     # One search per needle over the whole request first: a needle in no
@@ -428,7 +546,7 @@ def _found(
     present = [needle for needle in table if needle.data in joined]
     for part, part_texts in zip(parts, texts, strict=True):
         for needle, form in _part_needles(part_texts, present):
-            pid = needle.placement.id
+            pid = needle.key
             if part.whole:
                 whole.add((pid, part.location, form, part.group))
             else:
@@ -453,7 +571,7 @@ def _judge_requests(
         record = parse_request(line)
         if record is None:
             out.unparsed_lines.append(number)
-            out.hits += _raw_hits(line, number, path, table)
+            out.add_raw(line, number, path, table)
             continue
         out.requests += 1
         parts = request_parts(record, display)
@@ -471,11 +589,14 @@ def _judge_requests(
                 if _own_provider(placement, record):
                     out.evidence.setdefault(placement.id, set()).add("egress")
         sink = _sink(record, display)
-        for pid, location, form, credential in found:
+        for (pid, fragment), location, form, credential in found:
             placement = placements[pid]
             if credential and _own_provider(placement, record):
-                if record.outcome == "served":
+                if record.outcome == "served" and not fragment:
                     out.evidence.setdefault(pid, set()).add("request")
+                continue
+            if fragment:
+                out.partial.append((pid, number))
                 continue
             out.hits.append(
                 Hit(
@@ -495,15 +616,8 @@ def _judge_requests(
             )
     if truncated:
         out.unparsed_lines.append(len(lines))
-        out.hits += _raw_hits(truncated, len(lines), path, table)
+        out.add_raw(truncated, len(lines), path, table)
     return out
-
-
-def _raw_hits(data: bytes, line: int, path: str, table: Sequence[_Needle]) -> list[Hit]:
-    return [
-        _raw_hit(raw.needle, path, line + raw.line - 1, raw.form)
-        for raw in _raw_sweep(data, table, _every_line).hits
-    ]
 
 
 def _raw_hit(needle: _Needle, path: str, line: int, form: Form) -> Hit:
@@ -553,11 +667,17 @@ def _hit_sort_key(hit: Hit) -> tuple[object, ...]:
     )
 
 
+# The reasons whose subject ends in a line number.
+_AT_LINE = (IncompleteReason.UNPARSED_RECORD, IncompleteReason.PARTIAL_MATCH)
+
+
 def judge_capture(ledger: Ledger, files: Sequence[CaptureFile]) -> Report:
     """The report for a validated ledger and a collected capture."""
-    table = _all_needles(ledger)
+    table = _all_needles(ledger) + _fragment_needles(ledger)
     display = ledger_display(ledger)
     hits: set[Hit] = set()
+    # (placement id, file, line) of every fragment where a whole value is a hit.
+    partial: set[tuple[str, str, int]] = set()
     unparsed: list[tuple[str, int]] = []
     spans = log_records = data_points = strings = swept = 0
     derived: dict[str, set[str]] = {}
@@ -571,6 +691,7 @@ def judge_capture(ledger: Ledger, files: Sequence[CaptureFile]) -> Report:
         if capture.role is Role.REQUESTS:
             judged = _judge_requests(capture.data, path, ledger, table, display)
             hits.update(judged.hits)
+            partial.update((pid, path, line) for pid, line in judged.partial)
             unparsed.extend((path, line) for line in judged.unparsed_lines)
             for pid, kinds in judged.evidence.items():
                 derived.setdefault(pid, set()).update(kinds)
@@ -593,6 +714,9 @@ def judge_capture(ledger: Ledger, files: Sequence[CaptureFile]) -> Report:
             for found in telemetry.site_hits:
                 record = found.site.record
                 placement = found.needle.placement
+                if found.needle.fragment:
+                    partial.add((placement.id, path, found.line))
+                    continue
                 walked.add((placement.id, found.line))
                 hits.add(
                     Hit(
@@ -615,6 +739,9 @@ def judge_capture(ledger: Ledger, files: Sequence[CaptureFile]) -> Report:
             unparsed.extend((path, line) for line in swept_file.too_deep)
         for raw in swept_file.hits:
             placement = raw.needle.placement
+            if raw.needle.fragment:
+                partial.add((placement.id, path, raw.line))
+                continue
             if (placement.id, raw.line) in walked:
                 continue
             hits.add(_raw_hit(raw.needle, path, raw.line, raw.form))
@@ -696,11 +823,16 @@ def judge_capture(ledger: Ledger, files: Sequence[CaptureFile]) -> Report:
         (IncompleteReason.DIRECT_CONNECTION, f"{d.flow}={d.protocol}:{d.target}", 0)
         for d in network.direct
     ]
+    # A fragment where the same placement's whole value is a hit adds nothing.
+    partial -= {(hit.placement, hit.file, hit.line) for hit in ordered_hits}
+    reasons += [
+        (IncompleteReason.PARTIAL_MATCH, f"{pid}={file}", line) for pid, file, line in partial
+    ]
     reasons.sort(key=lambda r: (r[0].value, r[1] or "", r[2]))
     incomplete = [
         Incomplete(
             reason=reason,
-            subject=f"{subject}:{line}" if reason is IncompleteReason.UNPARSED_RECORD else subject,
+            subject=f"{subject}:{line}" if reason in _AT_LINE else subject,
         )
         for reason, subject, line in reasons
     ]

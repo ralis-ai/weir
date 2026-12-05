@@ -208,6 +208,7 @@ class IncompleteReason(enum.StrEnum):
     EMPTY_CAPTURE = "empty_capture"
     NETWORK_NOT_ISOLATED = "network_not_isolated"
     DIRECT_CONNECTION = "direct_connection"
+    PARTIAL_MATCH = "partial_match"
 
 
 class Hit(msgspec.Struct, frozen=True):

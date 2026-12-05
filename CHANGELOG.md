@@ -47,6 +47,24 @@
   query ([docs/scan.md](docs/scan.md)).
 
 ### Changed
+- **A long piece of a planted value makes a canary run incomplete**
+  (`weir-scan`). Where the capture holds 16 or more consecutive characters
+  of a planted value but not the whole value, such as a key a logger cut
+  short or masked at the end, `weir canary judge` no longer reports the run
+  clean: it is incomplete (exit 3) with the new reason `partial_match`,
+  whose subject names the placement, the file and the line, never the
+  piece. It is never a leak, a found leak still outranks it, and the
+  placement's own credential field in a request to its own provider still
+  does not count. A piece of an encoded form is not matched, and neither is
+  a run of 16 that another placement's value also holds, such as the header
+  every mock-minted ID token shares
+  ([docs/canary.md](docs/canary.md#partial-matches)).
+- **`weir-run` passes on the judge's `partial_match`** (`weir-run`). The
+  judge can now report the incomplete reason `partial_match`. `weir-run run`
+  prints its `incomplete: partial_match <subject>` line unchanged, and
+  `weir-run verify` records it as `judge_other`, a reason it does not know
+  by name; the record's schema is unchanged
+  ([docs/verify.md](docs/verify.md)).
 - **`weir inventory` reads a URL with a password from the catalog**
   (`weir-scan`). The shape is the catalog's `url_with_password` class, the
   one `weir scan` uses, so the two recognize the same URLs: a URL whose

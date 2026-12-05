@@ -77,7 +77,7 @@ weir statusline setup         # shows the change, applies it only when you type 
 
 ## Limits
 
-- It finds whole values only, not hashed, split or truncated ones.
+- It finds whole values only, not hashed, split or truncated ones. A long piece of a planted key makes the run incomplete, not clean.
 - It sees only what the agent sends while the test runs.
 - Network isolation is Linux-only and needs unprivileged user namespaces. Elsewhere the report says the network wasn't isolated.
 - The fake model speaks the OpenAI-compatible and Anthropic Messages APIs.

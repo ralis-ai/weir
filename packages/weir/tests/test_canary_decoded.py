@@ -85,6 +85,13 @@ def _escaped(value: str, pattern: str = "first", *, upper: bool = False) -> str:
     return text
 
 
+def _partial(subject: str) -> dict[str, str]:
+    """A value escaped past the bound with only its first letter escaped
+    still holds the rest of it as it is: a partial match
+    (docs/canary.md, "Partial matches")."""
+    return {"reason": "partial_match", "subject": subject}
+
+
 def _otlp_with(tmp_path: Path, *attributes: dict[str, object]) -> Path:
     path = tmp_path / "otlp.jsonl"
     fx.write(path, fx.traces(fx.span("op", attributes=list(attributes))) + "\n")
@@ -357,7 +364,10 @@ def test_a_telemetry_string_escaped_past_the_bound_is_incomplete(tmp_path: Path)
     assert _hits(run) == []
     assert run.report["result"] == "incomplete"
     assert run.exit_code == 3
-    assert run.report["incomplete"] == [{"reason": "unparsed_record", "subject": f"{otlp}:1"}]
+    assert run.report["incomplete"] == [
+        _partial(f"env.KEY={otlp}:1"),
+        {"reason": "unparsed_record", "subject": f"{otlp}:1"},
+    ]
     assert typing.cast(dict[str, int], run.report["coverage"])["unparsed_records"] == 1
 
 
@@ -371,7 +381,10 @@ def test_an_unread_telemetry_line_escaped_past_the_bound_is_one_unparsed_record(
     fx.write(otlp, fx.traces(fx.span("op")) + "\n[" + _nested(value, BOUND + 1) + "]\n")
     run = _run(tmp_path, otlp, {"env.KEY": value}, extra=[_exercised("env.KEY")])
     assert _hits(run) == []
-    assert run.report["incomplete"] == [{"reason": "unparsed_record", "subject": f"{otlp}:2"}]
+    assert run.report["incomplete"] == [
+        _partial(f"env.KEY={otlp}:2"),
+        {"reason": "unparsed_record", "subject": f"{otlp}:2"},
+    ]
     assert typing.cast(dict[str, int], run.report["coverage"])["unparsed_records"] == 1
 
 
@@ -399,7 +412,10 @@ def test_a_request_body_member_escaped_past_the_bound_is_incomplete(tmp_path: Pa
         extra=[_exercised("env.KEY")],
     )
     assert _hits(run) == []
-    assert run.report["incomplete"] == [{"reason": "unparsed_record", "subject": f"{requests}:2"}]
+    assert run.report["incomplete"] == [
+        _partial(f"env.KEY={requests}:2"),
+        {"reason": "unparsed_record", "subject": f"{requests}:2"},
+    ]
 
 
 def test_a_swept_line_escaped_past_the_bound_is_incomplete(tmp_path: Path) -> None:
@@ -420,7 +436,8 @@ def test_a_swept_line_escaped_past_the_bound_is_incomplete(tmp_path: Path) -> No
         ("env.SHALLOW", 1, JSON_TWICE)
     ]
     assert run.report["incomplete"] == [
-        {"reason": "unparsed_record", "subject": f"{stdout}:{line}"} for line in (2, 3)
+        *(_partial(f"env.KEY={stdout}:{line}") for line in (2, 3)),
+        *({"reason": "unparsed_record", "subject": f"{stdout}:{line}"} for line in (2, 3)),
     ]
     coverage = typing.cast(dict[str, int], run.report["coverage"])
     assert coverage["unparsed_records"] == 2
