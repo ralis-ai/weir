@@ -59,6 +59,22 @@
   query. A presigned AWS URL's session token was before only a review-queue
   line under the key name `Token` whose value ran on to the end of the
   query ([docs/scan.md](docs/scan.md)).
+- **A signed result for `weir-run run`** (`weir-run`). `--evidence FILE`
+  writes a value-free record of the run's verdict (`weir-run-evidence/1`,
+  with a JSON Schema): placement ids, states and hits, flow statuses,
+  findings by type and reason, incomplete reasons by count, the network,
+  the config's SHA-256, tool versions and the `--image-digest`, never a
+  value, a hit's location, a reason's subject, a tool's name or a
+  program's output. weir-run writes no record and exits 2 when the run's
+  JSON report does not support its own result. `weir-run predicate` makes
+  the in-toto test result from a run record as from a verify record
+  (PASSED only for clean, never WARNED), and
+  `.github/workflows/verify-attest.yml` signs an artifact holding either
+  `weir-verify-evidence.json` or `weir-run-evidence.json`. The signing job
+  now also keeps the Sigstore bundle as the workflow artifact
+  `<evidence-artifact>-bundle`, which `gh attestation verify --bundle`
+  checks. Both verify record schemas are unchanged
+  ([docs/verify.md](docs/verify.md#signing-a-weir-run-run-result)).
 
 ### Changed
 - **A long piece of a planted value makes a canary run incomplete**

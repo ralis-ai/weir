@@ -375,6 +375,11 @@ sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
   tools, never a value or a fragment of one.
 - `--report FILE` also writes the run's JSON report, `canary-report/2`
   (below).
+- `--evidence FILE` also writes a value-free evidence record of the run's
+  verdict (`weir-run-evidence/1`), with the image named by
+  `--image-digest`, which `weir-run predicate` and the signing workflow
+  turn into a signed test result; see
+  [`docs/verify.md`](https://github.com/ralis-ai/weir/blob/main/docs/verify.md#signing-a-weir-run-run-result).
 - The exit code is the run's verdict: 0 clean, 1 a finding (a leak or an
   unmediated tool call), 3 incomplete, or 2 for the runner's own usage and
   configuration errors and any other failure of the run (an unwritable

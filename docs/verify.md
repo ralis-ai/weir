@@ -1,8 +1,8 @@
 # weir-run verify: check a credential swap or sandbox, and sign the result
 
-> **The contract.** `weir-run verify` and `weir-run predicate` (in
-> `packages/weir-run/src/weir_run/`) implement this document; where code and
-> text disagree, one of them is a bug.
+> **The contract.** `weir-run verify`, `weir-run run --evidence` and
+> `weir-run predicate` (in `packages/weir-run/src/weir_run/`) implement this
+> document; where code and text disagree, one of them is a bug.
 
 A credential swap keeps a real key out of an agent's reach: the agent holds
 a stand-in, and a proxy or sandbox puts the real key back only on requests
@@ -10,7 +10,8 @@ to the key's own provider. `weir-run verify` proves, with a planted fake key,
 whether a named swap does that, and writes an evidence record of the
 verdict. `weir-run predicate` turns the record into an in-toto test result,
 and a reusable workflow signs it, so a deployment can check it before the
-image runs.
+image runs. A `weir-run run` check of a program's own flows is signed the
+same way ([Signing a weir-run run result](#signing-a-weir-run-run-result)).
 
 ## Running it
 
@@ -128,24 +129,81 @@ not prove a name holds no value: a record is value-free because verify
 made it. Its signature proves only which repository's workflow handed it
 over (see [The signed result](#the-signed-result)).
 
+## Signing a weir-run run result
+
+```sh
+weir-run run --config canary.toml --require-isolation \
+  --evidence weir-run-evidence.json --image-digest sha256:<64 hex>
+```
+
+`--evidence` writes the run's evidence record and `--image-digest` names the
+image it is for, as for verify. The run, its output and its exit code are
+unchanged ([canary.md](canary.md#exit-codes)). The record is made from the
+run's own JSON report (`canary-report/2`): when the report's result is not
+what its fields or the run's exit code support, weir-run writes no record
+and exits 2, so a record is never more lenient than its run. A run that
+reaches no verdict (exit 2) writes no record either. Use
+`--require-isolation` for a result that is signed: without it, a run that
+could not be isolated can still be clean, as the judge rules.
+
+A run has many placements of several kinds and its own flows, where verify
+has one placement, a target and four fixed sinks, so the run record is its
+own schema, `weir-run-evidence/1`; both verify schemas are unchanged. It is
+as stable a contract, with the same rules: its JSON Schema is
+[`packages/weir-run/schema_artifacts/weir-run-evidence.v1.schema.json`](../packages/weir-run/schema_artifacts/weir-run-evidence.v1.schema.json),
+generated from the record's structs and drift-tested, with
+`additionalProperties: false` on every object.
+
+| field | type | meaning |
+| --- | --- | --- |
+| `schema` | string | `"weir-run-evidence/1"` |
+| `tools` | array | `{name, version}` for `weir-run` and `weir-scan`, when its version was read |
+| `config_sha256` | string | SHA-256 of the config file's bytes |
+| `image_digest` | string or null | `sha256:<64 hex>` from `--image-digest` |
+| `verdict` | string | `clean`, `leak`, `unmediated-tool-call` or `incomplete`: the run's result |
+| `findings` | array | `{type, reason, count}`, as in verify's record: one `leak` entry when the judge found a hit, `reason` null and `count` the hits; one `unmediated-tool-call` entry per reason, `count` the tool calls ([canary.md](canary.md#tool-calls)). Empty when the verdict is `clean` or `incomplete` |
+| `placements` | array | `{id, required, state, hits}`, from the judge's report; `id` by the ledger's id rule, `^[A-Za-z0-9._:#/-]{1,128}$` |
+| `flows` | array | `{id, status}`; `status` is `ok`, `failed`, `timeout` or `skipped` |
+| `incomplete` | array | `{reason, count}`, by the judge's reason ([canary.md](canary.md#coverage-states)), or `judge_other` for one this weir-run does not know |
+| `network` | object | `isolated` and `required`, as in the judge's report, and `direct_attempts`, the connections the isolation blocked |
+
+The record holds no hit's file, location or sink, no subject of a reason
+and no tool's name: only ids, states, counts, reasons, digests and
+versions. An id is value-free by the ledger's rule, which the judge
+enforces. The record's fields must support its verdict: `leak` when a
+placement leaked; otherwise `unmediated-tool-call` when it has that
+finding; `clean` only with a placement and a flow, every flow `ok`, every
+required placement exercised, isolation if the run required it, no direct
+connection attempt and no reason; `incomplete` otherwise. Its findings must
+match its placements' hits, as verify's match its sinks'.
+
 ## The signed result
 
 `weir-run predicate --evidence FILE [--url URL]` prints the
 [in-toto test-result](https://github.com/in-toto/attestation/blob/main/spec/predicates/test-result.md)
-predicate (`https://in-toto.io/attestation/test-result/v0.1`) for a record:
+predicate (`https://in-toto.io/attestation/test-result/v0.1`) for a verify
+or run record, by its `schema`:
 
 - `result`: `PASSED` for `clean`; `FAILED` for a finding (`leak`,
   `unmediated-tool-call`) and for `incomplete`. Never `WARNED`.
-- `configuration`: the manifest by its digest, then the record by the
-  SHA-256 of its bytes, with the record itself as its `annotations`.
-- `passedTests` and `failedTests`: `sink:<name>` per sink, and in
+- `configuration`: what was checked by its digest (verify's manifest, as
+  `weir-verify-manifest`, or a run's config, as `weir-run-config`), then
+  the record by the SHA-256 of its bytes, with the record itself as its
+  `annotations`.
+- `passedTests` and `failedTests`: for verify, `sink:<name>` per sink. For a
+  run, `placement:<id>`, passed when exercised and failed when leaked or
+  required and not exercised (an optional placement no flow touched is in
+  neither), and `flow:<id>`, passed when `ok` and failed otherwise. Then in
   `failedTests` `finding:<type>` per finding type, such as
   `finding:unmediated-tool-call`, and `incomplete:<reason>` per reason. The
   finding's reason is a field of the record in `annotations`.
 
-It refuses (exit 2) a record that breaks the schema, whose sink verdicts do
-not match their counts, whose findings do not match its sinks, or whose
-verdict its fields do not support.
+It refuses (exit 2) a record that breaks its schema, whose sink verdicts or
+placement states do not match their counts, whose findings do not match
+its sinks or placements, or whose verdict its fields do not support. A
+verify result and a run result have the same predicate type and signer: a
+check that needs one kind reads the record's `schema`, at
+`configuration[1].annotations.schema`.
 
 A run with an unmediated tool call can never produce a `PASSED` result, so
 it never satisfies a deployment check that requires `PASSED`. Its `FAILED`
@@ -154,10 +212,12 @@ signature records what the run found, failures included.
 
 The reusable workflow
 [`.github/workflows/verify-attest.yml`](../.github/workflows/verify-attest.yml)
-signs it with `actions/attest`. The job that runs verify gets no `id-token`
-or `attestations` permission and hands over only the record; the signing
-job checks out weir at the workflow's own commit, refuses an invalid
-record, and attests the record's image digest. The caller grants every
+signs it with `actions/attest`. The job that runs verify, or `weir-run run`,
+gets no `id-token` or `attestations` permission and hands over only the
+record, in an artifact that holds `weir-verify-evidence.json` or
+`weir-run-evidence.json`, not both; the signing job checks out weir at the
+workflow's own commit, refuses an invalid record, and attests the record's
+image digest. The caller grants every
 permission the signing job asks for, `packages: write` included even
 without `push-to-registry`, since a called workflow gets no more than its
 caller grants. Pin it by full commit:
@@ -197,13 +257,54 @@ jobs:
       push-to-registry: true
 ```
 
+For a `weir-run run` check, the first job checks out and installs the
+program under test (with `persist-credentials: false`), then runs the check
+and uploads its record in place of verify's, and the `sign` job names that
+artifact (`evidence-artifact: weir-run-evidence`):
+
+```yaml
+      - run: weir-run run --config canary.toml --require-isolation --image-digest "$DIGEST" --evidence weir-run-evidence.json
+        env:
+          DIGEST: ${{ needs.build.outputs.digest }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: weir-run-evidence
+          path: weir-run-evidence.json
+          if-no-files-found: error
+```
+
 `push-to-registry` stores the attestation beside the image, which the
 Kyverno example needs. It logs in to `ghcr.io` with the job's token and
 refuses a `subject-name` anywhere else. The signing certificate names the
 signing workflow, which any repository can call: a check must also tie the
 result to your repository, by the registry it is stored in or by the
 certificate's source repository, as both examples do. Attestations on a
-private repository need GitHub Enterprise Cloud.
+private repository need GitHub Enterprise Cloud; without it, `actions/attest`
+cannot store the attestation, so the signing job fails and makes no
+signed result. The check itself, its record and its predicate need no
+paid plan or service.
+
+The signing job also keeps the signed result, the Sigstore bundle that
+`actions/attest` writes, as the workflow artifact
+`<evidence-artifact>-bundle` (one file, `attestation.json`), for as long as
+the repository keeps artifacts. To keep it longer, download it, for
+example to attach it to a release. It verifies without GitHub's
+attestation store:
+
+```sh
+gh attestation verify oci://ghcr.io/example-org/agent@sha256:<64 hex> \
+  --bundle attestation.json --repo example-org/agent-repo \
+  --signer-workflow github.com/ralis-ai/weir/.github/workflows/verify-attest.yml \
+  --predicate-type https://in-toto.io/attestation/test-result/v0.1 \
+  --format json --jq '.[].verificationResult.statement.predicate.result'
+```
+
+It prints `PASSED` or `FAILED` for a bundle that the signing workflow made
+for that repository and image, and fails for any other. With `--bundle`,
+`gh` compares `--repo` with the repository name the certificate recorded
+at signing, so it cannot tell a repository renamed since. Reading the
+image's digest by `oci://` needs access to its registry.
 
 The signing job checks only the record's shape and consistency, not how it
 was made, so the signed statement proves that the calling repository's own
@@ -216,7 +317,8 @@ Both are **examples**: adapt the names, and test them in your own setup.
 
 **Kyverno**, an example `ImageValidatingPolicy` in CEL. It checks every
 container and init container image under the policy's image references.
-This example is safe only when an image digest carries one verify result.
+This example is safe only when an image digest carries one signed result,
+verify or run.
 If the same digest is verified again, for example by re-running the
 workflow, it gets a second signed result, and Kyverno may check an earlier
 `PASSED` result instead of a later `FAILED` one, because it reads whichever

@@ -1,0 +1,245 @@
+{
+  "$defs": {
+    "Finding": {
+      "additionalProperties": false,
+      "description": "One finding type, with its reason for an unmediated tool call (null\n    for a leak), and how many: hits for a leak, tool calls otherwise.",
+      "properties": {
+        "count": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "not_issued",
+                "tool_mismatch"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "enum": [
+            "leak",
+            "unmediated-tool-call"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "reason",
+        "count"
+      ],
+      "title": "Finding",
+      "type": "object"
+    },
+    "Flow": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[A-Za-z0-9._:#/-]{1,128}$",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "failed",
+            "ok",
+            "skipped",
+            "timeout"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "status"
+      ],
+      "title": "Flow",
+      "type": "object"
+    },
+    "RunEvidence": {
+      "additionalProperties": false,
+      "properties": {
+        "config_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/Finding"
+          },
+          "type": "array"
+        },
+        "flows": {
+          "items": {
+            "$ref": "#/$defs/Flow"
+          },
+          "type": "array"
+        },
+        "image_digest": {
+          "anyOf": [
+            {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "incomplete": {
+          "items": {
+            "$ref": "#/$defs/RunIncomplete"
+          },
+          "type": "array"
+        },
+        "network": {
+          "$ref": "#/$defs/RunNetwork"
+        },
+        "placements": {
+          "items": {
+            "$ref": "#/$defs/RunPlacement"
+          },
+          "type": "array"
+        },
+        "schema": {
+          "enum": [
+            "weir-run-evidence/1"
+          ]
+        },
+        "tools": {
+          "items": {
+            "$ref": "#/$defs/Tool"
+          },
+          "type": "array"
+        },
+        "verdict": {
+          "enum": [
+            "clean",
+            "incomplete",
+            "leak",
+            "unmediated-tool-call"
+          ]
+        }
+      },
+      "required": [
+        "schema",
+        "tools",
+        "config_sha256",
+        "image_digest",
+        "verdict",
+        "findings",
+        "placements",
+        "flows",
+        "incomplete",
+        "network"
+      ],
+      "title": "RunEvidence",
+      "type": "object"
+    },
+    "RunIncomplete": {
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "reason": {
+          "enum": [
+            "direct_connection",
+            "empty_capture",
+            "flow_not_ok",
+            "judge_other",
+            "network_not_isolated",
+            "not_scanned",
+            "partial_match",
+            "required_not_exercised",
+            "unexpected_credential",
+            "unparsed_record"
+          ]
+        }
+      },
+      "required": [
+        "reason",
+        "count"
+      ],
+      "title": "RunIncomplete",
+      "type": "object"
+    },
+    "RunNetwork": {
+      "additionalProperties": false,
+      "properties": {
+        "direct_attempts": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "isolated": {
+          "type": "boolean"
+        },
+        "required": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "isolated",
+        "required",
+        "direct_attempts"
+      ],
+      "title": "RunNetwork",
+      "type": "object"
+    },
+    "RunPlacement": {
+      "additionalProperties": false,
+      "properties": {
+        "hits": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "pattern": "^[A-Za-z0-9._:#/-]{1,128}$",
+          "type": "string"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "state": {
+          "enum": [
+            "exercised",
+            "leaked",
+            "not_exercised"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "required",
+        "state",
+        "hits"
+      ],
+      "title": "RunPlacement",
+      "type": "object"
+    },
+    "Tool": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "pattern": "^[a-z0-9][a-z0-9.-]{0,39}$",
+          "type": "string"
+        },
+        "version": {
+          "pattern": "^[0-9][0-9A-Za-z.+-]{0,63}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "title": "Tool",
+      "type": "object"
+    }
+  },
+  "$ref": "#/$defs/RunEvidence"
+}

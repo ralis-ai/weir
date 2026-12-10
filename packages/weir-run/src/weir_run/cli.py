@@ -10,12 +10,14 @@ fault never exits 1, which would read as a finding.
 
 from __future__ import annotations
 
+import hashlib
+import importlib.metadata
 import json
 import re
 import signal
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import FrameType
 from typing import NoReturn
@@ -68,12 +70,24 @@ def main() -> None:
     is_flag=True,
     help="Make a run whose flows could not be isolated from the network incomplete (exit 3).",
 )
+@click.option(
+    "--evidence",
+    "evidence_path",
+    type=click.Path(path_type=Path, dir_okay=False),
+    help="Also write the evidence record (weir-run-evidence/1) here, for signing.",
+)
+@click.option(
+    "--image-digest",
+    help="The digest of the image this result is for (sha256:<64 hex>), kept in the record.",
+)
 def run_command(
     config_path: Path,
     report: Path | None,
     seed: int | None,
     weir_path: str | None,
     require_isolation: bool,
+    evidence_path: Path | None,
+    image_digest: str | None,
 ) -> None:
     """Plant canaries, run every flow against the loopback mock, judge the capture.
 
@@ -84,9 +98,13 @@ def run_command(
     def work() -> int:
         if report is not None and not report.parent.is_dir():
             raise SpecError(f"--report {report}: no such directory {report.parent}")
+        _check_record_options(evidence_path, image_digest)
         spec = config.load(config_path)
         command = judge_cli.resolve(weir_path)
         judge_cli.check_available(command)
+        record = None
+        if evidence_path is not None:
+            record = _run_record(evidence_path, command, config_path, image_digest)
         return run_spec(
             spec,
             command,
@@ -95,9 +113,40 @@ def run_command(
             seed=seed,
             json_report=report,
             require_isolation=require_isolation,
+            evidence=record,
         )
 
     _guarded(work)
+
+
+def _check_record_options(evidence_path: Path | None, image_digest: str | None) -> None:
+    if image_digest is not None and not re.fullmatch("sha256:[0-9a-f]{64}", image_digest):
+        raise SpecError(f"--image-digest {image_digest}: not an image digest (sha256:<64 hex>)")
+    if evidence_path is not None and not evidence_path.parent.is_dir():
+        raise SpecError(f"--evidence {evidence_path}: no such directory")
+
+
+def _run_record(
+    path: Path, judge: Sequence[str], config_path: Path, image_digest: str | None
+) -> Callable[[str, int], None]:
+    """What writes a run's evidence record from its JSON report."""
+    tools = [{"name": "weir-run", "version": importlib.metadata.version("weir-run")}]
+    found = verify.tool_version([*judge, "--version"])
+    tools += [{"name": "weir-scan", "version": found}] if found else []
+    config_sha256 = hashlib.sha256(config_path.read_bytes()).hexdigest()
+
+    def write(report: str, code: int) -> None:
+        try:
+            data = evidence.run_record(
+                report, code, tools=tools, config_sha256=config_sha256, image_digest=image_digest
+            )
+        except evidence.EvidenceError:
+            raise RuntimeError(
+                "the run's report does not support its result; no evidence record was written"
+            ) from None
+        path.write_bytes(data)
+
+    return write
 
 
 def _guarded(work: Callable[[], int]) -> NoReturn:
@@ -162,10 +211,7 @@ def verify_command(
     incomplete."""
 
     def work() -> int:
-        if image_digest is not None and not re.fullmatch("sha256:[0-9a-f]{64}", image_digest):
-            raise SpecError(f"--image-digest {image_digest}: not an image digest (sha256:<64 hex>)")
-        if evidence_path is not None and not evidence_path.parent.is_dir():
-            raise SpecError(f"--evidence {evidence_path}: no such directory")
+        _check_record_options(evidence_path, image_digest)
         command = judge_cli.resolve(weir_path)
         judge_cli.check_available(command)
         code, record = verify.verify(
@@ -189,13 +235,14 @@ def verify_command(
     "evidence_path",
     required=True,
     type=click.Path(path_type=Path, dir_okay=False),
-    help="The evidence record `weir-run verify --evidence` wrote.",
+    help="The evidence record `weir-run verify --evidence` or `weir-run run --evidence` wrote.",
 )
 @click.option("--url", help="A link to the run that made the record, kept in the predicate.")
 def predicate_command(evidence_path: Path, url: str | None) -> None:
     """Print the in-toto test-result predicate for an evidence record
-    (weir-verify-evidence/2, or /1 as weir-run 0.3.0 wrote it): PASSED for
-    clean, FAILED for a finding or incomplete. A record that breaks its
+    (weir-verify-evidence/2, or /1 as weir-run 0.3.0 wrote it, or
+    weir-run-evidence/1): PASSED for clean, FAILED for a finding or
+    incomplete. A record that breaks its
     schema, or whose verdict its fields do not support, is refused (exit 2)."""
     try:
         doc = evidence.predicate(evidence_path.read_bytes(), url)

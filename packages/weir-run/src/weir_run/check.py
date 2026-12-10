@@ -26,7 +26,7 @@ import re
 import shutil
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
@@ -280,8 +280,11 @@ def run_spec(
     json_report: Path | None = None,
     python: str = sys.executable,
     require_isolation: bool = False,
+    evidence: Callable[[str, int], None] | None = None,
 ) -> int:
-    """Run every flow of spec, judge, clean up. Returns the exit code."""
+    """Run every flow of spec, judge, clean up. Returns the exit code. With
+    evidence, a run that reached a verdict hands it its JSON report and
+    exit code."""
     warn_unowned(spec, err)
     run = CheckRun(spec, judge, seed=seed, python=python, require_isolation=require_isolation)
     try:
@@ -289,12 +292,15 @@ def run_spec(
             run.run_flow(flow)
         run.stop()
         run.relay(err)
-        judged = run.judge(json_report=json_report is not None)
+        judged = run.judge(json_report=json_report is not None or evidence is not None)
         out.write(run.redacted(judged.stdout))
         if judged.stderr:
             err.write(run.redacted(judged.stderr))
         if json_report is not None and run.json_verdict is not None:
             json_report.write_text(run.redacted(run.json_verdict.stdout), encoding="utf-8")
+        reached = judged.code in verdict.JUDGE_RESULTS
+        if evidence is not None and reached and run.json_verdict is not None:
+            evidence(run.redacted(run.json_verdict.stdout), judged.code)
         return judged.code
     finally:
         for directory in run.cleanup():

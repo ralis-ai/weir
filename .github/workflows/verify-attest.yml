@@ -1,12 +1,13 @@
-# Signs a `weir-run verify` evidence record as an in-toto test result, in a
-# job separate from the one that ran verify (docs/verify.md, "The signed result").
-name: Sign a weir-run verify result
+# Signs a `weir-run verify` or `weir-run run` evidence record as an in-toto
+# test result, in a job separate from the one that ran the check
+# (docs/verify.md, "The signed result").
+name: Sign a weir-run result
 
 on:
   workflow_call:
     inputs:
       evidence-artifact:
-        description: The artifact that holds weir-verify-evidence.json.
+        description: The artifact that holds weir-verify-evidence.json or weir-run-evidence.json.
         type: string
         required: true
       subject-name:
@@ -67,7 +68,20 @@ jobs:
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          record="$GITHUB_WORKSPACE/evidence/weir-verify-evidence.json"
+          record=""
+          for name in weir-verify-evidence.json weir-run-evidence.json; do
+            if [ -f "$GITHUB_WORKSPACE/evidence/$name" ]; then
+              if [ -n "$record" ]; then
+                echo "::error::the evidence artifact holds more than one record"
+                exit 1
+              fi
+              record="$GITHUB_WORKSPACE/evidence/$name"
+            fi
+          done
+          if [ -z "$record" ]; then
+            echo "::error::the evidence artifact holds no weir-verify-evidence.json or weir-run-evidence.json"
+            exit 1
+          fi
           uv run --frozen --no-dev --package weir-run weir-run predicate \
             --evidence "$record" --url "$RUN_URL" > "$RUNNER_TEMP/predicate.json"
           digest=$(jq -r '.image_digest // empty' "$record")
@@ -94,6 +108,7 @@ jobs:
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        id: attest
         with:
           subject-name: ${{ inputs.subject-name }}
           subject-digest: ${{ steps.predicate.outputs.digest }}
@@ -101,3 +116,11 @@ jobs:
           predicate-path: ${{ runner.temp }}/predicate.json
           push-to-registry: ${{ inputs.push-to-registry }}
           create-storage-record: false
+
+      # A copy of the signed result in the caller's own run, to keep and to
+      # verify offline with `gh attestation verify --bundle`.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.evidence-artifact }}-bundle
+          path: ${{ steps.attest.outputs.bundle-path }}
+          if-no-files-found: error

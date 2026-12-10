@@ -12,19 +12,16 @@ the evidence record it wrote.
 
 from __future__ import annotations
 
-import base64
-import binascii
 import hashlib
 import json
-import re
 import sys
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote
 
 import msgspec
 import pytest
+from _forms import forms
 from click.testing import CliRunner, Result
 
 from weir_run import cli, evidence, evidence_v1, isolation, verify
@@ -296,19 +293,6 @@ def test_a_judge_reason_verify_does_not_know_is_incomplete(
 # -- the record holds no value ------------------------------------------------
 
 
-def _forms(data: bytes) -> list[str]:
-    """data as text, URL-decoded, JSON-unescaped, and every base64 run decoded."""
-    text = data.decode("utf-8")
-    forms = [text, unquote(text), json.dumps(json.loads(text), ensure_ascii=False)]
-    for run in re.findall(r"[A-Za-z0-9+/_=-]{8,}", text):
-        for decode in (base64.b64decode, base64.urlsafe_b64decode):
-            try:
-                forms.append(decode(run + "=" * (-len(run) % 4)).decode("latin-1"))
-            except (binascii.Error, ValueError):
-                pass
-    return forms
-
-
 @posix_only
 def test_the_record_and_predicate_hold_no_trace_of_the_key(
     tmp_path: Path, judge: list[str], isolated: None
@@ -319,7 +303,7 @@ def test_the_record_and_predicate_hold_no_trace_of_the_key(
     predicate = _predicate(tmp_path, record).stdout.encode()
     windows = {held[i : i + 6] for i in range(len(held) - 5)}
     for artifact in ((tmp_path / "evidence.json").read_bytes(), predicate):
-        for form in _forms(artifact):
+        for form in forms(artifact):
             assert not [w for w in windows if w in form]
 
 

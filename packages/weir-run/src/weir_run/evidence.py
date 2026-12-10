@@ -1,20 +1,22 @@
-"""The evidence record of a `weir-run verify` run and the in-toto
-test-result predicate made from it. verify writes only fixed names,
-verdicts, counts, digests and versions, never a value; a name field is
-pattern-checked, not a list, so the schema alone does not prove it holds
-no value (docs/verify.md)."""
+"""The evidence records of a `weir-run verify` run and of a `weir-run run`,
+and the in-toto test-result predicate made from either. weir-run writes
+only fixed names, ids, verdicts, counts, digests and versions, never a
+value; a name or id field is pattern-checked, not a list, so the schema
+alone does not prove it holds no value (docs/verify.md)."""
 
 from __future__ import annotations
 
 import hashlib
-from typing import Annotated, Any, Literal
+from collections import Counter
+from typing import Annotated, Any, Literal, get_args
 
 import msgspec
 
-from weir_run import evidence_v1
+from weir_run import evidence_v1, verdict
 from weir_run.evidence_v1 import JUDGE_REASONS as JUDGE_REASONS
 from weir_run.evidence_v1 import SINKS as SINKS
 from weir_run.evidence_v1 import (
+    Count,
     Digest,
     ManifestDigest,
     Name,
@@ -25,8 +27,10 @@ from weir_run.evidence_v1 import (
     Tool,
 )
 from weir_run.evidence_v1 import Incomplete as Incomplete
+from weir_run.spec import ID_RE
 
 SCHEMA = "weir-verify-evidence/2"
+RUN_SCHEMA = "weir-run-evidence/1"
 PREDICATE_TYPE = "https://in-toto.io/attestation/test-result/v0.1"
 # What fails a run (docs/canary.md, "Coverage states"), and why a tool call
 # was unmediated (docs/canary.md, "Tool calls").
@@ -58,9 +62,60 @@ class Evidence(Strict):
     network: Network
 
 
-# A record `weir-run predicate` loads: the one verify writes, or one
+# A verify record `weir-run predicate` loads: the one verify writes, or one
 # weir-run 0.3.0 wrote.
 type Record = Evidence | evidence_v1.Evidence
+
+# A placement or flow id, by the ledger's id rule (docs/canary.md), which
+# also keeps every value out of it.
+Id = Annotated[str, msgspec.Meta(pattern=f"^{ID_RE.pattern}$")]
+# The judge's reasons (docs/canary.md, "Coverage states"); judge_other
+# stands for one a newer judge gives.
+RunReason = Literal[evidence_v1.JudgeReason, "partial_match", "judge_other"]
+RUN_REASONS: frozenset[str] = frozenset(get_args(RunReason))
+
+
+class RunPlacement(Strict):
+    id: Id
+    required: bool
+    state: Literal["leaked", "exercised", "not_exercised"]
+    hits: Count
+
+
+class Flow(Strict):
+    id: Id
+    status: Literal["ok", "failed", "timeout", "skipped"]
+
+
+class RunIncomplete(Strict):
+    reason: RunReason
+    count: Annotated[int, msgspec.Meta(ge=1)]
+
+
+class RunNetwork(Strict):
+    isolated: bool
+    required: bool
+    direct_attempts: Count
+
+
+class RunEvidence(Strict):
+    schema: Literal["weir-run-evidence/1"]
+    tools: list[Tool]
+    config_sha256: ManifestDigest
+    image_digest: Digest | None
+    verdict: Verdict
+    findings: list[Finding]
+    placements: list[RunPlacement]
+    flows: list[Flow]
+    incomplete: list[RunIncomplete]
+    network: RunNetwork
+
+
+RECORDS: dict[str, type[Record | RunEvidence]] = {
+    SCHEMA: Evidence,
+    evidence_v1.SCHEMA: evidence_v1.Evidence,
+    RUN_SCHEMA: RunEvidence,
+}
 
 
 class _Schema(msgspec.Struct):
@@ -79,18 +134,17 @@ def _finding_key(f: Finding) -> tuple[str, str]:
     return (f.type, f.reason or "")
 
 
-def findings_supported(e: Evidence) -> bool:
+def findings_supported(findings: list[Finding], hits: int) -> bool:
     """Findings sorted and unique by type and reason; a leak finding, with
-    no reason, exactly when the sinks hold hits, counting them; an
+    no reason, exactly when the record holds hits, counting them; an
     unmediated-tool-call finding always with its reason."""
-    keys = [_finding_key(f) for f in e.findings]
+    keys = [_finding_key(f) for f in findings]
     if keys != sorted(set(keys)):
         return False
-    hits = sum(s.hits for s in e.sinks)
-    leaks = [f for f in e.findings if f.type == "leak"]
+    leaks = [f for f in findings if f.type == "leak"]
     if [(f.reason, f.count) for f in leaks] != ([(None, hits)] if hits else []):
         return False
-    return all(f.reason is not None for f in e.findings if f.type == "unmediated-tool-call")
+    return all(f.reason is not None for f in findings if f.type == "unmediated-tool-call")
 
 
 def derive(e: Record) -> Verdict:
@@ -115,28 +169,124 @@ def derive(e: Record) -> Verdict:
     return "clean" if complete else "incomplete"
 
 
-def encode(e: Evidence) -> bytes:
+def derive_run(e: RunEvidence) -> Verdict:
+    """The verdict a run record's fields support, by the run's rules
+    (docs/canary.md, "Coverage states" and "Tool calls"): a leak first, then
+    an unmediated tool call; clean needs a placement and a flow, every flow
+    ok, every required placement exercised, isolation if the run required
+    it, no direct connection attempt and no reason."""
+    if any(p.state == "leaked" for p in e.placements):
+        return "leak"
+    if any(f.type == "unmediated-tool-call" for f in e.findings):
+        return "unmediated-tool-call"
+    complete = (
+        bool(e.placements)
+        and bool(e.flows)
+        and all(f.status == "ok" for f in e.flows)
+        and all(p.state == "exercised" or not p.required for p in e.placements)
+        and (e.network.isolated or not e.network.required)
+        and e.network.direct_attempts == 0
+        and not e.incomplete
+    )
+    return "clean" if complete else "incomplete"
+
+
+def run_record(
+    report: str,
+    code: int,
+    *,
+    tools: list[dict[str, str]],
+    config_sha256: str,
+    image_digest: str | None,
+) -> bytes:
+    """The record of a `weir-run run`, from its JSON report (canary-report/2)
+    and exit code: the run's result and unmediated tool calls by reason, and
+    the judge's placement ids, states and hits, flow statuses, reasons by
+    count and network. Never a hit's file, location or sink, a reason's
+    subject or a tool's name. A report whose result its own fields or the
+    run's exit code do not support raises EvidenceError, so a record is
+    never more lenient than its run."""
+    try:
+        doc = msgspec.json.decode(report)
+        judged = doc["judge"]
+        hits = len(judged["hits"])
+        findings: list[dict[str, Any]] = []
+        if hits:
+            findings.append({"type": "leak", "reason": None, "count": hits})
+        unmediated: Counter[str] = Counter()
+        for entry in doc["unmediated"]:
+            unmediated[str(entry["reason"])] += int(entry["count"])
+        findings += [
+            {"type": "unmediated-tool-call", "reason": r, "count": n}
+            for r, n in sorted(unmediated.items())
+        ]
+        reasons = Counter(
+            r if r in RUN_REASONS else "judge_other"
+            for r in (str(i["reason"]) for i in judged["incomplete"])
+        )
+        network = judged["network"]
+        fields = {
+            "schema": RUN_SCHEMA,
+            "tools": tools,
+            "config_sha256": config_sha256,
+            "image_digest": image_digest,
+            "verdict": doc["result"],
+            "findings": findings,
+            "placements": [
+                {k: p[k] for k in ("id", "required", "state", "hits")} for p in judged["placements"]
+            ],
+            "flows": [{k: f[k] for k in ("id", "status")} for f in judged["flows"]],
+            "incomplete": [{"reason": r, "count": n} for r, n in sorted(reasons.items())],
+            "network": {
+                "isolated": network["isolated"],
+                "required": network["required"],
+                "direct_attempts": sum(d["attempts"] for d in network["direct"]),
+            },
+        }
+        record = msgspec.convert(fields, RunEvidence)
+    except (msgspec.DecodeError, KeyError, TypeError, ValueError):
+        raise EvidenceError from None
+    if verdict.EXIT_CODES[record.verdict] != code:
+        raise EvidenceError
+    return encode(record)
+
+
+def encode(e: Evidence | RunEvidence) -> bytes:
     """The record's bytes, checked against the schema on the way out."""
     data = msgspec.json.format(msgspec.json.encode(e), indent=2) + b"\n"
     load(data)
     return data
 
 
-def load(data: bytes) -> Record:
-    """A record, strictly, by its own schema version: the schema, sink
-    verdicts that match their counts, findings that match the sinks (v2),
-    and a verdict its fields support. Anything else raises EvidenceError."""
+def _supported(e: Record | RunEvidence) -> bool:
+    """Counts, findings and a verdict the record's own fields support."""
+    if isinstance(e, RunEvidence):
+        hits = sum(p.hits for p in e.placements)
+        return (
+            all((p.state == "leaked") == bool(p.hits) for p in e.placements)
+            and findings_supported(e.findings, hits)
+            and e.verdict == derive_run(e)
+        )
+    if isinstance(e, Evidence) and not findings_supported(e.findings, sum(s.hits for s in e.sinks)):
+        return False
+    return all(s.verdict == sink_verdict(s.received, s.hits) for s in e.sinks) and (
+        e.verdict == derive(e)
+    )
+
+
+def load(data: bytes) -> Record | RunEvidence:
+    """A record, strictly, by the schema its `schema` names: sink verdicts
+    and placement states that match their counts, findings that match its
+    hits (verify v2 and run), and a verdict its fields support. Anything
+    else raises EvidenceError."""
     try:
-        version = msgspec.json.decode(data, type=_Schema).schema
-        kind = evidence_v1.Evidence if version == evidence_v1.SCHEMA else Evidence
+        kind = RECORDS.get(msgspec.json.decode(data, type=_Schema).schema)
+        if kind is None:
+            raise EvidenceError
         e = msgspec.json.decode(data, type=kind)
     except msgspec.DecodeError:  # ValidationError included
         raise EvidenceError from None
-    if (
-        any(s.verdict != sink_verdict(s.received, s.hits) for s in e.sinks)
-        or (isinstance(e, Evidence) and not findings_supported(e))
-        or e.verdict != derive(e)
-    ):
+    if not _supported(e):
         raise EvidenceError
     return e
 
@@ -146,17 +296,26 @@ def predicate(data: bytes, url: str | None = None) -> dict[str, Any]:
     clean, FAILED for any finding and for incomplete, never WARNED. A v1
     record makes the predicate weir-run 0.3.0 made for it."""
     e = load(data)
-    passed = [f"sink:{s.name}" for s in e.sinks if s.verdict == "clean"]
-    failed = [f"sink:{s.name}" for s in e.sinks if s.verdict != "clean"]
-    if isinstance(e, Evidence):
+    if isinstance(e, RunEvidence):
+        checked = {"name": "weir-run-config", "digest": {"sha256": e.config_sha256}}
+        # An optional placement no flow touched was not tested either way.
+        tested = [p for p in e.placements if p.required or p.state != "not_exercised"]
+        tests = [(f"placement:{p.id}", p.state == "exercised") for p in tested]
+        tests += [(f"flow:{f.id}", f.status == "ok") for f in e.flows]
+    else:
+        checked = {"name": "weir-verify-manifest", "digest": {"sha256": e.manifest_sha256}}
+        tests = [(f"sink:{s.name}", s.verdict == "clean") for s in e.sinks]
+    passed = [name for name, ok in tests if ok]
+    failed = [name for name, ok in tests if not ok]
+    if not isinstance(e, evidence_v1.Evidence):
         failed += [f"finding:{t}" for t in dict.fromkeys(f.type for f in e.findings)]
     failed += [f"incomplete:{i.reason}" for i in e.incomplete]
     out: dict[str, Any] = {
         "result": "PASSED" if e.verdict == "clean" else "FAILED",
         "configuration": [
-            {"name": "weir-verify-manifest", "digest": {"sha256": e.manifest_sha256}},
+            checked,
             {
-                "name": "weir-verify-evidence.json",
+                "name": e.schema.partition("/")[0] + ".json",
                 "digest": {"sha256": hashlib.sha256(data).hexdigest()},
                 "mediaType": "application/json",
                 "annotations": msgspec.to_builtins(e),
