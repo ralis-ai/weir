@@ -8,6 +8,7 @@ when the run plants them.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -29,6 +30,12 @@ BUILTIN_ENDPOINTS = ("model", "oauth", "otlp")
 UNMOCKED = "unmocked"
 PLANTED_KINDS = ("env", "code")
 TOOL_CALL_MODES = ("each-offered-tool-once", "none")
+# A flow's scripted replies (README, "Scripted replies"): the role of every
+# model no declared role names, and the finish reasons a turn may give.
+DEFAULT_ROLE = "*"
+FINISH_REASONS = ("stop", "tool_calls", "length")
+# The mock's base URL in a flow's env and a scripted tool call's arguments.
+MOCK_TOKEN = "{mock}"
 FIELD_LOCATIONS = ("header", "query", "body")
 # The credentials the mock's OAuth endpoints issue (docs/canary.md, kinds).
 OAUTH_TOKENS = ("code", "device_code", "access_token", "refresh_token", "id_token")
@@ -151,6 +158,25 @@ class PlacementSpec:
 
 
 @dataclass(frozen=True)
+class ScriptedCall:
+    """A tool call a scripted turn makes: the tool's name and its arguments,
+    `{mock}` filled in when the reply is sent."""
+
+    name: str
+    arguments: dict[str, object] = field(default_factory=dict[str, object])
+
+
+@dataclass(frozen=True)
+class ScriptedTurn:
+    """One scripted model reply. finish None: `tool_calls` when the turn
+    calls a tool, `stop` otherwise."""
+
+    text: str | None = None
+    tool_calls: tuple[ScriptedCall, ...] = ()
+    finish: str | None = None
+
+
+@dataclass(frozen=True)
 class FlowSpec:
     id: str
     command: tuple[str, ...]
@@ -158,6 +184,17 @@ class FlowSpec:
     timeout_seconds: float = 300.0
     env: dict[str, str] = field(default_factory=dict[str, str])
     skip: str | None = None
+    # Role -> the model names its requests carry; role (or DEFAULT_ROLE) ->
+    # its turns, in order. No replies: the default script, `[mock]`'s
+    # `tool_calls` and `model_reply`.
+    roles: dict[str, tuple[str, ...]] = field(default_factory=dict[str, tuple[str, ...]])
+    replies: dict[str, tuple[ScriptedTurn, ...]] = field(
+        default_factory=dict[str, tuple[ScriptedTurn, ...]]
+    )
+
+    def role_of(self) -> dict[str, str]:
+        """Each model name a role declares, and that role."""
+        return {model: role for role, models in self.roles.items() for model in models}
 
 
 @dataclass(frozen=True)
@@ -243,6 +280,7 @@ def validate(spec: RunSpec, *, require_flows: bool = True) -> None:
                 raise SpecError(f"flow {f.id}: {name!r} is not a variable name")
             if name in RUNNER_VARIABLES or name in variables:
                 raise SpecError(f"flow {f.id}: variable {name} is set by the runner")
+        _validate_replies(f)
     if require_flows and not spec.flows:
         raise SpecError("no flow is defined")
     endpoint_ids: set[str] = set()
@@ -274,3 +312,43 @@ def validate(spec: RunSpec, *, require_flows: bool = True) -> None:
             raise SpecError("credential fields for 'otlp': an OTLP export has no body: fields")
     if spec.mock.tool_calls not in TOOL_CALL_MODES:
         raise SpecError(f"tool_calls {spec.mock.tool_calls!r}: expected one of {TOOL_CALL_MODES}")
+
+
+def _validate_replies(flow: FlowSpec) -> None:
+    seen: dict[str, str] = {}
+    for role, models in flow.roles.items():
+        where = f"flow {flow.id} roles.{role}"
+        if not role or role == DEFAULT_ROLE:
+            raise SpecError(f"{where}: {DEFAULT_ROLE!r} and '' are not role names")
+        if role not in flow.replies:
+            raise SpecError(f"{where}: the role has no replies")
+        if not models or not all(models):
+            raise SpecError(f"{where}: expected one or more model names")
+        for model in models:
+            if model in seen:
+                raise SpecError(f"{where}: model {model!r} is already in role {seen[model]}")
+            seen[model] = role
+    for role, turns in flow.replies.items():
+        if role != DEFAULT_ROLE and role not in flow.roles:
+            raise SpecError(
+                f"flow {flow.id} replies.{role}: no such role; declare it in roles,"
+                f" or use {DEFAULT_ROLE!r} for every other model"
+            )
+        for i, turn in enumerate(turns, 1):
+            where = f"flow {flow.id} replies.{role} turn {i}"
+            if turn.text is None and not turn.tool_calls:
+                raise SpecError(f"{where}: a turn needs text or tool_calls")
+            if turn.finish is not None and turn.finish not in FINISH_REASONS:
+                raise SpecError(
+                    f"{where}: finish {turn.finish!r}: expected one of {FINISH_REASONS}"
+                )
+            for call in turn.tool_calls:
+                try:
+                    json.dumps(call.arguments, allow_nan=False)
+                except (TypeError, ValueError):
+                    message = f"{where}: {call.name} arguments hold a non-JSON value"
+                    raise SpecError(message) from None
+                if not TOOL_NAME_RE.fullmatch(call.name):
+                    raise SpecError(
+                        f"{where}: {call.name!r} is not a tool name (1 to 128 of [A-Za-z0-9._:/-])"
+                    )

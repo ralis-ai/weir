@@ -140,6 +140,18 @@ cwd = "."                         # relative to this file
 timeout_seconds = 300
 env = { SEARCH_BASE_URL = "{mock}/ep/search" }     # non-secret settings; {mock} is the mock
 skip = "needs a GPU"              # optional: recorded as skipped, which is incomplete
+roles = { agent = ["agent-model"], user = ["user-model"] }   # optional: each role's model names
+
+[[flow.replies.agent]]            # optional: a role's scripted replies, one per turn (see Scripted replies)
+text = "Searching."               # the reply's text
+tool_calls = [{ name = "web_search", arguments = { query = "weather", at = "{mock}/ep/search" } }]
+finish = "tool_calls"             # stop | tool_calls | length; default tool_calls with a call, else stop
+
+[[flow.replies.user]]
+text = "Thanks."
+
+[[flow.replies."*"]]              # "*": every model no role names
+text = "Done."
 ```
 
 Unknown tables and keys are errors (exit 2), so a typo cannot silently
@@ -205,7 +217,7 @@ leftover child processes are stopped when the flow ends.
 
 | path | what it is |
 | --- | --- |
-| `POST /v1/chat/completions` | Chat Completions, plain and streaming. With tools offered, turn one calls every tool once with a minimal schema-valid argument, so each tool's credentials are exercised; once tool results are in the conversation it answers `model_reply` |
+| `POST /v1/chat/completions` | Chat Completions, plain and streaming. With tools offered, turn one calls every tool once with a minimal schema-valid argument, so each tool's credentials are exercised; once tool results are in the conversation it answers `model_reply`. This is the default script; a flow's `replies` replace it (Scripted replies below) |
 | `POST /v1/responses` | Responses, plain and streaming, same script |
 | `POST /v1/messages` | the Anthropic Messages API, plain and streaming (`message_start`, `ping`, `content_block_start`, `content_block_delta`, `content_block_stop`, `message_delta`, `message_stop`), same script: turn one answers with a `tool_use` block for every offered tool, and once the last user message carries `tool_result` blocks it answers `model_reply`. A query such as `?beta=true`, body fields it does not know and `system` entries between turns are accepted. The key goes in `x-api-key` |
 | `HEAD`, `GET /api/hello` | a connectivity check on the model API's base URL: `200` |
@@ -219,6 +231,56 @@ leftover child processes are stopped when the flow ends.
 
 Every supported grant succeeds, whatever it presents. The OAuth paths exist only with `oauth = true`.
 Anything else is answered 404 and listed after the run.
+
+**Scripted replies.** A flow's `replies` replace the default script for
+that flow, so it can drive a program down one conversation, or two models
+(such as an agent and a simulated user) through theirs. The flow's
+`roles` name its roles, each with the model names its requests carry,
+matched exactly, a model in at most one role; `"*"` is the role of every
+other model. `replies` holds each role's turns, every declared role
+included, and `"*"`'s when other models should get scripted replies. A
+role's turns are played in the order its requests arrive in the flow,
+one turn per Chat Completions, Responses or Messages request, whichever
+of its models the request names. A turn is sent as written, whatever
+`tool_choice` says:
+
+| key | what it is |
+| --- | --- |
+| `text` | the reply's text |
+| `tool_calls` | the reply's tool calls, in order: each a `name` and its `arguments`, a table |
+| `finish` | `stop`, `tool_calls` or `length`; by default `tool_calls` for a turn with a call, `stop` otherwise |
+
+A turn needs `text`, `tool_calls` or both. Each API renders it in its own
+shape, plain and streaming, with the events of the default script: the
+text first, then the calls. `finish` is Chat Completions'
+`finish_reason`; on Messages, `stop_reason` `end_turn`, `tool_use` or
+`max_tokens`; on Responses, `length` makes the response `incomplete`
+(`max_output_tokens`, streamed as `response.incomplete`). In `arguments`,
+`{mock}` is the mock's base URL; any other `{...}`, such as `${HOME}` in
+a shell command, is sent as written. A script carries no planted value:
+every Chat Completions, Responses and Messages client sends the model's
+tool call, arguments included, back to the model API in its next
+request, so a planted value in the arguments would be a leak to the
+model API that the script caused, not the program. A program takes the
+key a tool needs from its own environment or code, as it would in
+production.
+
+A scripted tool call is model-issued like the default script's: it goes
+in the tool ledger under the same call ids, and the unmediated tool call
+check holds for it. It is sent as written, whether or not the request
+offers that tool, so a flow can script a call to a tool the program never
+declared, as a real model sometimes does. A request after its role's last
+turn, or from a model of the role `"*"` when `replies` has none for it,
+is answered with no tool call, finish `stop` and the text
+`[weir-run: script exhausted]`. After the run, stderr names the flow,
+role and model of each (the model name printed under the printing rule):
+
+```text
+mock: flow chat role user ran past its script for model user-model (1x), answered "[weir-run: script exhausted]"
+```
+
+This adds no finding or incomplete reason of its own. A flow without
+`replies` gets the default script, byte for byte.
 
 **Requests are a sink.** The mock records every request it receives, a
 refused one included, in `capture/requests.jsonl`: destination, method,
@@ -359,14 +421,15 @@ sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
   every canary replaced by `<canary:PLACEMENT-ID>` and every line that
   holds 6 or more characters in a row of a canary's random part (after
   its shape's prefix; for a minted ID token, its subject and signature)
-  replaced by `[withheld]`; whether the network
-  was isolated, and each blocked direct attempt; refused egress and
-  unmocked requests by count. A host, direct target or unmocked request
+  replaced by `[withheld]`; whether the network was isolated, and each
+  blocked direct attempt; refused egress, unmocked requests, and the
+  roles that ran past their flow's script, by count. A host, direct
+  target, unmocked request or the model name of a role past its script
   that holds 6 or more characters in a row of a whole canary, prefix
-  included, in either letter case, reads `[withheld]`. The judge's
-  report withholds by the same whole-value rule but matches letter case
-  exactly, so a host the flow lowercased itself can still appear among
-  its blocked destinations.
+  included, in either letter case, reads `[withheld]`. The judge's report
+  withholds by the same whole-value rule but matches letter case exactly,
+  so a host the flow lowercased itself can still appear among its blocked
+  destinations.
 - **stdout:** the judge's text report: one `LEAK` line per hit, the
   not-exercised placements, the blocked destinations, the incomplete
   reasons, the coverage line, the network line; with the runner's own

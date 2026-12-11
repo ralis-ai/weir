@@ -36,6 +36,7 @@ from weir_run import judge as judge_cli
 from weir_run.capture import Capture
 from weir_run.ledger import Ledger
 from weir_run.mock import Mock
+from weir_run.mock.model import SCRIPT_EXHAUSTED
 from weir_run.shapes import SHAPES, ByteSource, shaped
 from weir_run.spec import FlowSpec, RunSpec, SpecError, validate
 
@@ -129,6 +130,7 @@ class CheckRun:
         env = flows.flow_environment(self.mock_url, self.planted, flow.env, home, tmp)
         stdout, stderr = self.capture.flow_streams(index, flow.id)
         self.mock.tools.start_flow()
+        self.mock.model.start_flow(flow, self.mock_url)
         status = flows.run(flow, env, stdout, stderr, self.python, self.jail)
         self.ledger.flow(flow.id, status)
         self._observe(flow.id)
@@ -209,6 +211,11 @@ class CheckRun:
             out.write(f"mock: no mock for {shown} ({count}x), answered 404\n")
         if mock.errors:
             out.write(f"mock: {mock.errors} request(s) failed inside the mock, answered 500\n")
+        for (flow_id, role, model), count in sorted(mock.model.exhausted.items()):
+            out.write(
+                f"mock: flow {flow_id} role {role} ran past its script for model"
+                f' {self.safe(model, host=True)} ({count}x), answered "{SCRIPT_EXHAUSTED}"\n'
+            )
 
     def unmediated(self) -> list[verdict.UnmediatedEntry]:
         """The mock's unmediated tool calls, as the run prints them."""

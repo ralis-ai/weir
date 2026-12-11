@@ -3,6 +3,25 @@
 ## [Unreleased]
 
 ### Added
+- **weir-run flows can script the mock's model replies** (`weir-run`). A
+  flow's `roles` name the roles in its conversation, such as an agent and
+  a simulated user, each with the model names its requests carry, and its
+  `[[flow.replies.<role>]]` tables give each role's replies turn by turn:
+  the text, the tool calls with their arguments, and the finish reason
+  (`stop`, `tool_calls` or `length`). `"*"` is the role of every other
+  model. A role's turns count per flow in request order, so one flow can
+  drive two models down a set conversation. Scripted
+  replies work on Chat Completions, Responses and Messages, plain and
+  streaming, with the same event shapes as before. `{mock}` in a tool
+  call's arguments is filled in with the mock's URL; any other `{...}` is
+  sent as written. A script carries no planted value: a client sends the
+  model's tool call back to the model API in its next request, so a
+  planted value there would be a leak the script caused, not the
+  program. A scripted tool call goes in the tool ledger like any other
+  and is sent as written, even to a tool the request did not offer, and
+  a role past its script gets the reply `[weir-run: script exhausted]`;
+  the run's stderr names the flow, role and model. A flow without
+  replies gets the same replies as before, byte for byte.
 - **Gemini API keys that start with `AQ.` are now detected** (`weir-scan`).
   Google AI Studio issues Gemini API keys in this form beside the `AIza`
   one: `AQ.`, a fixed four-character marker, then 46 characters of

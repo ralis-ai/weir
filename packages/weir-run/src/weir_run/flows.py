@@ -18,10 +18,9 @@ from pathlib import Path
 from typing import Any
 
 from weir_run.isolation import Jail
-from weir_run.spec import FlowSpec
+from weir_run.spec import MOCK_TOKEN, FlowSpec
 
 PYTHON_TOKEN = "{python}"
-MOCK_TOKEN = "{mock}"
 
 
 def flow_environment(

@@ -19,6 +19,8 @@ from weir_run.spec import (
     MockSpec,
     PlacementSpec,
     RunSpec,
+    ScriptedCall,
+    ScriptedTurn,
     SpecError,
     default_variable,
     validate,
@@ -28,7 +30,9 @@ _TOP = {"mock", "placement", "flow"}
 _MOCK = {"oauth", "model_reply", "tool_calls", "credential_fields", "endpoint"}
 _ENDPOINT = {"id", "credential_fields", "status", "reply", "content_type", "capture", "tool"}
 _PLACEMENT = {"id", "kind", "variable", "shape", "required", "provider", "provider_host"}
-_FLOW = {"id", "command", "cwd", "timeout_seconds", "env", "skip"}
+_FLOW = {"id", "command", "cwd", "timeout_seconds", "env", "skip", "roles", "replies"}
+_TURN = {"text", "tool_calls", "finish"}
+_CALL = {"name", "arguments"}
 
 
 def _table(value: object, where: str) -> dict[str, object]:
@@ -134,6 +138,31 @@ def _placement(t: dict[str, object]) -> PlacementSpec:
     )
 
 
+def _turn(t: dict[str, object], where: str) -> ScriptedTurn:
+    _keys(t, _TURN, where)
+    calls: list[ScriptedCall] = []
+    for c in _tables(t.get("tool_calls", []), f"{where} tool_calls"):
+        _keys(c, _CALL, f"{where} tool_calls")
+        arguments = _table(c.get("arguments", {}), f"{where} tool_calls arguments")
+        calls.append(ScriptedCall(_str(c, "name", f"{where} tool_calls"), arguments))
+    return ScriptedTurn(_opt_str(t, "text", where), tuple(calls), _opt_str(t, "finish", where))
+
+
+def _replies(value: object, where: str) -> dict[str, tuple[ScriptedTurn, ...]]:
+    return {
+        role: tuple(
+            _turn(turn, f"{where} replies.{role} turn {i}")
+            for i, turn in enumerate(_tables(turns, f"{where} replies.{role}"), 1)
+        )
+        for role, turns in _table(value, f"{where}: replies").items()
+    }
+
+
+def _roles(value: object, where: str) -> dict[str, tuple[str, ...]]:
+    roles = _table(value, f"{where}: roles")
+    return {role: tuple(_str_list(roles, role, f"{where} roles")) for role in roles}
+
+
 def _flow(t: dict[str, object], base: Path) -> FlowSpec:
     where = f"flow {t.get('id', '?')}"
     _keys(t, _FLOW, where)
@@ -150,6 +179,8 @@ def _flow(t: dict[str, object], base: Path) -> FlowSpec:
         timeout_seconds=float(timeout),
         env=cast(dict[str, str], env),
         skip=_opt_str(t, "skip", where),
+        roles=_roles(t.get("roles", {}), where),
+        replies=_replies(t.get("replies", {}), where),
     )
 
 

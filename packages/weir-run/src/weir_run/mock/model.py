@@ -3,11 +3,15 @@
 OpenAI-compatible Chat Completions (plain and streaming), Responses (plain
 and streaming), Embeddings and Models, and the Anthropic Messages API
 (plain and streaming), served under `{mock}/v1`. No model decides
-anything: with `tool_calls = "each-offered-tool-once"` the first turn
-calls every offered tool once with a minimal schema-valid argument, so the
-program exercises each tool's credentials, and once tool results are in
-the conversation the reply is the configured text. Timestamps are fixed
-constants; the runner never reads the wall clock.
+anything. A flow's scripted replies answer each role, the models a request
+names, turn by turn, and a role past its script gets SCRIPT_EXHAUSTED.
+Without a script, the default one: with
+`tool_calls = "each-offered-tool-once"` the first turn calls every offered
+tool once with a minimal schema-valid argument, so the program exercises
+each tool's credentials, and once tool results are in the conversation the
+reply is the configured text. Either way `_reply`
+makes one reply that each API renders, plain or streaming. Timestamps are
+fixed constants; the runner never reads the wall clock.
 
 The model API is also the authority on which tool calls the model made
 (docs/canary.md, "Tool calls"): it puts every call it issues in the
@@ -23,15 +27,34 @@ import itertools
 import json
 import struct
 import threading
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, cast
 
 from weir_run.mock.tools import ToolLedger, ToolResult
+from weir_run.spec import DEFAULT_ROLE, MOCK_TOKEN, FlowSpec, ScriptedTurn
 
 CREATED = 1_700_000_000
 MODEL = "mock-model"
 EMBEDDING_DIMENSIONS = 8
+# The text of the reply to a model past its flow's script.
+SCRIPT_EXHAUSTED = "[weir-run: script exhausted]"
+STOP_REASONS = {"stop": "end_turn", "tool_calls": "tool_use", "length": "max_tokens"}
 
 type Json = dict[str, Any]
+type Offered = Sequence[tuple[str, object]]
+
+
+@dataclass(frozen=True)
+class Reply:
+    """One model reply before an API renders it: its text, its tool calls
+    as (tool, arguments) and its finish reason (`stop`, `tool_calls` or
+    `length`)."""
+
+    text: str | None
+    calls: tuple[tuple[str, object], ...]
+    finish: str
 
 
 def _obj(value: object) -> Json:
@@ -104,8 +127,20 @@ def _input(parameters: object) -> object:
     return minimal(schema, defs) if schema else {}
 
 
-def _arguments(parameters: object) -> str:
-    return json.dumps(_input(parameters))
+def _fill(value: object, mock_url: str) -> object:
+    """value with each `{mock}` in its strings replaced by mock_url."""
+    if isinstance(value, str):
+        return value.replace(MOCK_TOKEN, mock_url)
+    if isinstance(value, dict):
+        return {k: _fill(v, mock_url) for k, v in cast(Json, value).items()}
+    if isinstance(value, list):
+        return [_fill(v, mock_url) for v in cast(list[Any], value)]
+    return value
+
+
+def _model(request: Json) -> str:
+    model = request.get("model")
+    return model if isinstance(model, str) else MODEL
 
 
 def _names(value: object) -> set[str]:
@@ -195,17 +230,57 @@ class ModelApi:
         self.tools = ToolLedger() if tools is None else tools
         self._ids = itertools.count(1)
         self._lock = threading.Lock()
+        self._flow = ""
+        self._replies: Mapping[str, Sequence[ScriptedTurn]] = {}
+        self._role_of: Mapping[str, str] = {}
+        self._mock_url = ""
+        self._turns: Counter[str] = Counter()
+        # Requests answered SCRIPT_EXHAUSTED, by (flow, role, model).
+        self.exhausted: Counter[tuple[str, str, str]] = Counter()
 
     def _next(self) -> int:
         with self._lock:
             return next(self._ids)
+
+    def start_flow(self, flow: FlowSpec, mock_url: str) -> None:
+        """Play flow's script from each role's first turn; mock_url fills
+        `{mock}` in its tool calls' arguments."""
+        with self._lock:
+            self._flow, self._replies, self._mock_url = flow.id, flow.replies, mock_url
+            self._role_of = flow.role_of()
+            self._turns.clear()
+
+    def _reply(self, model: str, offered: Offered, fresh: bool) -> Reply:
+        """The one place a model reply is made: the next turn of the flow's
+        role for model, or the default script. offered: the request's tools
+        and their schemas; fresh: no tool result since the last user message
+        and tool choice not `none`."""
+        with self._lock:
+            mock_url = self._mock_url
+            turn: ScriptedTurn | None = None
+            if self._replies:
+                role = self._role_of.get(model, DEFAULT_ROLE)
+                turns = self._replies.get(role, ())
+                index = self._turns[role]
+                self._turns[role] += 1
+                if index >= len(turns):
+                    self.exhausted[self._flow, role, model] += 1
+                    return Reply(SCRIPT_EXHAUSTED, (), "stop")
+                turn = turns[index]
+        if turn is None:
+            if self.call_tools and offered and fresh:
+                calls = tuple((name, _input(schema)) for name, schema in offered)
+                return Reply(None, calls, "tool_calls")
+            return Reply(self.reply, (), "stop")
+        calls = tuple((c.name, _fill(c.arguments, mock_url)) for c in turn.tool_calls)
+        return Reply(turn.text, calls, turn.finish or ("tool_calls" if calls else "stop"))
 
     # -- Chat Completions ----------------------------------------------
 
     def chat(self, request: Json) -> tuple[bytes, str]:
         self.tools.results(_chat_results(request))
         n = self._next()
-        model = request.get("model") if isinstance(request.get("model"), str) else MODEL
+        model = _model(request)
         messages = [_obj(m) for m in _list(request.get("messages"))]
         last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
         answered = any(m.get("role") == "tool" for m in messages[last_user + 1 :])
@@ -214,24 +289,21 @@ class ModelApi:
             for t in _list(request.get("tools"))
             if _obj(t).get("type", "function") == "function"
         ]
-        calls: list[Json] = []
-        if self.call_tools and tools and not answered and request.get("tool_choice") != "none":
-            calls = [
-                {
-                    "id": self.tools.issue(f"call_mock_{n}_{i}", str(t.get("name", ""))),
-                    "type": "function",
-                    "function": {
-                        "name": str(t.get("name", "")),
-                        "arguments": _arguments(t.get("parameters")),
-                    },
-                }
-                for i, t in enumerate(tools)
-            ]
-        finish = "tool_calls" if calls else "stop"
+        offered = [(str(t.get("name", "")), t.get("parameters")) for t in tools]
+        reply = self._reply(model, offered, not answered and request.get("tool_choice") != "none")
+        calls: list[Json] = [
+            {
+                "id": self.tools.issue(f"call_mock_{n}_{i}", name),
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps(value)},
+            }
+            for i, (name, value) in enumerate(reply.calls)
+        ]
+        finish = reply.finish
         base: Json = {"id": f"chatcmpl-mock-{n}", "created": CREATED, "model": model}
         usage = {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
         if not request.get("stream"):
-            message: Json = {"role": "assistant", "content": None if calls else self.reply}
+            message: Json = {"role": "assistant", "content": reply.text}
             if calls:
                 message["tool_calls"] = calls
             body = {
@@ -252,12 +324,9 @@ class ModelApi:
         events: list[tuple[str | None, object]] = [
             (None, delta({"role": "assistant", "content": ""}))
         ]
-        if calls:
-            events += [
-                (None, delta({"tool_calls": [{"index": i, **c}]})) for i, c in enumerate(calls)
-            ]
-        else:
-            events.append((None, delta({"content": self.reply})))
+        if reply.text is not None:
+            events.append((None, delta({"content": reply.text})))
+        events += [(None, delta({"tool_calls": [{"index": i, **c}]})) for i, c in enumerate(calls)]
         events.append((None, delta({}, finish)))
         if _obj(request.get("stream_options")).get("include_usage"):
             events.append((None, {**chunk, "choices": [], "usage": usage}))
@@ -269,39 +338,42 @@ class ModelApi:
     def responses(self, request: Json) -> tuple[bytes, str]:
         self.tools.results(_responses_results(request))
         n = self._next()
-        model = request.get("model") if isinstance(request.get("model"), str) else MODEL
+        model = _model(request)
         items = [_obj(i) for i in _list(request.get("input"))]
         last_user = max((i for i, m in enumerate(items) if m.get("role") == "user"), default=-1)
         answered = any(i.get("type") == "function_call_output" for i in items[last_user + 1 :])
         tools = [_obj(t) for t in _list(request.get("tools")) if _obj(t).get("type") == "function"]
-        output: list[Json]
-        if self.call_tools and tools and not answered and request.get("tool_choice") != "none":
-            output = [
-                {
-                    "type": "function_call",
-                    "id": f"fc_{n}_{i}",
-                    "call_id": self.tools.issue(f"call_mock_{n}_{i}", str(t.get("name", ""))),
-                    "name": str(t.get("name", "")),
-                    "arguments": _arguments(t.get("parameters")),
-                    "status": "completed",
-                }
-                for i, t in enumerate(tools)
-            ]
-        else:
-            output = [
+        offered = [(str(t.get("name", "")), t.get("parameters")) for t in tools]
+        reply = self._reply(model, offered, not answered and request.get("tool_choice") != "none")
+        # Responses has no finish reason: a reply cut short is incomplete.
+        status = "incomplete" if reply.finish == "length" else "completed"
+        output: list[Json] = []
+        if reply.text is not None:
+            output.append(
                 {
                     "type": "message",
                     "id": f"msg_{n}",
-                    "status": "completed",
+                    "status": status,
                     "role": "assistant",
-                    "content": [{"type": "output_text", "text": self.reply, "annotations": []}],
+                    "content": [{"type": "output_text", "text": reply.text, "annotations": []}],
                 }
-            ]
+            )
+        output += [
+            {
+                "type": "function_call",
+                "id": f"fc_{n}_{i}",
+                "call_id": self.tools.issue(f"call_mock_{n}_{i}", name),
+                "name": name,
+                "arguments": json.dumps(value),
+                "status": "completed",
+            }
+            for i, (name, value) in enumerate(reply.calls)
+        ]
         response: Json = {
             "id": f"resp_mock_{n}",
             "object": "response",
             "created_at": CREATED,
-            "status": "completed",
+            "status": status,
             "model": model,
             "output": output,
             "parallel_tool_calls": True,
@@ -315,6 +387,8 @@ class ModelApi:
                 "total_tokens": 2,
             },
         }
+        if status == "incomplete":
+            response["incomplete_details"] = {"reason": "max_output_tokens"}
         if not request.get("stream"):
             return json.dumps(response).encode(), "application/json"
         events: list[tuple[str | None, object]] = []
@@ -322,7 +396,10 @@ class ModelApi:
         def emit(kind: str, **fields: object) -> None:
             events.append((kind, {"type": kind, "sequence_number": len(events), **fields}))
 
-        emit("response.created", response={**response, "status": "in_progress", "output": []})
+        # The opening event describes a response still in progress: how it
+        # ended comes only with the closing event.
+        opening = {k: v for k, v in response.items() if k != "incomplete_details"}
+        emit("response.created", response={**opening, "status": "in_progress", "output": []})
         for index, item in enumerate(output):
             if item["type"] == "function_call":
                 emit(
@@ -349,11 +426,12 @@ class ModelApi:
                 part: Json = {"type": "output_text", "text": "", "annotations": []}
                 ids: Json = {"output_index": index, "item_id": item["id"], "content_index": 0}
                 emit("response.content_part.added", **ids, part=part)
-                emit("response.output_text.delta", **ids, delta=self.reply)
-                emit("response.output_text.done", **ids, text=self.reply)
-                emit("response.content_part.done", **ids, part={**part, "text": self.reply})
+                text = item["content"][0]["text"]
+                emit("response.output_text.delta", **ids, delta=text)
+                emit("response.output_text.done", **ids, text=text)
+                emit("response.content_part.done", **ids, part={**part, "text": text})
             emit("response.output_item.done", output_index=index, item=item)
-        emit("response.completed", response=response)
+        emit(f"response.{status}", response=response)
         return _sse(events), "text/event-stream"
 
     # -- Anthropic Messages --------------------------------------------
@@ -361,7 +439,7 @@ class ModelApi:
     def messages(self, request: Json) -> tuple[bytes, str]:
         self.tools.results(_messages_results(request))
         n = self._next()
-        model = request.get("model") if isinstance(request.get("model"), str) else MODEL
+        model = _model(request)
         messages = [_obj(m) for m in _list(request.get("messages"))]
 
         def answers(message: Json) -> bool:
@@ -381,23 +459,19 @@ class ModelApi:
             if _obj(t).get("type", "custom") == "custom"
         ]
         choice = _obj(request.get("tool_choice")).get("type")
-        content: list[Json]
-        if self.call_tools and tools and not answered and choice != "none":
-            content = []
-            for i, t in enumerate(tools):
-                value = _input(t.get("input_schema"))
-                name = str(t.get("name", ""))
-                content.append(
-                    {
-                        "type": "tool_use",
-                        "id": self.tools.issue(f"toolu_mock_{n}_{i}", name),
-                        "name": name,
-                        "input": value if isinstance(value, dict) else {},
-                    }
-                )
-        else:
-            content = [{"type": "text", "text": self.reply}]
-        stop = "tool_use" if content[0]["type"] == "tool_use" else "end_turn"
+        offered = [(str(t.get("name", "")), t.get("input_schema")) for t in tools]
+        reply = self._reply(model, offered, not answered and choice != "none")
+        content: list[Json] = [] if reply.text is None else [{"type": "text", "text": reply.text}]
+        content += [
+            {
+                "type": "tool_use",
+                "id": self.tools.issue(f"toolu_mock_{n}_{i}", name),
+                "name": name,
+                "input": value if isinstance(value, dict) else {},
+            }
+            for i, (name, value) in enumerate(reply.calls)
+        ]
+        stop = STOP_REASONS[reply.finish]
         usage = {"input_tokens": 1, "output_tokens": 1}
         message: Json = {
             "id": f"msg_mock_{n}",
@@ -450,7 +524,7 @@ class ModelApi:
                 else vector
             )
             data.append({"object": "embedding", "index": i, "embedding": embedding})
-        model = request.get("model") if isinstance(request.get("model"), str) else MODEL
+        model = _model(request)
         body = {
             "object": "list",
             "data": data,
