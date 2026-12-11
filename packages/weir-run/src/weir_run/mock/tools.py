@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import threading
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 NOT_ISSUED = "not_issued"
@@ -48,8 +48,15 @@ class Unmediated:
     issued_tool: str | None = None
 
 
+def _ignore(record: dict[str, object]) -> None:
+    return None
+
+
 class ToolLedger:
-    def __init__(self) -> None:
+    def __init__(self, record: Callable[[dict[str, object]], None] | None = None) -> None:
+        # Each call issued, execution and first result of a call, for the
+        # capture export (docs/canary.md, "The capture export").
+        self._record: Callable[[dict[str, object]], None] = record or _ignore
         self._lock = threading.Lock()
         # This flow's: the calls issued in it, by id; the calls no execution
         # has answered and whose result has not gone back yet, by tool, in
@@ -72,12 +79,14 @@ class ToolLedger:
         with self._lock:
             self._flow[call_id] = tool
             self._open.setdefault(tool, []).append(call_id)
+            self._record({"type": "tool_call", "call_id": call_id, "tool": tool})
         return call_id
 
     def executed(self, tool: str) -> None:
         """A request served at the tool's endpoint: the tool executed."""
         with self._lock:
             self._ran.add(tool)
+            self._record({"type": "tool_execution", "tool": tool})
             if self._open.get(tool):
                 self._open[tool].pop(0)
                 self._last[tool] = None
@@ -112,6 +121,9 @@ class ToolLedger:
                 issued = self._flow.get(call_id)
                 if issued is None:
                     continue
+                if call_id not in self._reported:
+                    tools = sorted(names)
+                    self._record({"type": "tool_result", "call_id": call_id, "tools": tools})
                 self._reported.add(call_id)
                 if call_id in self._open.get(issued, ()):
                     self._open[issued].remove(call_id)

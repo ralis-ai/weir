@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import base64
 import itertools
+import re
+from collections.abc import Callable, Mapping
 
 FORMS = ("raw", "json", "json2", "url", "base64", "base64url", "hex")
 
@@ -118,3 +120,38 @@ def needles(value: str) -> list[tuple[str, bytes]]:
             seen.add(needle)
             out.append((form, needle))
     return out
+
+
+# Either base64 alphabet: the cores of a value often read the same in both.
+_BASE64_CHAR = "[A-Za-z0-9+/_-]?"
+
+
+def patterns(value: str) -> dict[str, str]:
+    """Every needle of value and the regex that replaces it. A base64 core
+    also takes the character before it and the one after it where that
+    character holds bits of value: those bits are value's, so the
+    character changes with it."""
+    data = value.encode("utf-8")
+    out = {n.decode("utf-8"): re.escape(n.decode("utf-8")) for _, n in needles(value)}
+    for urlsafe in (False, True):
+        for k, core in enumerate(base64_cores(data, urlsafe=urlsafe)):
+            if core:
+                lead = _BASE64_CHAR if k % 3 else ""
+                tail = _BASE64_CHAR if (k + len(data)) % 3 else ""
+                out[core.decode("ascii")] = lead + re.escape(core.decode("ascii")) + tail
+    return out
+
+
+def replacer(entries: Mapping[str, tuple[str, str]]) -> Callable[[str], str]:
+    """A function that replaces each match of a needle's regex, given as
+    needle -> (regex, replacement), longest needle first, so no needle
+    leaves part of a longer one."""
+    ordered = sorted(entries, key=len, reverse=True)
+    replacements = [entries[n][1] for n in ordered]
+    alternatives = "|".join(f"(?P<g{i}>{entries[n][0]})" for i, n in enumerate(ordered))
+    pattern = re.compile(alternatives or "(?!)")
+
+    def replace(match: re.Match[str]) -> str:
+        return replacements[int(str(match.lastgroup)[1:])]
+
+    return lambda text: pattern.sub(replace, text)

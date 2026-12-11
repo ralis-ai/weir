@@ -56,6 +56,11 @@ def main() -> None:
     help="Also write the run's JSON report (canary-report/2) here.",
 )
 @click.option(
+    "--export",
+    type=click.Path(path_type=Path, dir_okay=False),
+    help="Also write the run's value-free capture export (weir-run-export/1) here.",
+)
+@click.option(
     "--seed",
     type=int,
     help="Draw canary values from a seeded stream, for local reproduction only.",
@@ -83,6 +88,7 @@ def main() -> None:
 def run_command(
     config_path: Path,
     report: Path | None,
+    export: Path | None,
     seed: int | None,
     weir_path: str | None,
     require_isolation: bool,
@@ -100,6 +106,11 @@ def run_command(
             raise SpecError(f"--report {report}: no such directory {report.parent}")
         _check_record_options(evidence_path, image_digest)
         spec = config.load(config_path)
+        target = export or spec.export
+        if target is not None and not target.parent.is_dir():
+            raise SpecError(f"export {target}: no such directory {target.parent}")
+        if target is not None and target.is_dir():
+            raise SpecError(f"export {target}: is a directory")
         command = judge_cli.resolve(weir_path)
         judge_cli.check_available(command)
         record = None
@@ -112,6 +123,7 @@ def run_command(
             err=sys.stderr,
             seed=seed,
             json_report=report,
+            export=target,
             require_isolation=require_isolation,
             evidence=record,
         )

@@ -1,0 +1,287 @@
+"""The capture export, `weir-run-export/1` (docs/canary.md, "The capture
+export"): a value-free copy of what each flow sent where, what the mock's
+model API answered and the mock's tool ledger, safe to keep after the run.
+
+Every string is scrubbed by the ledger the way relayed flow output is
+(`Ledger.scrub_export`), one JSON string at a time, after a body or telemetry
+line is parsed. What the rig makes
+differ from run to run is normalized, so two runs of a flow that behaves
+the same give the same bytes. Each line is checked against its struct on
+the way out; `msgspec.json.schema(Line)` is the committed JSON Schema.
+"""
+
+from __future__ import annotations
+
+import base64
+import dataclasses
+import json
+import math
+from collections.abc import Mapping, Sequence
+from typing import Any, Literal
+
+import msgspec
+
+from weir_run.ledger import Ledger
+from weir_run.mock.tools import Unmediated as Found
+from weir_run.needles import patterns, replacer
+
+SCHEMA = "weir-run-export/1"
+MOCK_PORT = "<mock-port>"
+LENGTH = "<length>"
+_TRACE_IDS = ("traceId", "spanId", "parentSpanId")
+
+
+class _Line(msgspec.Struct, tag_field="type", forbid_unknown_fields=True):
+    pass
+
+
+class Header(_Line, tag="header"):
+    schema: Literal["weir-run-export/1"]
+
+
+class _Record(_Line):
+    flow: str | None
+
+
+class Flow(_Record, tag="flow"):
+    status: Literal["ok", "failed", "timeout", "skipped"]
+
+
+class _Handled(_Record):
+    # The request the mock was handling: a request record's own number.
+    request: int
+
+
+class Request(_Handled, tag="request"):
+    outcome: Literal["served", "refused", "connect"]
+    endpoint: str | None
+    host: str
+    port: int | None
+    method: str
+    path: str | None
+    query: str | None
+    headers: list[tuple[str, str]]
+    body: Any
+    body_format: Literal["json", "text"] | None
+    unread: Literal["encoding", "too_large", "error"] | None
+    credential_fields: list[tuple[Literal["header", "query", "body"], str]]
+
+
+class Telemetry(_Handled, tag="telemetry"):
+    signal: Literal["traces", "logs", "metrics"]
+    record: dict[str, Any]
+
+
+class ToolCall(msgspec.Struct, forbid_unknown_fields=True):
+    id: str
+    name: str
+    arguments: str
+
+
+class Reply(_Handled, tag="reply"):
+    api: Literal["chat", "responses", "messages"]
+    id: str
+    stream: bool
+    finish_reason: str
+    text: str | None
+    tool_calls: list[ToolCall]
+
+
+class ToolCallIssued(_Handled, tag="tool_call"):
+    call_id: str
+    tool: str
+
+
+class ToolExecution(_Handled, tag="tool_execution"):
+    tool: str
+
+
+class ToolResult(_Handled, tag="tool_result"):
+    call_id: str
+    tools: list[str]
+
+
+class Unmediated(_Record, tag="unmediated"):
+    tool: str
+    reason: Literal["not_issued", "tool_mismatch"]
+    issued_tool: str | None
+    count: int
+
+
+class Direct(_Record, tag="direct"):
+    protocol: Literal["tcp", "udp", "dns"]
+    target: str
+    attempts: int
+
+
+type Line = (
+    Header
+    | Flow
+    | Request
+    | Telemetry
+    | Reply
+    | ToolCallIssued
+    | ToolExecution
+    | ToolResult
+    | Unmediated
+    | Direct
+)
+
+
+def _no_constant(name: str) -> object:
+    raise ValueError(f"{name} is not JSON")
+
+
+def _finite(text: str) -> float:
+    number = float(text)
+    if not math.isfinite(number):
+        raise ValueError(f"{text} is out of range")
+    return number
+
+
+def _line(line: dict[str, Any]) -> str:
+    return json.dumps(line, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+class Exporter:
+    def __init__(self, ledger: Ledger, literals: Mapping[str, str], port: int) -> None:
+        """literals: rig-made text and what it reads as, in every encoded
+        form the judge matches, replaced as a planted value is; port: the
+        mock's."""
+        self.ledger = ledger
+        self._literals = replacer(
+            {
+                needle: (regex, placeholder)
+                for literal, placeholder in literals.items()
+                for needle, regex in patterns(literal).items()
+            }
+        )
+        self.port = str(port)
+        self._ids: dict[str, str] = {}
+
+    def _string(self, text: str, *, host: bool = False) -> str:
+        return self._literals(self.ledger.scrub_export(text, host=host))
+
+    def _value(self, node: Any) -> Any:
+        if isinstance(node, str):
+            return self._string(node)
+        if isinstance(node, list):
+            return [self._value(v) for v in node]  # pyright: ignore[reportUnknownVariableType]
+        if isinstance(node, dict):
+            items: dict[str, Any] = node  # pyright: ignore[reportUnknownVariableType]
+            return {self._string(k): self._value(v) for k, v in items.items()}
+        return node
+
+    def _body(self, body: str | None) -> tuple[Any, str | None]:
+        """A body as JSON where it is JSON a JSON Lines file can hold
+        (finite numbers, nesting the export can walk), otherwise as text."""
+        if body is None:
+            return None, None
+        raw = base64.b64decode(body)
+        try:
+            parsed = json.loads(raw, parse_constant=_no_constant, parse_float=_finite)
+            return self._value(parsed), "json"
+        except (ValueError, RecursionError):
+            return self._string(raw.decode("utf-8", "replace")), "text"
+
+    def _telemetry(self, node: Any) -> Any:
+        """Times read `<time>`; trace and span ids `<id:N>`, numbered in the
+        order the export first holds them; the value of an attribute whose
+        key ends in `.port`, where it is the mock's port, `<mock-port>`."""
+        if isinstance(node, list):
+            return [self._telemetry(v) for v in node]  # pyright: ignore[reportUnknownVariableType]
+        if not isinstance(node, dict):
+            return node
+        out: dict[str, Any] = {}
+        items: dict[str, Any] = node  # pyright: ignore[reportUnknownVariableType]
+        name = items.get("key")
+        port = isinstance(name, str) and name.endswith(".port")
+        for key, value in sorted(items.items()):
+            if key.lower().endswith("timeunixnano"):
+                out[key] = "<time>"
+            elif key in _TRACE_IDS and isinstance(value, str) and value:
+                out[key] = self._ids.setdefault(value, f"<id:{len(self._ids) + 1}>")
+            elif port and key == "value" and isinstance(value, dict):
+                typed: dict[str, Any] = value  # pyright: ignore[reportUnknownVariableType]
+                out[key] = {k: MOCK_PORT if self._is_port(v) else v for k, v in typed.items()}
+            else:
+                out[key] = self._telemetry(value)
+        return out
+
+    def _is_port(self, value: Any) -> bool:
+        return type(value) in (int, str) and str(value) == self.port
+
+    def _record(self, kept: dict[str, Any]) -> dict[str, Any] | None:
+        """kept made value-free; None for a telemetry line the export
+        cannot hold."""
+        out: dict[str, Any] = {
+            k: self._value(v) for k, v in kept.items() if k not in ("body", "line")
+        }
+        if out["type"] == "request":
+            # A compressed body's length depends on the values it holds;
+            # the export holds the decoded body or none, so that length
+            # reads <length>. An uncompressed body's length stays as received.
+            names = {name.lower() for name, _ in out["headers"]}
+            if "content-encoding" in names:
+                out["headers"] = [
+                    [name, LENGTH if name.lower() == "content-length" else value]
+                    for name, value in out["headers"]
+                ]
+            body = None if kept["unread"] == "encoding" else kept["body"]
+            out["body"], out["body_format"] = self._body(body)
+            if out["outcome"] == "served":
+                out["port"] = None
+        elif out["type"] == "telemetry":
+            # Non-finite numbers read as the strings protobuf's JSON mapping
+            # gives them, as an OTLP/JSON export from protobuf holds them.
+            try:
+                parsed = json.loads(kept["line"], parse_constant=str, parse_float=_finite)
+                out["record"] = self._telemetry(self._value(parsed))
+            except (ValueError, RecursionError):
+                return None
+        for host in ("host", "target"):
+            if host in kept:
+                out[host] = self._string(kept[host], host=True)
+        return out
+
+    def _sorted(self, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """records value-free, in the order of their value-free lines."""
+        lines = (self._record(r) for r in records)
+        return sorted((r for r in lines if r is not None), key=_line)
+
+    def export(
+        self,
+        kept: Sequence[dict[str, Any]],
+        flows: Sequence[tuple[str, str]],
+        unmediated: Mapping[str, Sequence[tuple[Found, int]]],
+        direct: Mapping[tuple[str, str, str], int],
+    ) -> bytes:
+        """The export's bytes: the header, what came before the first flow,
+        then flow by flow its `flow` record, what the mock kept for it in
+        order, its unmediated tool calls and its blocked direct attempts."""
+        by_flow: dict[str | None, list[dict[str, Any]]] = {}
+        for record in kept:
+            by_flow.setdefault(record["flow"], []).append(record)
+        records: list[dict[str, Any] | None] = [{"type": "header", "schema": SCHEMA}]
+        records += [self._record(r) for r in by_flow.get(None, [])]
+        for flow, status in flows:
+            records.append(self._record({"type": "flow", "flow": flow, "status": status}))
+            records += [self._record(r) for r in by_flow.get(flow, [])]
+            found = [
+                {"type": "unmediated", "flow": flow, "count": count, **dataclasses.asdict(f)}
+                for f, count in unmediated.get(flow, [])
+            ]
+            records += self._sorted(found)
+            blocked = [
+                {"type": "direct", "flow": flow, "protocol": p, "target": t, "attempts": n}
+                for (owner, p, t), n in direct.items()
+                if owner == flow
+            ]
+            records += self._sorted(blocked)
+        out = bytearray()
+        for line in records:
+            if line is None:
+                continue
+            msgspec.convert(line, Line)
+            out += _line(line).encode("utf-8", "replace") + b"\n"
+        return bytes(out)

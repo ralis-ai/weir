@@ -1,0 +1,606 @@
+{
+  "anyOf": [
+    {
+      "$ref": "#/$defs/Header"
+    },
+    {
+      "$ref": "#/$defs/Flow"
+    },
+    {
+      "$ref": "#/$defs/Request"
+    },
+    {
+      "$ref": "#/$defs/Telemetry"
+    },
+    {
+      "$ref": "#/$defs/Reply"
+    },
+    {
+      "$ref": "#/$defs/ToolCallIssued"
+    },
+    {
+      "$ref": "#/$defs/ToolExecution"
+    },
+    {
+      "$ref": "#/$defs/ToolResult"
+    },
+    {
+      "$ref": "#/$defs/Unmediated"
+    },
+    {
+      "$ref": "#/$defs/Direct"
+    }
+  ],
+  "discriminator": {
+    "propertyName": "type",
+    "mapping": {
+      "header": "#/$defs/Header",
+      "flow": "#/$defs/Flow",
+      "request": "#/$defs/Request",
+      "telemetry": "#/$defs/Telemetry",
+      "reply": "#/$defs/Reply",
+      "tool_call": "#/$defs/ToolCallIssued",
+      "tool_execution": "#/$defs/ToolExecution",
+      "tool_result": "#/$defs/ToolResult",
+      "unmediated": "#/$defs/Unmediated",
+      "direct": "#/$defs/Direct"
+    }
+  },
+  "$defs": {
+    "Header": {
+      "title": "Header",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "header"
+          ]
+        },
+        "schema": {
+          "enum": [
+            "weir-run-export/1"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "schema"
+      ],
+      "additionalProperties": false
+    },
+    "Flow": {
+      "title": "Flow",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "flow"
+          ]
+        },
+        "flow": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "enum": [
+            "failed",
+            "ok",
+            "skipped",
+            "timeout"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "flow",
+        "status"
+      ],
+      "additionalProperties": false
+    },
+    "Request": {
+      "title": "Request",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "request"
+          ]
+        },
+        "flow": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "request": {
+          "type": "integer"
+        },
+        "outcome": {
+          "enum": [
+            "connect",
+            "refused",
+            "served"
+          ]
+        },
+        "endpoint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "method": {
+          "type": "string"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "query": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "headers": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "items": false
+          }
+        },
+        "body": {},
+        "body_format": {
+          "anyOf": [
+            {
+              "enum": [
+                "json",
+                "text"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unread": {
+          "anyOf": [
+            {
+              "enum": [
+                "encoding",
+                "error",
+                "too_large"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "credential_fields": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "prefixItems": [
+              {
+                "enum": [
+                  "body",
+                  "header",
+                  "query"
+                ]
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "items": false
+          }
+        }
+      },
+      "required": [
+        "type",
+        "flow",
+        "request",
+        "outcome",
+        "endpoint",
+        "host",
+        "port",
+        "method",
+        "path",
+        "query",
+        "headers",
+        "body",
+        "body_format",
+        "unread",
+        "credential_fields"
+      ],
+      "additionalProperties": false
+    },
+    "Telemetry": {
+      "title": "Telemetry",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "telemetry"
+          ]
+        },
+        "flow": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "request": {
+          "type": "integer"
+        },
+        "signal": {
+          "enum": [
+            "logs",
+            "metrics",
+            "traces"
+          ]
+        },
+        "record": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "type",
+        "flow",
+        "request",
+        "signal",
+        "record"
+      ],
+      "additionalProperties": false
+    },
+    "Reply": {
+      "title": "Reply",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "reply"
+          ]
+        },
+        "flow": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "request": {
+          "type": "integer"
+        },
+        "api": {
+          "enum": [
+            "chat",
+            "messages",
+            "responses"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "stream": {
+          "type": "boolean"
+        },
+        "finish_reason": {
+          "type": "string"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tool_calls": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolCall"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "flow",
+        "request",
+        "api",
+        "id",
+        "stream",
+        "finish_reason",
+        "text",
+        "tool_calls"
+      ],
+      "additionalProperties": false
+    },
+    "ToolCall": {
+      "title": "ToolCall",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "arguments": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "arguments"
+      ],
+      "additionalProperties": false
+    },
+    "ToolCallIssued": {
+      "title": "ToolCallIssued",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "tool_call"
+          ]
+        },
+        "flow": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "request": {
+          "type": "integer"
+        },
+        "call_id": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "flow",
+        "request",
+        "call_id",
+        "tool"
+      ],
+      "additionalProperties": false
+    },
+    "ToolExecution": {
+      "title": "ToolExecution",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "tool_execution"
+          ]
+        },
+        "flow": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "request": {
+          "type": "integer"
+        },
+        "tool": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "flow",
+        "request",
+        "tool"
+      ],
+      "additionalProperties": false
+    },
+    "ToolResult": {
+      "title": "ToolResult",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "tool_result"
+          ]
+        },
+        "flow": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "request": {
+          "type": "integer"
+        },
+        "call_id": {
+          "type": "string"
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "flow",
+        "request",
+        "call_id",
+        "tools"
+      ],
+      "additionalProperties": false
+    },
+    "Unmediated": {
+      "title": "Unmediated",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "unmediated"
+          ]
+        },
+        "flow": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tool": {
+          "type": "string"
+        },
+        "reason": {
+          "enum": [
+            "not_issued",
+            "tool_mismatch"
+          ]
+        },
+        "issued_tool": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "count": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "flow",
+        "tool",
+        "reason",
+        "issued_tool",
+        "count"
+      ],
+      "additionalProperties": false
+    },
+    "Direct": {
+      "title": "Direct",
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "direct"
+          ]
+        },
+        "flow": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "protocol": {
+          "enum": [
+            "dns",
+            "tcp",
+            "udp"
+          ]
+        },
+        "target": {
+          "type": "string"
+        },
+        "attempts": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "flow",
+        "protocol",
+        "target",
+        "attempts"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

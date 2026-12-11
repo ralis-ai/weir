@@ -994,7 +994,140 @@ contract:
    connection attempt isolation blocked;
 7. exits with the run's verdict ([Exit codes](#exit-codes)), and deletes
    the ledger and the capture, the request capture included, when the run
-   ends.
+   ends. Only value-free output may be kept: the report, and the capture
+   export below.
+
+## The capture export (`weir-run-export/1`)
+
+The capture holds the planted values, so it is deleted when the run ends,
+and the values are fresh each run, so two raw captures would never match.
+On request, weir-run also writes a value-free copy of the capture before
+deleting it: what each flow sent where, what the mock's model API
+answered, and the mock's tool ledger. It holds no value and no fragment of
+one, so it is as safe to keep as the report, and two runs of a flow that
+behaves the same give byte-identical exports. The option is
+`weir-run run --export FILE`, or `export = "FILE"` at the top of the
+config, relative to the config file; the flag wins. Without it nothing is
+written and the run is unchanged. The judge never reads the export and the
+verdict does not depend on it.
+
+**What it withholds.** Every string in a record, object keys included, is
+made value-free the way relayed flow output is (item 5 above), one JSON
+string at a time instead of one line: every needle of every ledger value
+is replaced by `<canary:PLACEMENT-ID>`, and then the whole string is
+replaced by `[withheld]` if it still holds a run of 6 or more consecutive
+characters of a value's random part, in either letter case, since a client
+may fold the case of what it sends (a host name in a URL or a `Host`
+header). A request's `host` and a `direct` record's `target` are judged
+as "Printing capture-derived text" judges a host: a run of 6 or more
+characters of a whole value, prefix included, in either letter case. A
+body or telemetry line is parsed first and each of its strings scrubbed
+after, so a value written with JSON escapes is replaced too, as is one
+inside a longer base64 or hex string. A placeholder from a base64 or
+base64url form also takes the character before the core and the one after
+it where that character holds bits of the value (the value starts or ends
+part way through it), so a value that differs each run leaves no
+character behind that differs with it: `Basic base64("me:" + value)`
+reads `Basic bWU6<canary:PLACEMENT-ID>` with whatever padding follows.
+
+**The file.** One JSON Lines file per run, UTF-8, object keys sorted, no
+spaces, every line ending in `\n`. The first line is
+`{"schema":"weir-run-export/1","type":"header"}`. Then, flow by flow in
+the order they ran, the flow's `flow` record and every record it caused, each naming the
+flow's id as `flow`: first what the mock recorded, in the order it
+happened, then `unmediated` and `direct` records, each set sorted by its
+value-free lines. A record the mock made after a flow exited, from a
+process it left behind, belongs to that flow, until the next flow starts
+or, after the last flow, the mock stops; one made before the first flow
+comes first, with `flow` null.
+
+| `type` | fields |
+| --- | --- |
+| `flow` | `status`, as the ledger's `flow` record |
+| `request` | one request the mock received, refused and `connect` requests included, numbered by `request` (below) |
+| `telemetry` | `signal` (`traces`, `logs` or `metrics`) and `record`, the OTLP/JSON export request as the telemetry capture holds it, a `NaN`, `Infinity` or `-Infinity` number read as that string, as protobuf's JSON mapping writes it; `request` is the OTLP request that carried it |
+| `reply` | the model API's reply to a Chat Completions (`api` `chat`), Responses (`responses`) or Messages (`messages`) request: `id`, `stream`, `finish_reason` (the API's own: `finish_reason`, the response's `status` or `stop_reason`), `text` (null when the reply has none) and `tool_calls`, each `{id, name, arguments}`, `arguments` the JSON text the reply carries; `request` is the request it answers. A streamed reply is exported as the reply its events assemble to |
+| `tool_call` | the [tool ledger](#tool-calls): a call the model API issued, `call_id` and `tool`; `request` is the model request whose reply carries it |
+| `tool_execution` | `tool` executed: `request` is the request served at the endpoint whose `tool` is `tool` |
+| `tool_result` | the result of a call issued in the flow went back to the model: `call_id`, `tools` (the tool names the request gives the result, sorted), and `request`, the first model request in the flow that carries it |
+| `unmediated` | one per group of unmediated tool calls the flow caused: `tool`, `reason`, `issued_tool`, `count`, as in the report |
+| `direct` | one per distinct direct connection attempt isolation blocked: `protocol`, `target`, `attempts`, as in the ledger |
+
+**Request numbers and links.** Every `request` record has an integer
+`request`: requests are numbered 1, 2, 3 and so on in file order, through
+the whole run. A `telemetry`, `reply`, `tool_call`, `tool_execution` or
+`tool_result` record names, in its own `request`, the request the mock
+was handling when it made the record. That number is the link: a flow
+may send requests at the same time, so the order of the lines alone does
+not say which request a record belongs to. The text of a tool's result
+is not in the `tool_result` record: it is in the body of the model
+request that record names, under the record's `call_id` (a Chat
+Completions `tool` message's `tool_call_id`, a Responses
+`function_call_output` item's `call_id`, a Messages `tool_result`
+block's `tool_use_id`).
+
+**The request record.** It keeps every field of a [request
+capture](#the-request-capture-canary-requests1) line, under the same
+name, made value-free as above, and adds two:
+
+| field | type | meaning |
+| --- | --- | --- |
+| `request` | integer | its number (above) |
+| `outcome` | string | `served`, `refused` (a plain-HTTP request for another host) or `connect` (a `CONNECT` for another host): any outcome but `served` is egress the mock refused |
+| `endpoint` | string or null | for `served`, what answered: `model` (the model API), `oauth`, `otlp`, or a declared endpoint's id, a tool's endpoint where the config gives it a `tool` (its `tool_execution` records name the same request); null for a path the mock does not mock, and for `refused` and `connect` |
+| `host` | string | as in the request capture |
+| `port` | integer or null | as in the request capture, but null for `served`, whose port is the mock's own |
+| `method` | string | as in the request capture |
+| `path` | string or null | as in the request capture. For `model`, it says which API: `/v1/chat/completions` (Chat Completions, `reply` `api` `chat`), `/v1/responses` (`responses`), `/v1/messages` (`messages`), each with a `reply` record; any other model path (`/v1/embeddings`, `/v1/models`) has none |
+| `query` | string or null | as in the request capture |
+| `headers` | array | as in the request capture: `[name, value]` pairs in the order received |
+| `body` | any | the body with its `Content-Encoding` removed: parsed JSON where it is JSON whose numbers are all finite and whose nesting the export can walk, otherwise its text (bytes that are not UTF-8 read as U+FFFD); null where the request capture's is (a `connect`, an OTLP export, a declared endpoint with `capture = true`, and an `unread` of `too_large` or `error`), and also for an `unread` of `encoding`, where the capture holds the bytes as received: a body the mock could not decode is not exported, as its bytes differ with the values they hold |
+| `body_format` | string or null | `json`, `text`, or null where `body` is null |
+| `unread` | string or null | as in the request capture: `encoding`, `too_large`, `error` or null |
+| `credential_fields` | array | as in the request capture: `[location, name]` pairs, `location` `header`, `query` or `body` |
+
+**Normalized.** What the rig itself makes differ from run to run is
+normalized: a `served` request's `port` is null; `127.0.0.1:<port>` and
+`localhost:<port>` of the mock, in every string and in any of [the
+encoded forms](#the-encoded-forms) (percent-encoded with either hex case,
+JSON-escaped, base64, hex), read `127.0.0.1:<mock-port>` and
+`localhost:<mock-port>`; the directory holding the flows' private homes
+and temporary directories, in any of those forms, reads `<flows>`, each
+replaced in base64 as a planted value is (above); and in
+telemetry every `timeUnixNano` field and every field whose name ends in
+`TimeUnixNano` reads `<time>`, every `traceId`, `spanId` and
+`parentSpanId` reads `<id:N>`, N numbering the distinct ids in the order
+the file first holds them, so spans stay linked, and the value of an
+attribute whose key ends in `.port` (`server.port`, `net.peer.port`,
+`url.port`) reads `<mock-port>` where it is the mock's port, as an
+integer or a string. On a request that carries a `Content-Encoding`
+header (gzip, deflate, br or any other), the `Content-Length` header, in
+any letter case, reads `<length>`: it counts the compressed bytes, whose
+number differs with the values they hold, while the record holds the
+decoded body or null. An uncompressed request's `Content-Length` stays as
+received. No other number is normalized.
+
+**What can still differ.** Anything else the program makes differ: its
+own timestamps, random ids and process ids in what it sends, and the
+order of requests a flow sends at the same time. Where a planted value
+goes always shows: a value moved from an auth header to a query parameter
+moves its `<canary:...>` placeholder with it. Rarely, a string the
+program sends the same each run reads `[withheld]` in one run and not in
+another, because a fresh planted value happens to share 6 characters
+with it.
+
+**Not exported.** Flow stdout and stderr (relayed instead), the bodies
+the capture keeps as swept files (a declared endpoint's with `capture =
+true`, a blocked datagram's payload, an OTLP body that could not be
+decoded), a telemetry line nested too deep for the export to walk, and
+any database or file state a flow leaves.
+
+Its JSON Schema,
+[`packages/weir-run/schema_artifacts/weir-run-export.v1.schema.json`](../packages/weir-run/schema_artifacts/weir-run-export.v1.schema.json),
+describes one line, is generated from the export's structs and
+drift-tested, and refuses other fields on every record. A new record type
+or field keeps the version (see [Versioning](#versioning)), so a reader
+ignores what it does not know, such as a later field on `reply` records.
 
 ## Tool calls
 
@@ -1185,7 +1318,8 @@ the flows have no route out.
   optional ledger field that an older ledger leaves out, and any report
   field. The runner's own report, `canary-report/2`, follows the same
   rule; its `result` adds `unmediated-tool-call`, which is why it is a new
-  version.
+  version. The capture export, `weir-run-export/1`, changes only with an
+  incompatible change; a new record type or field keeps the version.
 - Adding a form, a kind, an evidence type, an incomplete reason, a capture
   role, a sink, a finding type or an unmediated reason changes what a run
   means, so each is a CHANGELOG entry in the release that ships it.

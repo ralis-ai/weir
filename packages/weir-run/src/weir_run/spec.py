@@ -202,6 +202,8 @@ class RunSpec:
     placements: tuple[PlacementSpec, ...]
     flows: tuple[FlowSpec, ...]
     mock: MockSpec = MockSpec()
+    # Where to write the capture export (docs/canary.md, "The capture export").
+    export: Path | None = None
 
     def reserved_ids(self) -> list[str]:
         """Every id the run will print, or the stem of one it mints later."""

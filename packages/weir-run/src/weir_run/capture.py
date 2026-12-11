@@ -7,7 +7,12 @@
     capture/swept/...             swept files: every other telemetry body and
                                   each flow's stdout and stderr, one file each
 
-The roles are fixed by path, never guessed from content.
+The roles are fixed by path, never guessed from content. For the capture
+export (docs/canary.md, "The capture export"), a capture made with keep
+also holds, in memory, every request, telemetry line, model reply and
+tool ledger event as it happens, each tagged with the flow then running
+and the request the mock was handling: requests are numbered from 1 as
+they are kept, and the mock handles each in a thread of its own.
 """
 
 from __future__ import annotations
@@ -28,7 +33,7 @@ def safe_name(text: str) -> str:
 
 
 class Capture:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, keep: bool = False) -> None:
         self.root = root
         self.otlp = root / "otlp"
         self.swept = root / "swept"
@@ -37,6 +42,10 @@ class Capture:
         self.swept.mkdir(parents=True)
         self._lock = threading.Lock()
         self._counts: dict[str, int] = {}
+        self.kept: list[dict[str, object]] | None = [] if keep else None
+        self.flow: str | None = None
+        self._numbered = 0
+        self._handling = threading.local()
         self._write_request({"schema": REQUESTS_SCHEMA})
 
     def _write_request(self, record: dict[str, object]) -> None:
@@ -44,15 +53,28 @@ class Capture:
         with self._lock, self.requests.open("ab") as f:
             f.write(line + b"\n")
 
+    def keep(self, record: dict[str, object]) -> None:
+        """Hold record for the capture export, if this capture keeps any."""
+        with self._lock:
+            if self.kept is None:
+                return
+            if record["type"] == "request":
+                self._numbered += 1
+                self._handling.request = self._numbered
+            request: int | None = getattr(self._handling, "request", None)
+            self.kept.append({**record, "flow": self.flow, "request": request})
+
     def request(self, record: dict[str, object]) -> None:
         """Append one request record (docs/canary.md, "The request capture")."""
         self._write_request(record)
+        self.keep({"type": "request", **record})
 
     def otlp_line(self, signal: str, line: bytes) -> None:
         if signal not in SIGNALS or b"\n" in line:
             raise ValueError("an OTLP capture line is one export request of a known signal")
         with self._lock, (self.otlp / f"{signal}.jsonl").open("ab") as f:
             f.write(line + b"\n")
+        self.keep({"type": "telemetry", "signal": signal, "line": line})
 
     def swept_file(self, stem: str, data: bytes, suffix: str = ".body") -> str:
         """Write one swept file and return its name under capture/swept."""
