@@ -97,8 +97,11 @@ def test_the_environment_points_every_client_at_the_mock(tmp_path: Path) -> None
     ):
         assert env[name] == url
     assert env["OPENAI_BASE_URL"].startswith(url)
-    # The Anthropic SDKs append /v1/messages themselves.
-    assert env["ANTHROPIC_BASE_URL"] == url
+    # Clients that read OPENAI_HOST append /v1/chat/completions themselves.
+    assert env["OPENAI_HOST"] == url
+    # The Anthropic SDKs append /v1/messages themselves, and so do the
+    # clients that read ANTHROPIC_HOST.
+    assert env["ANTHROPIC_BASE_URL"] == env["ANTHROPIC_HOST"] == url
     assert env["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] == f"{url}/v1/traces"
     assert "127.0.0.1" in env["NO_PROXY"].split(",")
     assert env["HOME"] == str(tmp_path)

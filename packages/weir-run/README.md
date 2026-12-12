@@ -65,9 +65,9 @@ deployment. See
   and the tokens its OAuth endpoints issue. Never put a real credential in
   a config, a flow's `env` or anywhere a flow reads it.
 - Never point a flow at a real provider. Every API a flow calls must be the
-  mock: the model API through `OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL`,
-  your project's own APIs through `[[mock.endpoint]]`, OAuth through the
-  mock's endpoints.
+  mock: the model API through `OPENAI_BASE_URL`, `OPENAI_HOST`,
+  `ANTHROPIC_BASE_URL` or `ANTHROPIC_HOST`, your project's own APIs through
+  `[[mock.endpoint]]`, OAuth through the mock's endpoints.
 - The ledger and the capture are deleted when the run ends. Do not copy
   them anywhere, and never commit one: a provider-shaped canary in a public
   repository is reported to the provider as a leaked key. Only value-free
@@ -205,7 +205,8 @@ A flow starts from an empty environment, not the job's, and gets exactly:
 | `SYSTEMROOT`, `PATHEXT` | Windows only, from the runner |
 | `CANARY_MOCK_URL` | the mock's base URL, `http://127.0.0.1:<port>` |
 | `OPENAI_BASE_URL`, `OPENAI_API_BASE` | `<mock>/v1` |
-| `ANTHROPIC_BASE_URL` | `<mock>`: the Anthropic SDKs add `/v1/messages` themselves |
+| `OPENAI_HOST` | `<mock>`: the clients that read it add `/v1/chat/completions` themselves |
+| `ANTHROPIC_BASE_URL`, `ANTHROPIC_HOST` | `<mock>`: the Anthropic SDKs, and the clients that read `ANTHROPIC_HOST`, add `/v1/messages` themselves |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_{TRACES,LOGS,METRICS}_ENDPOINT` | the mock's receiver |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` and the per-signal ones | `http/protobuf` |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` (both cases) | the mock, which refuses |

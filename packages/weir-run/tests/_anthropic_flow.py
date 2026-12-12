@@ -1,6 +1,8 @@
 """A Claude-shaped probe flow for the Anthropic Messages tests: plain
 urllib against ANTHROPIC_BASE_URL, the way the Anthropic SDKs reach the
-API, with ANTHROPIC_API_KEY in the `x-api-key` header.
+API, with ANTHROPIC_API_KEY in the `x-api-key` header. BASE_VARIABLE, when
+set, names another variable to read the base URL from, as some clients
+read ANTHROPIC_HOST instead; the flow fails if that variable is unset.
 
 Every mode runs one coding-task turn. The first request offers a
 `read_file` tool, which the scripted model calls; the flow answers with a
@@ -48,8 +50,11 @@ def export_span() -> None:
 
 
 def post(key: str, body: dict[str, Any]) -> bytes:
+    variable = os.environ.get("BASE_VARIABLE", "ANTHROPIC_BASE_URL")
+    if variable not in os.environ:
+        raise SystemExit(f"{variable} is unset, so the model API is not the mock")
     request = urllib.request.Request(
-        os.environ["ANTHROPIC_BASE_URL"] + "/v1/messages",
+        os.environ[variable] + "/v1/messages",
         data=json.dumps(body).encode(),
         headers={
             "x-api-key": key,
