@@ -824,7 +824,11 @@ the host's network as before, the runner's output names why, and the
 `network` record says not `isolated`. The report then says direct
 connections were not observed. A run that must not pass
 unisolated says `required`: `weir-run run --require-isolation`, or
-`pytest --canary-require-isolation`.
+`pytest --canary-require-isolation`. In a Docker container, Docker's
+default seccomp profile refuses the `unshare` and `setns` calls the
+namespace needs, so the run is not isolated until the container gets the
+seccomp exception [weir-run's docs](../packages/weir-run/README.md#network-isolation)
+name.
 
 A flow that needs the host's network, such as one that installs packages
 or uses a database on the host's loopback, cannot work isolated: install
