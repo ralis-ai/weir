@@ -36,6 +36,24 @@
   The new shape `google-aq` is `AQ.Ab8R` and 46 random letters and digits,
   a key weir's catalog judges as `google_api_key`, so a flow can be tested
   with both forms of Google key (`google` is still `AIza` + 35).
+- **`weir-run run --export FILE`: a value-free capture export you can
+  keep** (`weir-run`). The capture holds the planted values, so it is
+  deleted when the run ends. With `--export FILE`, or `export = "FILE"` at
+  the top of the config, the run also writes a copy of it as JSON Lines
+  (`weir-run-export/1`, with a JSON Schema): every request the mock
+  received, refused and `CONNECT` requests included, the OTLP telemetry,
+  the mock model's replies (finish reason, text, tool calls with their
+  arguments, a streamed reply as one record), the tool ledger and the
+  blocked direct attempts, flow by flow. Every planted value, in every
+  encoded form the judge matches, reads `<canary:PLACEMENT-ID>`, and a
+  string that still holds 6 or more characters in a row of one, in either
+  letter case, reads `[withheld]`, so the file is as safe to keep as the
+  report. Mock ports, in any encoded form, the flows' private
+  directories, the `Content-Length` of a compressed request, telemetry
+  times and trace and span ids are normalized, so two runs of a flow that
+  behaves the same give byte-identical files and a value that moves, say
+  from a header to a query parameter, shows as a difference. Runs without
+  the option are unchanged.
 - **`weir statusline guard`: a command guard for Claude Code** (`weir-scan`).
   A `PreToolUse` command hook for the Bash tool. Before Claude Code runs a
   Bash call, the guard lexes `tool_input.command` into its simple commands and

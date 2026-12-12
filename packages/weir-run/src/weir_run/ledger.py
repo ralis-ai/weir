@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from weir_run.needles import needles
+from weir_run.needles import needles, patterns, replacer
 from weir_run.shapes import ID_OVERLAP, ByteSource, generate, holds_run, overlaps, windows
 
 SCHEMA = "canary-ledger/1"
@@ -27,6 +27,7 @@ EVIDENCE = ("request", "minted", "egress")
 FLOW_STATUSES = ("ok", "failed", "timeout", "skipped")
 DIRECT_PROTOCOLS = ("tcp", "udp", "dns")
 MIN_VALUE_LENGTH = 16
+WITHHELD = "[withheld]"
 
 _ID = re.compile(r"[A-Za-z0-9._:#/-]{1,128}")
 _TARGET = re.compile(r"[A-Za-z0-9._:\[\]-]{1,260}")
@@ -68,9 +69,13 @@ class Ledger:
         self._network = False
         self._needles: list[tuple[bytes, str]] = []
         self._pattern: re.Pattern[bytes] | None = None
-        # Every 6-character run of every value's random parts, as drawn,
-        # and of every whole value in lower case.
+        # For the capture export: each needle's regex and its placeholder.
+        self._exported: dict[str, tuple[str, str]] = {}
+        self._export_redact: Callable[[str], str] | None = None
+        # Every 6-character run of every value's random parts, as drawn and
+        # in lower case, and of every whole value in lower case.
         self._runs: set[str] = set()
+        self._folded_runs: set[str] = set()
         self._folded: set[str] = set()
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND, 0o600)
         self._file = os.fdopen(fd, "w", encoding="utf-8", newline="\n")
@@ -141,7 +146,11 @@ class Ledger:
             self._write(record)
             self._needles += [(n, placement_id) for _, n in needles(value)]
             self._pattern = None
+            placeholder = f"<canary:{placement_id}>"
+            self._exported |= {n: (r, placeholder) for n, r in patterns(value).items()}
+            self._export_redact = None
             self._runs.update(*(windows(r) for r in random))
+            self._folded_runs.update(w.lower() for r in random for w in windows(r))
             self._folded.update(w.lower() for w in windows(value))
             return placement
 
@@ -261,19 +270,43 @@ class Ledger:
             pattern = self._pattern
         return pattern.sub(lambda m: f"<canary:{by_needle[m.group(0)]}>".encode(), data)
 
-    def withheld(self, text: str, *, host: bool = False) -> bool:
+    def withheld(self, text: str, *, host: bool = False, fold: bool = False) -> bool:
         """Does text hold a trace of a value: any needle, or any 6-character
         run of any ledger value's random parts? Judged on the parts that are
         this value's own, so the prefix or structure every value of its kind
-        carries reads as it is. With host, text from the mock's own records
-        (a host, a direct target, an unmocked request) is judged as the
-        judge prints it (docs/canary.md, "Printing capture-derived text"):
-        any 6-character run of any whole value, prefix included, and in
-        either letter case, since a host reaches the runner case-folded."""
-        data = text.encode("utf-8", "surrogateescape")
+        carries reads as it is. With fold, a run counts in either letter
+        case. With host, text from the mock's own records (a host, a direct
+        target, an unmocked request) is judged as the judge prints it
+        (docs/canary.md, "Printing capture-derived text"): any 6-character
+        run of any whole value, prefix included, and in either letter case,
+        since a host reaches the runner case-folded."""
+        data = text.encode("utf-8", "surrogatepass")
         if self.holders(data):
             return True
         with self._lock:
             if host:
                 return holds_run(text.lower(), self._folded)
+            if fold:
+                return holds_run(text.lower(), self._folded_runs)
             return holds_run(text, self._runs)
+
+    def scrub(self, data: bytes, *, host: bool = False) -> str:
+        """data as value-free text: every needle replaced by
+        `<canary:PLACEMENT-ID>`, then all of it `[withheld]` if `withheld`
+        says it still holds a trace of a value. Relayed output is scrubbed
+        line by line."""
+        text = self.redact(data).decode("utf-8", "replace")
+        return WITHHELD if self.withheld(text, host=host) else text
+
+    def scrub_export(self, text: str, *, host: bool = False) -> str:
+        """text as the capture export holds it (docs/canary.md, "The
+        capture export"): as `scrub`, but a placeholder from a base64 form
+        also takes the characters beside the core that hold bits of the
+        value, and a run counts in either letter case."""
+        clean = text.encode("utf-8", "surrogatepass").decode("utf-8", "replace")
+        with self._lock:
+            if self._export_redact is None:
+                self._export_redact = replacer(self._exported)
+            redact = self._export_redact
+        redacted = redact(clean)
+        return WITHHELD if self.withheld(redacted, host=host, fold=True) else redacted

@@ -13,8 +13,9 @@ the judge"):
    every needle replaced and every line that holds a run of a value
    withheld;
 4. call the judge and combine its verdict with the mock's own unmediated
-   tool calls (`weir_run.verdict`, docs/canary.md "Tool calls"), then
-   delete the ledger and the capture.
+   tool calls (`weir_run.verdict`, docs/canary.md "Tool calls"), write
+   the value-free capture export if one was asked for (`weir_run.export`),
+   then delete the ledger and the capture.
 
 The CLI runs a whole config through `run_spec`; the pytest plugin drives a
 `CheckRun` call by call.
@@ -26,22 +27,25 @@ import re
 import shutil
 import sys
 import tempfile
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
 
+from weir_run import export as capture_export
 from weir_run import flows, isolation, verdict
 from weir_run import judge as judge_cli
 from weir_run.capture import Capture
+from weir_run.ledger import WITHHELD as WITHHELD
 from weir_run.ledger import Ledger
 from weir_run.mock import Mock
 from weir_run.mock.model import SCRIPT_EXHAUSTED
+from weir_run.mock.tools import Unmediated
 from weir_run.shapes import SHAPES, ByteSource, shaped
 from weir_run.spec import FlowSpec, RunSpec, SpecError, validate
 
-WITHHELD = "[withheld]"
-_LINE_ENDING = re.compile(r"(\r?\n)")
+_LINE_ENDING = re.compile(rb"(\r?\n)")
 _DIRECT_WORDS = {"tcp": "tcp connection to", "udp": "udp datagram to", "dns": "dns lookup of"}
 
 
@@ -63,6 +67,7 @@ class CheckRun:
         python: str = sys.executable,
         validate_spec: bool = True,
         require_isolation: bool = False,
+        export: bool = False,
     ) -> None:
         if validate_spec:
             validate(spec)
@@ -78,6 +83,9 @@ class CheckRun:
         # (flow, protocol, target) -> attempts; datagram payloads by flow.
         self.direct: dict[tuple[str, str, str], int] = {}
         self._direct_payloads: dict[str, list[bytes]] = {}
+        # Each flow's id and the unmediated tool calls counted when it
+        # started, for the export.
+        self._unmediated_at: list[tuple[str, Counter[Unmediated]]] = []
         # 0700, private to this user: it holds the ledger and the capture.
         self.run_dir = Path(tempfile.mkdtemp(prefix="canary-run-"))
         self._flow_dirs = Path(tempfile.mkdtemp(prefix="canary-flows-"))
@@ -88,7 +96,7 @@ class CheckRun:
                 self.not_isolated = str(exc)
             self.ledger = Ledger(self.run_dir / judge_cli.LEDGER, self.source, spec.reserved_ids())
             self.ledger.network(isolated=self.jail is not None, required=require_isolation)
-            self.capture = Capture(self.run_dir / "capture")
+            self.capture = Capture(self.run_dir / "capture", keep=export)
             self.planted: dict[str, str] = {}
             for p in spec.placements:
                 made = shaped(self.source, p.shape)
@@ -130,6 +138,8 @@ class CheckRun:
         env = flows.flow_environment(self.mock_url, self.planted, flow.env, home, tmp)
         stdout, stderr = self.capture.flow_streams(index, flow.id)
         self.mock.tools.start_flow()
+        self.capture.flow = flow.id
+        self._unmediated_at.append((flow.id, Counter(dict(self.mock.tools.unmediated()))))
         self.mock.model.start_flow(flow, self.mock_url)
         status = flows.run(flow, env, stdout, stderr, self.python, self.jail)
         self.ledger.flow(flow.id, status)
@@ -189,10 +199,11 @@ class CheckRun:
                 if not data:
                     continue
                 out.write(f"--- flow {o.id} {name} (canaries redacted) ---\n")
-                text = self.ledger.redact(data).decode("utf-8", "replace")
                 # Odd parts are the line endings, even parts the lines.
-                parts = _LINE_ENDING.split(text)
-                text = "".join(p if i % 2 else self.safe(p) for i, p in enumerate(parts))
+                parts = _LINE_ENDING.split(data)
+                text = "".join(
+                    p.decode() if i % 2 else self.ledger.scrub(p) for i, p in enumerate(parts)
+                )
                 out.write(text if text.endswith("\n") else text + "\n")
                 out.write(f"--- end of flow {o.id} {name} ---\n")
         if self.jail is not None:
@@ -247,6 +258,28 @@ class CheckRun:
             self.json_verdict = judge_cli.Verdict(code, data, as_json.stderr)
         return self.verdict
 
+    def export(self, path: Path) -> None:
+        """Write the capture export (docs/canary.md, "The capture export").
+        A flow's unmediated tool calls are those counted from its start to
+        the next flow's, or to the mock's stop after the last flow."""
+        self.stop()
+        if self.capture.kept is None:
+            raise RuntimeError("this check run keeps no capture to export")
+        port = self.mock.port
+        literals = {f"127.0.0.1:{port}": f"127.0.0.1:{capture_export.MOCK_PORT}"}
+        literals[f"localhost:{port}"] = f"localhost:{capture_export.MOCK_PORT}"
+        for directory in (self._flow_dirs, self._flow_dirs.resolve()):
+            literals[str(directory)] = "<flows>"
+        flows_run = [(o.id, o.status) for o in self.outcomes]
+        ends = [counted for _, counted in self._unmediated_at[1:]]
+        ends.append(Counter(dict(self.mock.tools.unmediated())))
+        unmediated = {
+            flow_id: list((end - start).items())
+            for (flow_id, start), end in zip(self._unmediated_at, ends, strict=False)
+        }
+        exporter = capture_export.Exporter(self.ledger, literals, port)
+        path.write_bytes(exporter.export(self.capture.kept, flows_run, unmediated, self.direct))
+
     def redacted(self, data: bytes) -> str:
         """Judge output is value-free by contract; redact it all the same.
         The judge ends its lines the way its platform does; the text here
@@ -285,15 +318,23 @@ def run_spec(
     err: TextIO,
     seed: int | None = None,
     json_report: Path | None = None,
+    export: Path | None = None,
     python: str = sys.executable,
     require_isolation: bool = False,
     evidence: Callable[[str, int], None] | None = None,
 ) -> int:
-    """Run every flow of spec, judge, clean up. Returns the exit code. With
-    evidence, a run that reached a verdict hands it its JSON report and
-    exit code."""
+    """Run every flow of spec, judge, write the export, clean up. Returns
+    the exit code. With evidence, a run that reached a verdict hands it its
+    JSON report and exit code."""
     warn_unowned(spec, err)
-    run = CheckRun(spec, judge, seed=seed, python=python, require_isolation=require_isolation)
+    run = CheckRun(
+        spec,
+        judge,
+        seed=seed,
+        python=python,
+        require_isolation=require_isolation,
+        export=export is not None,
+    )
     try:
         for flow in spec.flows:
             run.run_flow(flow)
@@ -305,6 +346,8 @@ def run_spec(
             err.write(run.redacted(judged.stderr))
         if json_report is not None and run.json_verdict is not None:
             json_report.write_text(run.redacted(run.json_verdict.stdout), encoding="utf-8")
+        if export is not None:
+            run.export(export)
         reached = judged.code in verdict.JUDGE_RESULTS
         if evidence is not None and reached and run.json_verdict is not None:
             evidence(run.redacted(run.json_verdict.stdout), judged.code)

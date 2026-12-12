@@ -18,6 +18,9 @@ The model API is also the authority on which tool calls the model made
 mock's tool ledger before the reply that carries it, and hands the ledger
 the tool results of every Chat Completions, Responses and Messages
 request, which only tell an alias or a substitution from an orphan call.
+Each Chat Completions, Responses and Messages reply is also handed, as
+the reply it assembles to, to the capture export (docs/canary.md, "The
+capture export").
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ import json
 import struct
 import threading
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -213,6 +216,10 @@ def _messages_results(request: Json) -> list[ToolResult]:
     return _results(calls, found)
 
 
+def _ignore(record: Json) -> None:
+    return None
+
+
 def _sse(events: list[tuple[str | None, object]]) -> bytes:
     out: list[str] = []
     for name, data in events:
@@ -224,8 +231,15 @@ def _sse(events: list[tuple[str | None, object]]) -> bytes:
 
 
 class ModelApi:
-    def __init__(self, reply: str, tool_calls: str, tools: ToolLedger | None = None) -> None:
+    def __init__(
+        self,
+        reply: str,
+        tool_calls: str,
+        tools: ToolLedger | None = None,
+        record: Callable[[Json], None] | None = None,
+    ) -> None:
         self.reply = reply
+        self.record: Callable[[Json], None] = record if record is not None else _ignore
         self.call_tools = tool_calls == "each-offered-tool-once"
         self.tools = ToolLedger() if tools is None else tools
         self._ids = itertools.count(1)
@@ -275,6 +289,29 @@ class ModelApi:
         calls = tuple((c.name, _fill(c.arguments, mock_url)) for c in turn.tool_calls)
         return Reply(turn.text, calls, turn.finish or ("tool_calls" if calls else "stop"))
 
+    def _replied(
+        self,
+        api: str,
+        reply_id: str,
+        request: Json,
+        finish: str,
+        text: str | None,
+        calls: list[tuple[str, ...]],
+    ) -> None:
+        """The one record of a model reply as the API renders it: its finish
+        reason, its text and the (id, name, arguments) of each tool call."""
+        self.record(
+            {
+                "type": "reply",
+                "api": api,
+                "id": reply_id,
+                "stream": bool(request.get("stream")),
+                "finish_reason": finish,
+                "text": text,
+                "tool_calls": [{"id": i, "name": n, "arguments": a} for i, n, a in calls],
+            }
+        )
+
     # -- Chat Completions ----------------------------------------------
 
     def chat(self, request: Json) -> tuple[bytes, str]:
@@ -300,6 +337,8 @@ class ModelApi:
             for i, (name, value) in enumerate(reply.calls)
         ]
         finish = reply.finish
+        made = [(c["id"], c["function"]["name"], c["function"]["arguments"]) for c in calls]
+        self._replied("chat", f"chatcmpl-mock-{n}", request, finish, reply.text, made)
         base: Json = {"id": f"chatcmpl-mock-{n}", "created": CREATED, "model": model}
         usage = {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
         if not request.get("stream"):
@@ -369,6 +408,8 @@ class ModelApi:
             }
             for i, (name, value) in enumerate(reply.calls)
         ]
+        made = [(o["call_id"], o["name"], o["arguments"]) for o in output if "call_id" in o]
+        self._replied("responses", f"resp_mock_{n}", request, status, reply.text, made)
         response: Json = {
             "id": f"resp_mock_{n}",
             "object": "response",
@@ -472,6 +513,8 @@ class ModelApi:
             for i, (name, value) in enumerate(reply.calls)
         ]
         stop = STOP_REASONS[reply.finish]
+        made = [(b["id"], b["name"], json.dumps(b["input"])) for b in content if "input" in b]
+        self._replied("messages", f"msg_mock_{n}", request, stop, reply.text, made)
         usage = {"input_tokens": 1, "output_tokens": 1}
         message: Json = {
             "id": f"msg_mock_{n}",

@@ -111,8 +111,8 @@ class Mock:
         self.capture = capture
         # docs/canary.md, "Tool calls": the calls the model issued and the
         # tools seen executing, the runner's own record.
-        self.tools = ToolLedger()
-        self.model = ModelApi(spec.model_reply, spec.tool_calls, self.tools)
+        self.tools = ToolLedger(capture.keep)
+        self.model = ModelApi(spec.model_reply, spec.tool_calls, self.tools, capture.keep)
         self.endpoints = {e.id: e for e in spec.endpoints}
         # A credential the OAuth endpoints issue belongs to them and to the
         # program's own APIs (docs/canary.md, "A placement's own provider").
