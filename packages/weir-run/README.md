@@ -416,6 +416,14 @@ namespaces first:
 sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 ```
 
+In a Docker container, Docker's default seccomp profile refuses the
+`unshare` and `setns` calls that make and enter the namespace, so the run
+is not isolated. Give the container a seccomp profile that is Docker's
+default plus `unshare` with `CLONE_NEWUSER|CLONE_NEWNET` and `setns` with
+`CLONE_NEWUSER` or `CLONE_NEWNET` (`--security-opt seccomp=<file>`).
+`--security-opt seccomp=unconfined` also works, but drops every system
+call filter on the container.
+
 ## Output
 
 - **stderr:** first, one line for each placement with neither a
@@ -541,7 +549,8 @@ pytest option (see [Network isolation](#network-isolation)).
   settings and has a hard-coded host is not stopped by the runner: on a
   machine with network access it connects to that host directly. Run such
   flows in a container with no route out, and use `--require-isolation`
-  where a run must not pass unisolated.
+  where a run must not pass unisolated. In a Docker container, that needs
+  the seccomp exception under [Network isolation](#network-isolation).
 - No in-process pytest mode yet. In GitHub Actions, the
   [Weir action](https://github.com/ralis-ai/weir/tree/main/action) runs a
   config and posts the verdict on the pull request.
