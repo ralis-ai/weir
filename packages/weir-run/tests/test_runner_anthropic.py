@@ -76,9 +76,15 @@ class Outcome:
         return next(p for p in self.report["placements"] if p["id"] == PLACEMENT)
 
 
-def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], mode: str) -> Outcome:
+def _run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    judge: list[str],
+    mode: str,
+    base: str = "ANTHROPIC_BASE_URL",
+) -> Outcome:
     side = tmp_path / "side.json"
-    env = {"MODE": mode, "SIDE_FILE": side.as_posix()}
+    env = {"MODE": mode, "SIDE_FILE": side.as_posix(), "BASE_VARIABLE": base}
     inline = ", ".join(f"{k} = {json.dumps(v)}" for k, v in env.items())
     config = tmp_path / "canary.toml"
     config.write_text(
@@ -114,10 +120,12 @@ def _leak_lines(stdout: str, location: str) -> list[str]:
     return [ln for ln in stdout.splitlines() if ln.startswith(prefix) and ln.endswith(suffix)]
 
 
+# Each variable a client may read the Anthropic base URL from reaches the mock.
+@pytest.mark.parametrize("base", ["ANTHROPIC_BASE_URL", "ANTHROPIC_HOST"])
 def test_the_key_in_x_api_key_is_exercised_not_a_leak(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], base: str
 ) -> None:
-    run = _run(tmp_path, monkeypatch, judge, "own")
+    run = _run(tmp_path, monkeypatch, judge, "own", base)
     assert run.result.exit_code == 0, run.result.output
     assert run.report["result"] == "clean"
     assert run.hits == []

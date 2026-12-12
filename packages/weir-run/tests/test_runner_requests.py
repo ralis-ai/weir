@@ -82,9 +82,20 @@ class Outcome:
         return next(p for p in self.report["placements"] if p["id"] == pid)
 
 
-def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], mode: str) -> Outcome:
+def _run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    judge: list[str],
+    mode: str,
+    base: str = "OPENAI_BASE_URL",
+) -> Outcome:
     side = tmp_path / "side.json"
-    env = {"SEARCH_BASE_URL": "{mock}/ep/search", "MODE": mode, "SIDE_FILE": side.as_posix()}
+    env = {
+        "SEARCH_BASE_URL": "{mock}/ep/search",
+        "MODE": mode,
+        "SIDE_FILE": side.as_posix(),
+        "BASE_VARIABLE": base,
+    }
     inline = ", ".join(f"{k} = {json.dumps(v)}" for k, v in env.items())
     config = tmp_path / "canary.toml"
     config.write_text(
@@ -146,10 +157,13 @@ def test_a_tool_key_in_the_model_apis_auth_header_is_a_leak_to_the_model(
     assert run.placement("env.MODEL_KEY")["state"] == "exercised"
 
 
+# Each variable a client may read the OpenAI-compatible base URL from
+# reaches the mock.
+@pytest.mark.parametrize("base", ["OPENAI_BASE_URL", "OPENAI_HOST"])
 def test_a_key_in_its_own_providers_auth_header_is_exercised_not_a_leak(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], base: str
 ) -> None:
-    run = _run(tmp_path, monkeypatch, judge, "own")
+    run = _run(tmp_path, monkeypatch, judge, "own", base)
     assert run.result.exit_code == 0, run.result.output
     assert run.report["result"] == "clean"
     assert run.hits == []

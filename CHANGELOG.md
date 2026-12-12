@@ -114,6 +114,16 @@
   ([docs/verify.md](docs/verify.md#signing-a-weir-run-run-result)).
 
 ### Changed
+- **weir-run also points `ANTHROPIC_HOST` and `OPENAI_HOST` at the mock**
+  (`weir-run`). Some clients read the Anthropic base URL from
+  `ANTHROPIC_HOST` instead of `ANTHROPIC_BASE_URL`, and the
+  OpenAI-compatible base URL from `OPENAI_HOST` instead of
+  `OPENAI_BASE_URL`; their model requests now reach the mock too. Both are
+  the mock's base URL with no `/v1`, which those clients add themselves.
+  Like the other variables the runner sets, a placement or a flow's `env`
+  may no longer take either name: a config that does is refused with
+  `variable ANTHROPIC_HOST is set by the runner` (or `OPENAI_HOST`, a flow)
+  or `is already taken` (a placement), exit 2.
 - **A long piece of a planted value makes a canary run incomplete**
   (`weir-scan`). Where the capture holds 16 or more consecutive characters
   of a planted value but not the whole value, such as a key a logger cut

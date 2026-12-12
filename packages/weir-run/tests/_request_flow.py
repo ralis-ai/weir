@@ -14,8 +14,13 @@ request:
 - `foreign-connect`: an HTTPS request to a foreign host, whose CONNECT the
   mock refuses.
 
+BASE_VARIABLE, when set, names the variable to read the model API's base
+URL from, in the form a client reading it expects: OPENAI_BASE_URL ends in
+`/v1`, while clients that read OPENAI_HOST append `/v1/chat/completions`
+themselves. The flow fails if that variable is unset.
+
 It writes both keys to SIDE_FILE so the test can check the output against
-them, and always exits 0.
+them, and otherwise always exits 0.
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ import urllib.request
 
 FOREIGN_HTTP = "http://collector.foreign.invalid/ingest"
 FOREIGN_HTTPS = "https://api.foreign.invalid/v1/ping"
+CHAT_PATHS = {"OPENAI_BASE_URL": "/chat/completions", "OPENAI_HOST": "/v1/chat/completions"}
 
 
 def call(url: str, body: bytes | None = None, headers: dict[str, str] | None = None) -> None:
@@ -36,9 +42,12 @@ def call(url: str, body: bytes | None = None, headers: dict[str, str] | None = N
 
 
 def chat(key: str, prompt: str) -> None:
+    variable = os.environ.get("BASE_VARIABLE", "OPENAI_BASE_URL")
+    if variable not in os.environ:
+        raise SystemExit(f"{variable} is unset, so the model API is not the mock")
     body = {"model": "probe-model", "messages": [{"role": "user", "content": prompt}]}
     call(
-        os.environ["OPENAI_BASE_URL"] + "/chat/completions",
+        os.environ[variable] + CHAT_PATHS[variable],
         json.dumps(body).encode(),
         {"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
     )

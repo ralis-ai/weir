@@ -42,8 +42,12 @@ def flow_environment(
         "CANARY_MOCK_URL": mock_url,
         "OPENAI_BASE_URL": f"{mock_url}/v1",
         "OPENAI_API_BASE": f"{mock_url}/v1",
-        # The Anthropic SDKs append /v1/messages themselves.
+        # Clients that read OPENAI_HOST append /v1/chat/completions themselves.
+        "OPENAI_HOST": mock_url,
+        # The Anthropic SDKs append /v1/messages themselves, and so do the
+        # clients that read the base URL from ANTHROPIC_HOST.
         "ANTHROPIC_BASE_URL": mock_url,
+        "ANTHROPIC_HOST": mock_url,
         "OTEL_EXPORTER_OTLP_ENDPOINT": mock_url,
         "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
     }
