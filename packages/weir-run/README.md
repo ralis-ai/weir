@@ -253,6 +253,12 @@ of its models the request names. A turn is sent as written, whatever
 | `tool_calls` | the reply's tool calls, in order: each a `name` and its `arguments`, a table |
 | `finish` | `stop`, `tool_calls` or `length`; by default `tool_calls` for a turn with a call, `stop` otherwise |
 
+A tool call's `name`, like an endpoint's `tool`, is 1 to 128 characters
+from `[A-Za-z0-9._:/-]`, which holds every tool name the Chat Completions
+and Anthropic Messages APIs accept. A config naming any other tool is
+refused before any flow runs (exit 2), naming the flow, role and turn, or
+the endpoint.
+
 A turn needs `text`, `tool_calls` or both. Each API renders it in its own
 shape, plain and streaming, with the events of the default script: the
 text first, then the calls. `finish` is Chat Completions'
