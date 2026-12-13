@@ -29,9 +29,13 @@ asks.
   runs `weir-run` until no placement reads `not exercised`, and adds
   onboard-check's report to the pull request.
 - **`onboard-check/`**: the fixed admissibility check, a script with no
-  model that admits or refuses each Weir draft (schema, values, reach and
-  "watches less" flags); see its `README.md` for the exit codes and the
-  report. It reads traces through onboard-core's trace-shape reader.
+  model that admits or refuses each Weir draft (schema, values, the
+  workflow's rules, reach and "watches less" flags); see its `README.md`
+  for the exit codes and the report. A class 1 credential's reach is read
+  from weir-run's report. A class 2 or 3 tool's reach needs a trace the
+  team supplies with `--trace FLOW=FILE` (OTLP JSON or a model-call log),
+  read through onboard-core's trace-shape reader; without one, the tool is
+  reported "Not checked" and the result is incomplete.
 
 The three folders sit side by side: `weir-onboard` runs
 `../onboard-check/scripts/onboard_check.py`, which finds

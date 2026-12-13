@@ -179,8 +179,17 @@ placement to get to exit 0 (hard rule 4).
 ```sh
 python3 -I <onboard-check>/scripts/onboard_check.py --repo . \
   --base "origin/<default branch>" --report "${TMPDIR:-/tmp}/weir-report.json" \
+  --trace <flow id>=<file> \
   > "${TMPDIR:-/tmp}/onboard-check.txt"
 ```
+
+A class 1 credential's reach is read from weir-run's report. A class 2 or 3
+tool's reach is read from a trace: add `--trace <flow id>=<file>` (OTLP JSON
+or a model-call log) for each flow whose trace the team has, and drop the
+option when there is none: weir-run writes no trace this reader reads.
+Without a trace for a listed flow, a class 2 or 3 tool surface is reported
+"Not checked", the result is incomplete (exit 3), and the pull request says
+so.
 
 The exit codes are in onboard-check's
 [README](../onboard-check/README.md#exit-codes-and-the-report). On exit 1,

@@ -6,6 +6,7 @@ It reads the drafts at the paths onboard-core's output layout defines and
 refuses a draft that
   schema  fails weir-run's config schema or the surface-map schema;
   values  holds a credential-shaped value that is not a generated fake;
+  workflow  breaks the output layout's rules for the Weir Action job;
   reach   leaves a class 1-3 surface with no flow that reached it, with an
           observable effect, in the calibration capture.
 It lists every draft that watches less for explicit sign-off and applies
@@ -14,7 +15,7 @@ nothing. The report names files, lines, ids and pattern names, never a value.
 usage: onboard_check.py [--repo DIR] [--base REF] [--report FILE]
                         [--trace FLOW=FILE]... [--core DIR]
 exit 0 admitted | 1 refused | 2 usage or input error
-     | 3 incomplete: a reach obligation could not be checked
+     | 3 incomplete: an obligation could not be checked
      | 4 admitted, but a draft watches less: needs explicit sign-off
 """
 import argparse
@@ -59,7 +60,9 @@ def _safe(text):
 ID_RE = re.compile(r"[A-Za-z0-9._:#/-]{1,128}")
 VAR_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 ENDPOINT_RE = re.compile(r"[A-Za-z0-9_-]{1,40}")
-FIELD_RE = re.compile(r"(header|query|body):[A-Za-z0-9._-]{1,64}")
+FIELD_LOCATIONS = ("header", "query", "body")
+FIELD_NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+FIELD_RE = re.compile(f"({'|'.join(FIELD_LOCATIONS)}):{FIELD_NAME_RE.pattern}")
 HOST_RE = re.compile(r"[A-Za-z0-9._:-]{1,253}")
 TOOL_RE = re.compile(r"[A-Za-z0-9._:/-]{1,128}")
 KEYS = {
@@ -75,6 +78,9 @@ KEYS = {
 DEFAULT_ROLE, FINISH = "*", ("stop", "tool_calls", "length")
 SHAPES = {"generic", "openai", "anthropic", "github", "google", "google-aq", "aws-access-key-id"}
 BUILTIN = ("model", "oauth", "otlp")
+UNMOCKED = "unmocked"
+PLANTED_KINDS = ("env", "code")
+TOOL_CALL_MODES = ("each-offered-tool-once", "none")
 RUNNER_VARS = {
     "PATH", "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "LANG", "SYSTEMROOT", "PATHEXT",
     "PYTHONUTF8", "CANARY_MOCK_URL", "OPENAI_BASE_URL", "OPENAI_API_BASE", "OPENAI_HOST",
@@ -128,7 +134,7 @@ def check_config(raw):
     mock = raw.get("mock", {})
     _table(mock, "mock", "mock",
            {"oauth": "true or false", "model_reply": "a string", "tool_calls": "a string"})
-    _expect(mock.get("tool_calls", "each-offered-tool-once") in ("each-offered-tool-once", "none"),
+    _expect(mock.get("tool_calls", TOOL_CALL_MODES[0]) in TOOL_CALL_MODES,
             "mock: tool_calls must be each-offered-tool-once or none")
     builtin_fields = mock.get("credential_fields", {})
     _expect(isinstance(builtin_fields, dict), "mock.credential_fields: expected a table")
@@ -147,7 +153,7 @@ def check_config(raw):
         _fields(e.get("credential_fields", []), where)
         eid = e.get("id")
         _expect(isinstance(eid, str) and ENDPOINT_RE.fullmatch(eid)
-                and eid not in (*BUILTIN, "unmocked", *endpoints), f"{where}: id is not usable")
+                and eid not in (*BUILTIN, UNMOCKED, *endpoints), f"{where}: id is not usable")
         endpoints.add(eid)
         _expect(100 <= e.get("status", 200) <= 599, f"{where}: status is not an HTTP status")
         if "tool" in e:
@@ -164,7 +170,7 @@ def check_config(raw):
         _expect(ID_RE.fullmatch(p["id"]) and p["id"] not in ids,
                 f"{where}: id breaks the id rule or is defined twice")
         ids.add(p["id"])
-        _expect(p["kind"] in ("env", "code"), f"{where}: kind must be env or code")
+        _expect(p["kind"] in PLANTED_KINDS, f"{where}: kind must be env or code")
         _expect(p.get("shape", "generic") in SHAPES, f"{where}: unknown shape")
         _expect("variable" in p or p["kind"] != "env" or p["id"].startswith("env."),
                 f"{where}: an env placement whose id does not start with env. names its variable")
@@ -361,7 +367,7 @@ def _scalar(text, n):
         return None
     if text in ("true", "True", "TRUE", "false", "False", "FALSE"):
         return text[0] in "tT"
-    return int(text) if re.fullmatch(r"[-+]?[0-9]+", text) else text
+    return int(text) if re.fullmatch(r"[-+]?(?:0|[1-9][0-9]*)", text) else text
 
 
 def _split(text, n):
@@ -638,6 +644,41 @@ def check_reach(s, placements, judge, shapes, mask, out):
         out.refused.append(f"{label}: a {s['kind']} surface cannot carry class 1-3")
 
 
+# --- workflow: the Weir Action job (onboard-core references/output-layout.md) --
+
+def _uses(step, action):
+    return isinstance(step.get("uses"), str) and step["uses"].lower().startswith(action + "@")
+
+
+def _with(step, key):
+    w = step.get("with")
+    return w.get(key) if isinstance(w, dict) else None
+
+
+def check_workflow(doc):
+    """Each output-layout rule the workflow breaks: no pull_request_target,
+    require-isolation: true on every Weir step, persist-credentials: false on
+    every checkout."""
+    if not isinstance(doc, dict):
+        return ["expected a mapping"]
+    on, jobs = doc.get("on"), doc.get("jobs")
+    steps = [s for j in (jobs.values() if isinstance(jobs, dict) else ())
+             for s in _items(j, "steps")]
+    weir = [s for s in steps if _uses(s, "ralis-ai/weir")]
+    out = []
+    if "pull_request_target" in (on if isinstance(on, (dict, list)) else [on]):
+        out.append("triggers on pull_request_target, which runs the pull request's code"
+                   " with the repository's secrets")
+    if not weir:
+        out.append("no ralis-ai/weir step")
+    if any(_with(s, "require-isolation") not in (True, "true") for s in weir):
+        out.append("a ralis-ai/weir step without require-isolation: true")
+    if any(_with(s, "persist-credentials") not in (False, "false")
+           for s in steps if _uses(s, "actions/checkout")):
+        out.append("an actions/checkout step without persist-credentials: false")
+    return out
+
+
 # --- watches less --------------------------------------------------------------
 
 def narrowed(old, new):
@@ -803,8 +844,17 @@ def run(args):
         if approved:
             out.watch_less += (f"{i} (never applied)" for i in
                                diff_surfaces(docs[SURFACES], docs[PROPOSED], PROPOSED, False))
+    if texts[WORKFLOW] is not None:
+        try:
+            out.refused += [f"workflow: {WORKFLOW}: {w}"
+                            for w in check_workflow(parse_yaml(texts[WORKFLOW]))]
+        except Refusal:
+            out.unchecked.append(f"workflow: {WORKFLOW}: YAML outside the subset the check reads;"
+                                 " check its trigger, checkout and require-isolation by hand")
     out.checked.append(f"values in {len(present)} file(s)")
     out.checked.append("schema of " + (", ".join(p for p in present if p != WORKFLOW) or "none"))
+    if texts[WORKFLOW] is not None:
+        out.checked.append(f"workflow rules of {WORKFLOW}")
 
     high = []
     for p in (SURFACES, PROPOSED):

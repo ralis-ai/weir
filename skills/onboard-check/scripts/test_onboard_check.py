@@ -3,6 +3,7 @@
 Every credential-shaped value here is an obvious fixture, built at run time.
 Run: python3 -m unittest discover -s skills/onboard-check/scripts -p 'test_*.py'
 """
+import hashlib
 import json
 import os
 import subprocess
@@ -125,8 +126,9 @@ SCRIPT_BREAKS = (
 NO_USER = SCRIPTED.split("[[flow.replies.user]]")[0] + SCRIPTED.split(
     'text = "Thanks, that is all."\n')[1]
 
-WORKFLOW = "jobs:\n  weir:\n    steps:\n      - uses: ralis-ai/weir@v1\n        with:\n" \
-           "          require-isolation: true\n"
+WORKFLOW = ("on: pull_request\njobs:\n  weir:\n    steps:\n      - uses: actions/checkout@v4\n"
+            "        with:\n          persist-credentials: false\n"
+            "      - uses: ralis-ai/weir@v1\n        with:\n          require-isolation: true\n")
 
 
 def chat(result=True):
@@ -295,6 +297,23 @@ class Check(unittest.TestCase):
             self.assertEqual(code, 1, f"{new!r}: {out}")
             self.assertIn("schema: .weir/surfaces.yml: base_commit", out)
 
+    def test_an_all_digit_base_commit_with_a_leading_zero_resolves(self):
+        tree = subprocess.run(["git", "-C", str(self.repo), "rev-parse", "HEAD^{tree}"],
+                              check=True, capture_output=True, text=True).stdout.strip()
+        for n in range(100000):  # a commit whose short id reads as a number with a leading 0
+            body = (f"tree {tree}\nauthor t <t@example.invalid> 0 +0000\n"
+                    f"committer t <t@example.invalid> 0 +0000\n\nmap {n}\n").encode()
+            sha = hashlib.sha1(b"commit %d\0" % len(body) + body).hexdigest()
+            if sha[0] == "0" and sha[:7].isdigit():
+                break
+        subprocess.run(["git", "-C", str(self.repo), "hash-object", "-t", "commit", "-w",
+                        "--stdin"], input=body, check=True, capture_output=True)
+        self.assertEqual(onboard_check.parse_yaml(f"base_commit: {sha[:7]}\n"),
+                         {"base_commit": sha[:7]})
+        self.write(".weir/surfaces.yml", self.surfaces().replace(self.base, sha[:7]))
+        code, out = self.run_check()
+        self.assertEqual(code, 0, out)
+
     def test_yaml_reads_the_layout_example(self):
         layout = (HERE.parents[1] / "onboard-core/references/output-layout.md").read_text()
         doc = onboard_check.parse_yaml(layout.split("```yaml")[1].split("```")[0])
@@ -339,6 +358,36 @@ class Check(unittest.TestCase):
                       "${{ secrets.BANK_API_KEY }}"):
             self.assertEqual(onboard_check.scan_values("f", f"BANK_API_KEY: {value}\n"), [], value)
         self.assertTrue(onboard_check.scan_values("f", "-----BEGIN RSA PRIVATE KEY-----\n"))
+
+    # -- workflow -------------------------------------------------------------
+
+    def test_a_workflow_that_breaks_the_layout_is_refused(self):
+        for old, new, msg in (
+                ("on: pull_request\n", "on: pull_request_target\n",
+                 "triggers on pull_request_target"),
+                ("on: pull_request\n", "on: [push, pull_request_target]\n",
+                 "triggers on pull_request_target"),
+                ("on: pull_request\n", "on:\n  pull_request_target:\n",
+                 "triggers on pull_request_target"),
+                ("          require-isolation: true\n", "          config: canary.toml\n",
+                 "a ralis-ai/weir step without require-isolation: true"),
+                ("require-isolation: true", "require-isolation: false",
+                 "a ralis-ai/weir step without require-isolation: true"),
+                ("ralis-ai/weir@v1", "someone/else@v1", "no ralis-ai/weir step"),
+                ("persist-credentials: false", "persist-credentials: true",
+                 "an actions/checkout step without persist-credentials: false"),
+                ("        with:\n          persist-credentials: false\n", "",
+                 "an actions/checkout step without persist-credentials: false")):
+            self.write(".github/workflows/weir.yml", WORKFLOW.replace(old, new, 1))
+            code, out = self.run_check()
+            self.assertEqual(code, 1, f"{new}: {out}")
+            self.assertIn(f"workflow: .github/workflows/weir.yml: {msg}", out)
+
+    def test_a_workflow_outside_the_subset_is_not_checked(self):
+        self.write(".github/workflows/weir.yml", WORKFLOW + "      - run: |\n          make\n")
+        code, out = self.run_check()
+        self.assertEqual(code, 3, out)
+        self.assertIn("workflow: .github/workflows/weir.yml: YAML outside the subset", out)
 
     # -- reach ----------------------------------------------------------------
 
@@ -415,7 +464,7 @@ class Check(unittest.TestCase):
         lookup = CANARY.index("[[flow]]\nid = \"lookup\"")
         self.write("canary.toml", CANARY[:lookup].replace('provider = "bank"',
                                                           'provider = "bank"\nrequired = false'))
-        self.write(".github/workflows/weir.yml", WORKFLOW.replace("true", "false"))
+        os.remove(self.repo / ".github/workflows/weir.yml")
         self.write(".weir/surfaces.yml", "\n".join(self.surfaces().splitlines()[:12]) + "\n")
         code, out = self.run_check("--base", "HEAD")
         self.assertEqual(code, 4, out)
@@ -431,7 +480,8 @@ class Check(unittest.TestCase):
         self.git("commit", "-qm", "base")
         self.write(".github/workflows/weir.yml", WORKFLOW.replace("require-", "# require-"))
         code, out = self.run_check("--base", "HEAD")
-        self.assertEqual(code, 4, out)
+        self.assertEqual(code, 1, out)
+        self.assertIn("a ralis-ai/weir step without require-isolation: true", out)
         self.assertIn(".github/workflows/weir.yml: require-isolation: true removed", out)
 
     def test_a_flow_style_isolation_removed_needs_sign_off(self):
@@ -442,7 +492,8 @@ class Check(unittest.TestCase):
         self.git("commit", "-qm", "base")
         self.write(".github/workflows/weir.yml", WORKFLOW.replace("true", "false"))
         code, out = self.run_check("--base", "HEAD")
-        self.assertEqual(code, 4, out)
+        self.assertEqual(code, 1, out)
+        self.assertIn("a ralis-ai/weir step without require-isolation: true", out)
         self.assertIn(".github/workflows/weir.yml: require-isolation: true removed", out)
 
     # -- usage ----------------------------------------------------------------
@@ -481,6 +532,20 @@ class MirrorsWeirRun(unittest.TestCase):
         self.assertEqual(onboard_check.BUILTIN, weir_spec.BUILTIN_ENDPOINTS)
         self.assertEqual(onboard_check.FINISH, weir_spec.FINISH_REASONS)
         self.assertEqual(onboard_check.DEFAULT_ROLE, weir_spec.DEFAULT_ROLE)
+        self.assertEqual(onboard_check.UNMOCKED, weir_spec.UNMOCKED)
+        self.assertEqual(onboard_check.PLANTED_KINDS, weir_spec.PLANTED_KINDS)
+        self.assertEqual(onboard_check.TOOL_CALL_MODES, weir_spec.TOOL_CALL_MODES)
+        self.assertEqual(onboard_check.TOOL_CALL_MODES[0], weir_spec.MockSpec().tool_calls)
+        self.assertEqual(onboard_check.FIELD_LOCATIONS, weir_spec.FIELD_LOCATIONS)
+        self.assertEqual(onboard_check.FIELD_NAME_RE.pattern, weir_spec.FIELD_NAME_RE.pattern)
+        for field in ("header:x-api-key", "query:key", "body:a.b-c_d", "cookie:x", "header:",
+                      "header:a b", "body:" + "x" * 65):
+            try:
+                weir_spec.CredentialField.parse(field)
+                theirs = True
+            except weir_spec.SpecError:
+                theirs = False
+            self.assertEqual(bool(onboard_check.FIELD_RE.fullmatch(field)), theirs, field)
         for mine, theirs in (("ID_RE", "ID_RE"), ("VAR_RE", "VARIABLE_RE"),
                              ("ENDPOINT_RE", "ENDPOINT_ID_RE"), ("HOST_RE", "HOST_RE"),
                              ("TOOL_RE", "TOOL_NAME_RE")):

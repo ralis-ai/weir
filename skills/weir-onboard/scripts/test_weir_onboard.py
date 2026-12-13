@@ -204,11 +204,24 @@ class Workflow(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue(onboard_check.isolated(out))
         self.assertEqual(onboard_check.scan_values("weir.yml", out), [])
-        self.assertIn("on: pull_request", out)
-        self.assertNotIn("pull_request_target:", out.replace("never pull_request_target", ""))
-        self.assertIn("persist-credentials: false", out)
-        self.assertIn(f"uses: ralis-ai/weir@{REF}", out)
+        doc = onboard_check.parse_yaml(out)
+        self.assertEqual(onboard_check.check_workflow(doc), [])
+        self.assertEqual(doc["on"], "pull_request")
+        steps = doc["jobs"]["weir"]["steps"]
+        self.assertEqual(steps[-1]["uses"], f"ralis-ai/weir@{REF.split()[0]}")
+        for step in steps:
+            if "uses" in step:
+                self.assertRegex(step["uses"], r"^[a-z-]+/[a-z-]+@[0-9a-f]{40}$")
         self.assertIn('      - run: "pip install -e ."\n', out)
+
+    def test_a_drafted_workflow_that_breaks_the_layout_is_refused(self):
+        out = call("workflow", "--ref", REF)[1]
+        for old, new in (("on: pull_request ", "on: pull_request_target "),
+                         ("require-isolation: true", "require-isolation: false"),
+                         ("persist-credentials: false", "persist-credentials: true")):
+            self.assertIn(old, out)
+            doc = onboard_check.parse_yaml(out.replace(old, new, 1))
+            self.assertEqual(len(onboard_check.check_workflow(doc)), 1, new)
 
     def test_install_is_read_back_unchanged(self):
         for install in ("[ -f requirements.txt ] && pip install -r requirements.txt",

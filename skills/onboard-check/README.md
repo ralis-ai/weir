@@ -27,7 +27,7 @@ python3 -I <onboard-check>/scripts/onboard_check.py \
 | `--repo DIR` | the agent's repository (default `.`) |
 | `--base REF` | the commit the drafts are compared against for "watches less" items; without it, only the proposal file is compared with the approved map |
 | `--report FILE` | weir-run's value-free JSON report of the calibration run (`weir-run run --report`, `canary-report/2`) |
-| `--trace FLOW=FILE` | a trace (OTLP JSON) or model-call log of one `[[flow]]`, read only through onboard-core's value-free [trace-shape reader](../onboard-core/scripts/trace_shape.py); repeatable |
+| `--trace FLOW=FILE` | a trace (OTLP JSON) or model-call log of one `[[flow]]`, read only through onboard-core's value-free [trace-shape reader](../onboard-core/scripts/trace_shape.py); repeatable. weir-run writes no trace this reader reads, so the team supplies these; without one for a listed flow, a class 2 or 3 tool is "Not checked" |
 | `--core DIR` | onboard-core's `scripts/` directory (default: the sibling package) |
 
 Python 3.11 or later (for `tomllib`), standard library only, and `git`: a
@@ -40,8 +40,9 @@ clone whose history holds that commit (in CI, check out with
 | check | refuses |
 |---|---|
 | **Schema** | a `canary.toml` that fails weir-run's config schema: an unknown table or key, a wrong type, a broken id rule, a duplicate id, an unknown placement kind or shape, a provider that is not an endpoint, and in a flow's scripted replies (`roles`, `[[flow.replies.<role>]]`) an unknown key in a turn or tool call, a role with no replies or no model, a model in two roles, a reply for an undeclared role, a turn with neither `text` nor `tool_calls`, a `finish` other than `stop`, `tool_calls` or `length`, a call name that is not a tool name, or `arguments` that are not JSON (weir-run exits 2 on each). A surface map that breaks the layout's rules: an unknown key, a class outside its kind's classes, a `base_commit` missing or not a commit in the repository, `evidence` that is not a `path:line` at `base_commit`, a `flows` id not in `canary.toml`, or a proposal file beside a map that is not approved. The surface map is read by a strict YAML subset: anchors, tags, block scalars and flow mappings are refused. |
+| **Workflow** | a `.github/workflows/weir.yml` that triggers on `pull_request_target`, has no `ralis-ai/weir` step, has a `ralis-ai/weir` step without `require-isolation: true`, or has an `actions/checkout` step without `persist-credentials: false`. A workflow outside the YAML subset the check reads (the surface map's) is "Not checked" |
 | **Values** | any line in a draft with a credential-shaped value (the provider key shapes in weir's catalog, private keys, JWTs, bearer tokens, passwords in URLs, a value under a credential-like name, a long mixed-case string) that is not a generated fake |
-| **Reach** | a class 1-3 surface with no listed flow that reached it with an observable effect in the calibration capture: a class 1 credential needs a `[[placement]]` with a `provider`, exercised in the report by a listed flow that ran `ok`; a class 2 or 3 tool needs a listed flow whose trace shows the call and its result coming back. A store surface (`store.<id>`) is not checked here |
+| **Reach** | a class 1-3 surface the calibration capture does not show reached. A class 1 credential is read from weir-run's report (`--report`): it needs a `[[placement]]` with a `provider` whose state in the report is `exercised` or `leaked` (by any flow: the report does not say which), and at least one of the surface's listed flows that ran `ok`. A class 2 or 3 tool is read from the traces the team supplies (`--trace`): it needs a listed flow whose trace shows the call and its result coming back; with no trace for a listed flow, it is "Not checked". A store surface (`store.<id>`) is not checked here |
 
 **Schema is mirrored, not called.** weir-run has no config-only command,
 and `weir-run run` would run the flows, so the check mirrors the rules of
@@ -89,7 +90,7 @@ weir-run has no redaction opt-out: its output is always redacted.
 | 0 | `admitted` | no refusal, nothing unchecked, nothing watches less |
 | 1 | `refused` | at least one draft is refused |
 | 2 | | a usage or input error: no draft, no `git`, an unreadable or malformed `--report`, a bad `--trace` or `--base`, or a fault of the check itself |
-| 3 | `incomplete` | nothing refused, but a reach obligation could not be checked (no report, no trace for a listed flow, or a trace input the reader could not read) |
+| 3 | `incomplete` | nothing refused, but an obligation could not be checked (no report, no trace for a listed flow, a trace input the reader could not read, or a workflow outside the YAML subset the check reads) |
 | 4 | `admitted, needs sign-off` | nothing refused or unchecked, but a draft watches less |
 
 The report goes to stdout, short enough to quote in the pull request. It
@@ -105,7 +106,7 @@ Refused:
 Watches less (needs explicit sign-off):
 - canary.toml: flow lookup removed
 
-Checked: values in 3 file(s); schema of canary.toml, .weir/surfaces.yml; reach of 2 class 1-3 surface(s); watch-less against origin/main
+Checked: values in 3 file(s); schema of canary.toml, .weir/surfaces.yml; workflow rules of .github/workflows/weir.yml; reach of 2 class 1-3 surface(s); watch-less against origin/main
 ```
 
 ## Tests
