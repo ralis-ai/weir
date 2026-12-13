@@ -22,7 +22,9 @@ inputs:
   comment-key:
     description: >-
       Tells this check's comment apart from another one's on the same pull
-      request, such as a matrix job's. Default: the config path.
+      request, such as a matrix job's, and names its artifact: jobs of one
+      workflow run that share it replace each other's artifact. Default:
+      the config path.
     default: ""
   python-version:
     description: >-
@@ -61,15 +63,6 @@ outputs:
   record:
     description: Path of the run record (weir-action-run/1).
     value: ${{ steps.check.outputs.record }}
-  evidence:
-    description: Path of weir-run's evidence record (weir-run-evidence/1), when it wrote one.
-    value: ${{ steps.check.outputs.evidence }}
-  export:
-    description: Path of weir-run's capture export (weir-run-export/1), when it wrote one.
-    value: ${{ steps.check.outputs.export }}
-  artifact-name:
-    description: The name of the artifact the files are uploaded as.
-    value: ${{ steps.check.outputs.artifact-name }}
 
 runs:
   using: composite
@@ -135,6 +128,7 @@ runs:
         WEIR_EXIT_CODE: ${{ steps.check.outputs.exit-code }}
         WEIR_VERDICT: ${{ steps.check.outputs.verdict }}
         WEIR_RECORD: ${{ steps.check.outputs.record }}
+        WEIR_APPROVED_RECORD: ${{ inputs.approved-record }}
         WEIR_COMMENT: ${{ inputs.comment }}
         WEIR_COMMENT_KEY: ${{ inputs.comment-key }}
         WEIR_GITHUB_TOKEN: ${{ github.token }}

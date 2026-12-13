@@ -20,8 +20,7 @@
   off. The export holds the prompts and tool definitions the agent sent,
   with every planted value replaced, so a public repository's readers can
   download them. With weir-run 0.4.0, which has neither option, the
-  action warns and the record has no fingerprint. New outputs: `record`,
-  `evidence`, `export` and `artifact-name`.
+  action warns and the record has no fingerprint. New output: `record`.
 - **weir-run flows can script the mock's model replies** (`weir-run`). A
   flow's `roles` name the roles in its conversation, such as an agent and
   a simulated user, each with the model names its requests carry, and its

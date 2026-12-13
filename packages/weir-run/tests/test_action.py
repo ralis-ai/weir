@@ -1012,7 +1012,8 @@ if api == "messages":
 elif api == "responses":
     url = os.environ["OPENAI_BASE_URL"] + "/responses"
     body = {"model": model, "instructions": system,
-            "input": [{"role": "developer", "content": system}, {"role": "user", "content": "hi"}],
+            "input": [{"role": "developer", "content": "Developer: " + system},
+              {"role": "user", "content": "hi"}],
             "tools": [{"type": "function", "name": tool, "parameters": schema}]}
     headers = {"Authorization": "Bearer " + os.environ["APP_KEY"]}
 else:
@@ -1063,6 +1064,14 @@ def _record(run: Run) -> RunRecord:
 SCHEDULE_EVENT: dict[str, Any] = {"schedule": "17 3 * * *"}
 
 
+def _artifact_files() -> list[str]:
+    """The files action/README.md's "The artifact" table says the artifact
+    holds."""
+    doc = (ROOT / "action" / "README.md").read_text(encoding="utf-8")
+    section = doc.split("\n## The artifact\n", 1)[1].split("\n## ", 1)[0]
+    return re.findall(r"^\| `([^`]+)` \|", section, re.MULTILINE)
+
+
 @skip_windows
 def test_a_scheduled_run_keeps_its_files_and_a_record_of_them(
     tmp_path: Path, github: StubGitHub
@@ -1085,10 +1094,10 @@ def test_a_scheduled_run_keeps_its_files_and_a_record_of_them(
     assert upload["name"] == "weir-canary.toml"
     files = Path(check["artifact-dir"])
     held = {p.name: p.read_bytes() for p in files.iterdir()}
-    assert sorted(held) == sorted(
-        weir_action.__dict__[n] for n in ("RECORD", "REPORT", "EVIDENCE", "EXPORT")
-    )
-    for output in ("report", "evidence", "export", "record"):
+    # verify-attest.yml signs the evidence record by this name.
+    assert "weir-run-evidence.json" in held
+    assert sorted(held) == sorted(_artifact_files())
+    for output in ("report", "record"):
         assert Path(check[output]).parent == files
     record = _record(run)
     assert record.trigger == Trigger("schedule", "refs/heads/main", "17 3 * * *", None, None, None)
@@ -1219,6 +1228,128 @@ def test_a_run_names_what_changed_since_the_approved_release(
     assert "Approved release: `refs/tags/v1.4.0` at `fedcba987654`." in run.summary
 
 
+def _readme_digest(node: Any) -> str:
+    """action/README.md, "The fingerprint": `sha256:` and the SHA-256 of
+    the JSON, keys sorted, with no spaces."""
+    text = json.dumps(node, sort_keys=True, separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+
+
+SCHEMA_SENT: dict[str, Any] = {"type": "object", "properties": {}}
+
+
+@skip_windows
+@pytest.mark.parametrize(
+    ("api", "prompt", "tools"),
+    [
+        (
+            "chat",
+            ["You are a test agent."],
+            [{"type": "function", "function": {"name": "lookup", "parameters": SCHEMA_SENT}}],
+        ),
+        (
+            "responses",
+            ["You are a test agent.", "Developer: You are a test agent."],
+            [{"type": "function", "name": "lookup", "parameters": SCHEMA_SENT}],
+        ),
+        (
+            "messages",
+            ["You are a test agent."],
+            [{"name": "lookup", "input_schema": SCHEMA_SENT}],
+        ),
+    ],
+)
+def test_the_fingerprint_digests_the_prompt_and_tools_the_agent_sent(
+    tmp_path: Path, github: StubGitHub, api: str, prompt: list[str], tools: list[Any]
+) -> None:
+    """The expected digests restate AGENT's request by hand and apply the
+    README's rule to it: the system and developer turns and `instructions`
+    or `system`, in that order, never a user turn; the tools as sent."""
+    config = _agent_config(tmp_path, env={"API": api})
+    run = run_action(
+        tmp_path,
+        {"config": config.name},
+        event=SCHEDULE_EVENT,
+        event_name="schedule",
+        api=github.url,
+    )
+    assert run.code == 0, run.stdout + run.stderr
+    (flow,) = cast(list[FlowFingerprint], _record(run).fingerprint)
+    assert flow.prompts == [_readme_digest(prompt)]
+    assert flow.tool_sets == [_readme_digest(tools)]
+
+
+@skip_windows
+@pytest.mark.parametrize(
+    ("event_name", "event", "approved"),
+    [
+        (
+            "schedule",
+            SCHEDULE_EVENT,
+            '{"schema": "weir-action-run/1", "fingerprint": [{"flow": "agent"}]}',
+        ),
+        ("pull_request", PR_EVENT, None),
+    ],
+)
+def test_an_unreadable_approved_record_is_said_and_keeps_the_verdict(
+    tmp_path: Path, github: StubGitHub, event_name: str, event: dict[str, Any], approved: str | None
+) -> None:
+    config = _agent_config(tmp_path)
+    if approved is not None:
+        (tmp_path / "approved.json").write_text(approved, encoding="utf-8")
+    run = run_action(
+        tmp_path,
+        {"config": config.name, "approved-record": "approved.json"},
+        event=event,
+        event_name=event_name,
+        api=github.url,
+    )
+    assert run.code == 0, run.stdout + run.stderr
+    assert run.ran[-2:] == ["check", "report"] and len(run.uses) == 1
+    assert _record(run).approved is None
+    assert "approved-record approved.json" in run.stdout
+    line = (
+        "Approved release: none, as the `approved-record` given is missing or is not a"
+        " `weir-action-run/1` record, so nothing was compared."
+    )
+    assert line in run.summary and "Approved release: none given" not in run.summary
+    assert all(line in body for body in _posted(github))
+    assert len(_posted(github)) == (event_name == "pull_request")
+
+
+@pytest.mark.parametrize(
+    "approved",
+    [
+        {"schema": "weir-action-run/1", "fingerprint": {}},
+        {"schema": "weir-action-run/1", "fingerprint": "agent"},
+        {"schema": "weir-action-run/1", "fingerprint": [1]},
+        {"schema": "weir-action-run/1", "fingerprint": [{"flow": "agent"}]},
+        {"schema": "weir-action-run/1", "result": 5},
+        {"schema": "weir-action-run/1", "trigger": {"ref": ["refs/tags/v1"]}},
+        {"schema": "weir-action-run/1", "trigger": "push"},
+        {"schema": "weir-action-run/2"},
+        ["weir-action-run/1"],
+    ],
+)
+def test_a_malformed_approved_record_links_the_run_to_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, approved: Any
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    Path("approved.json").write_text(json.dumps(approved), encoding="utf-8")
+    record, warnings = weir_action.run_record(
+        config="canary.toml",
+        result=weir_action.Outcome("clean", 0),
+        code=0,
+        files=tmp_path,
+        approved_path=Path("approved.json"),
+    )
+    assert record["approved"] is None
+    assert warnings == [
+        "approved-record approved.json is not a weir-action-run/1 record, so this run is"
+        " linked to no approved release"
+    ]
+
+
 @skip_windows
 def test_a_weir_run_without_records_still_writes_the_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -1254,7 +1385,6 @@ def test_a_weir_run_without_records_still_writes_the_record(
     (command,) = commands
     assert "--evidence" not in command and "--export" not in command
     outputs = _parse_outputs(output)
-    assert "evidence" not in outputs and "export" not in outputs
     data = Path(outputs["record"]).read_bytes()
     record = msgspec.json.decode(data, type=RunRecord, strict=True)
     assert record.fingerprint is None and record.approved is None

@@ -536,12 +536,15 @@ def fingerprint(export: bytes) -> list[dict[str, Any]]:
     ]
 
 
-def _fingerprint_view(flows: list[dict[str, Any]] | None, key: str) -> Any:
+def _fingerprint_view(flows: Any, key: str) -> Any:
     if flows is None:
         return None
+    if not isinstance(flows, list):
+        raise TypeError("not a fingerprint")
+    listed = cast(list[dict[str, Any]], flows)
     if key == "flows":
-        return sorted(str(flow["flow"]) for flow in flows)
-    return sorted((str(flow["flow"]), flow[key]) for flow in flows)
+        return sorted(str(flow["flow"]) for flow in listed)
+    return sorted((str(flow["flow"]), flow[key]) for flow in listed)
 
 
 def compare(record: dict[str, Any], approved: dict[str, Any]) -> tuple[list[str], list[str]]:
@@ -653,48 +656,54 @@ def run_record(
         "fingerprint": flows,
         "approved": None,
     }
-    if approved_path is not None:
-        raw = _read(approved_path)
-        if raw is None:
-            warnings.append(
-                f"approved-record {approved_path}: no such file, so this run is linked to"
-                " no approved release"
-            )
+    raw = _read(approved_path)
+    if approved_path is not None and raw is None:
+        warnings.append(
+            f"approved-record {approved_path}: no such file, so this run is linked to"
+            " no approved release"
+        )
+    elif raw is not None:
         try:
-            if raw is None:
-                raise LookupError
             approved = cast(dict[str, Any], json.loads(raw))
-            if approved.get("schema") != RECORD_SCHEMA:
+            ref = cast(dict[str, Any], approved.get("trigger") or {}).get("ref")
+            approved_result = approved.get("result")
+            if approved.get("schema") != RECORD_SCHEMA or not all(
+                value is None or isinstance(value, str) for value in (ref, approved_result)
+            ):
                 raise ValueError
-        except LookupError:
-            pass
-        except (ValueError, AttributeError):
+            changed, unknown = compare(record, approved)
+        except (ValueError, AttributeError, TypeError, KeyError):
             warnings.append(
                 f"approved-record {approved_path} is not a {RECORD_SCHEMA} record,"
                 " so this run is linked to no approved release"
             )
         else:
-            changed, unknown = compare(record, approved)
-            trig = approved.get("trigger")
             record["approved"] = {
                 "record_sha256": _sha256(raw),
-                "ref": cast(dict[str, Any], trig).get("ref") if isinstance(trig, dict) else None,
+                "ref": ref,
                 "commit": _sha(approved.get("commit")),
-                "result": approved.get("result"),
+                "result": approved_result,
                 "changed": changed,
                 "not_compared": unknown,
             }
     return record, warnings
 
 
-def record_lines(record: dict[str, Any]) -> list[str]:
-    """The step summary's and the comment's lines about the run record."""
+def record_lines(record: dict[str, Any], given: bool) -> list[str]:
+    """The step summary's and the comment's lines about the run record;
+    `given`, whether the `approved-record` input was set."""
     trig = cast(dict[str, Any], record.get("trigger") or {})
     event = re.sub(r"[^A-Za-z0-9_.-]", "", str(trig.get("event") or "")) or "unknown"
     approved = record.get("approved")
-    if approved is None and event.startswith("pull_request"):
+    if approved is None and not given and event.startswith("pull_request"):
         return []
     lines = [f"Trigger: `{event}`."]
+    if approved is None and given:
+        lines.append(
+            f"Approved release: none, as the `approved-record` given is missing or is not a"
+            f" `{RECORD_SCHEMA}` record, so nothing was compared."
+        )
+        return lines
     if approved is None:
         lines.append("Approved release: none given (`approved-record`), so nothing was compared.")
         return lines
@@ -768,13 +777,8 @@ def _check() -> int:
     _output("record", str(files / RECORD))
     _output("artifact-dir", str(files))
     _output("artifact-name", artifact_name(os.environ.get("WEIR_COMMENT_KEY") or config))
-    for name, path in (
-        ("report", report),
-        ("evidence", files / EVIDENCE),
-        ("export", files / EXPORT),
-    ):
-        if path.is_file():
-            _output(name, str(path))
+    if report.is_file():
+        _output("report", str(report))
     return 0
 
 
@@ -793,7 +797,8 @@ def _report() -> int:
     context: list[str] = []
     try:
         record = json.loads(Path(os.environ.get("WEIR_RECORD", "")).read_text(encoding="utf-8"))
-        context = record_lines(cast(dict[str, Any], record))
+        given = bool(os.environ.get("WEIR_APPROVED_RECORD"))
+        context = record_lines(cast(dict[str, Any], record), given)
     except (OSError, ValueError, AttributeError, KeyError, TypeError):
         pass
     body = render(

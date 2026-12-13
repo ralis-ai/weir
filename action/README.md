@@ -91,8 +91,10 @@ permissions:
   contents: read                # the checkout and the release download
   pull-requests: write          # the comment, on a pull request only
 
+# One run per pull request at a time, as above. Every other run has its
+# own group and runs to the end, so each keeps its record.
 concurrency:
-  group: weir-${{ github.event.pull_request.number || github.ref }}
+  group: weir-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -194,8 +196,8 @@ the runner time the flows take.
 | `config` | `canary.toml` | the weir-run config, relative to the workspace |
 | `require-isolation` | `false` | `true`: a run whose flows could not be isolated from the network is incomplete |
 | `comment` | `true` | `false`: no comment, only the step summary |
-| `comment-key` | the config path | tells two checks' comments apart on one pull request, such as a matrix's jobs, and names the artifact |
-| `artifact` | `true` | `false`: upload no artifact; the files are still written and named by the outputs |
+| `comment-key` | the config path | tells two checks' comments apart on one pull request, such as a matrix's jobs, and names the [artifact](#the-artifact): give each job of a workflow run its own |
+| `artifact` | `true` | `false`: upload no artifact; the files are still written, and the `report` and `record` outputs name two of them |
 | `approved-record` | none | the [run record](#the-run-record-weir-action-run1) of the release this run is checked against, relative to the workspace |
 | `python-version` | none | set up this Python first, with actions/setup-python; by default the job's own Python is used |
 | `weir-scan-version` | the version at the action's ref | the exact weir-scan version |
@@ -225,15 +227,15 @@ than it documents. A version input takes one exact version, such as
 | `exit-code` | weir-run's exit code |
 | `report` | the path of weir-run's JSON report (`canary-report/2`: the run's `result` and `exit_code`, with the judge's `canary-report/1` as its `judge` field), when the run reached a verdict |
 | `record` | the path of the [run record](#the-run-record-weir-action-run1) |
-| `evidence` | the path of weir-run's evidence record (`weir-run-evidence/1`), when it wrote one |
-| `export` | the path of weir-run's capture export (`weir-run-export/1`), when it wrote one |
-| `artifact-name` | the name of the [artifact](#the-artifact) |
 
 ## The artifact
 
 Each run uploads one artifact, `weir-` and the `comment-key` (by default
 the config path), any character but a letter, digit, `.`, `_` or `-` read
-as `-`. A re-run of the job replaces it. It holds:
+as `-`. A re-run of the job replaces it, and so does another job of the
+same workflow run with the same `comment-key`: artifacts belong to the
+workflow run, not the job, so give each job of a matrix its own
+`comment-key`. It holds:
 
 | file | what it is |
 | --- | --- |
@@ -265,7 +267,8 @@ weir-run's own records leave out so that the same behaviour gives the
 same bytes. A release run and a scheduled run write the same record. Its
 JSON Schema is
 [`weir-action-run.v1.schema.json`](weir-action-run.v1.schema.json),
-drift-tested, with `additionalProperties: false` on every object.
+checked against the structs the action's tests decode every record
+with, and has `additionalProperties: false` on every object.
 
 | field | type | meaning |
 | --- | --- | --- |
@@ -280,7 +283,7 @@ drift-tested, with `additionalProperties: false` on every object.
 | `exit_code` | integer or null | weir-run's exit code |
 | `report_sha256`, `evidence_sha256`, `export_sha256` | string or null | SHA-256 of each file the artifact holds, null when it was not written |
 | `fingerprint` | array or null | per flow, read from the export: `flow`, its id; `models`, the model ids its model API requests named; `prompts`, a digest per distinct prompt its conversations carried; `tool_sets`, a digest per distinct tool set; `destinations`, where its requests went, as `<outcome> <endpoint> <host>`, each list sorted. Null without an export |
-| `approved` | object or null | the link to `approved-record`: `record_sha256`, the SHA-256 of that file's bytes; its `ref`, `commit` and `result`; `changed`, the fields of this record that differ from it; `not_compared`, the fields one of the two has no value for. Null when no record was given or it was not a `weir-action-run/1` record, which the action warns about |
+| `approved` | object or null | the link to `approved-record`: `record_sha256`, the SHA-256 of that file's bytes; its `ref`, `commit` and `result`; `changed`, the fields of this record that differ from it; `not_compared`, the fields one of the two has no value for. Null when no record was given, or the file given is missing or not a `weir-action-run/1` record, which the action warns about and the step summary says |
 
 **The fingerprint.** A prompt is a request's system and developer turns
 (Chat Completions `messages`, Responses `input`), the Responses API's
@@ -297,7 +300,8 @@ in another, and then its digest differs too.
 `prompts`, `tool_sets` and `destinations`, compared flow by flow. The
 verdict does not depend on them: a clean run is clean whatever changed.
 The step summary shows the trigger and what changed; a pull request's
-comment shows them when `approved-record` is given.
+comment shows them when `approved-record` is given, and says so when the
+file given could not be read.
 
 ## The verdict
 
