@@ -37,9 +37,10 @@ exit 0 clean and complete | 1 a finding: a canary leaked, or a tool ran without 
 - **The judge is weir-scan's**, called only through its command line. The
   runner never imports weir, and weir never imports the runner (both are
   import-linter contracts in the repository's `pyproject.toml`). The runner
-  requires weir-scan 0.6.0 or later, the first release whose
+  requires weir-scan 0.7.0 or later: 0.6.0 is the first release whose
   `weir canary judge` reads the ledger's `network` and `direct` records
-  and takes `--requests` (the request sink);
+  and takes `--requests` (the request sink), and 0.7.0 the first with
+  `weir --version`, which a run's evidence record names;
   without a judge it exits 2 before running anything.
 - **Local and offline.** The mock binds `127.0.0.1` on a port the OS picks;
   there is no option to bind anything else. Every flow gets the mock as its

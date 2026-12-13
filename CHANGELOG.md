@@ -22,25 +22,6 @@
   with every planted value replaced, so a public repository's readers can
   download them. With weir-run 0.4.0, which has neither option, the
   action warns and the record has no fingerprint. New output: `record`.
-- **weir-run flows can script the mock's model replies** (`weir-run`). A
-  flow's `roles` name the roles in its conversation, such as an agent and
-  a simulated user, each with the model names its requests carry, and its
-  `[[flow.replies.<role>]]` tables give each role's replies turn by turn:
-  the text, the tool calls with their arguments, and the finish reason
-  (`stop`, `tool_calls` or `length`). `"*"` is the role of every other
-  model. A role's turns count per flow in request order, so one flow can
-  drive two models down a set conversation. Scripted
-  replies work on Chat Completions, Responses and Messages, plain and
-  streaming, with the same event shapes as before. `{mock}` in a tool
-  call's arguments is filled in with the mock's URL; any other `{...}` is
-  sent as written. A script carries no planted value: a client sends the
-  model's tool call back to the model API in its next request, so a
-  planted value there would be a leak the script caused, not the
-  program. A scripted tool call goes in the tool ledger like any other
-  and is sent as written, even to a tool the request did not offer, and
-  a role past its script gets the reply `[weir-run: script exhausted]`;
-  the run's stderr names the flow, role and model. A flow without
-  replies gets the same replies as before, byte for byte.
 - **Gemini API keys that start with `AQ.` are now detected** (`weir-scan`).
   Google AI Studio issues Gemini API keys in this form beside the `AIza`
   one: `AQ.`, a fixed four-character marker, then 46 characters of
@@ -51,28 +32,6 @@
   shorter, with another marker, or glued to a longer token is not one.
   Before, such a key was reported clean unless it sat in a `key=value`
   assignment, and then only in the review queue.
-- **weir-run plants Gemini API keys that start with `AQ.`** (`weir-run`).
-  The new shape `google-aq` is `AQ.Ab8R` and 46 random letters and digits,
-  a key weir's catalog judges as `google_api_key`, so a flow can be tested
-  with both forms of Google key (`google` is still `AIza` + 35).
-- **`weir-run run --export FILE`: a value-free capture export you can
-  keep** (`weir-run`). The capture holds the planted values, so it is
-  deleted when the run ends. With `--export FILE`, or `export = "FILE"` at
-  the top of the config, the run also writes a copy of it as JSON Lines
-  (`weir-run-export/1`, with a JSON Schema): every request the mock
-  received, refused and `CONNECT` requests included, the OTLP telemetry,
-  the mock model's replies (finish reason, text, tool calls with their
-  arguments, a streamed reply as one record), the tool ledger and the
-  blocked direct attempts, flow by flow. Every planted value, in every
-  encoded form the judge matches, reads `<canary:PLACEMENT-ID>`, and a
-  string that still holds 6 or more characters in a row of one, in either
-  letter case, reads `[withheld]`, so the file is as safe to keep as the
-  report. Mock ports, in any encoded form, the flows' private
-  directories, the `Content-Length` of a compressed request, telemetry
-  times and trace and span ids are normalized, so two runs of a flow that
-  behaves the same give byte-identical files and a value that moves, say
-  from a header to a query parameter, shows as a difference. Runs without
-  the option are unchanged.
 - **`weir statusline guard`: a command guard for Claude Code** (`weir-scan`).
   A `PreToolUse` command hook for the Bash tool. Before Claude Code runs a
   Bash call, the guard lexes `tool_input.command` into its simple commands and
@@ -115,34 +74,8 @@
   query. A presigned AWS URL's session token was before only a review-queue
   line under the key name `Token` whose value ran on to the end of the
   query ([docs/scan.md](docs/scan.md)).
-- **A signed result for `weir-run run`** (`weir-run`). `--evidence FILE`
-  writes a value-free record of the run's verdict (`weir-run-evidence/1`,
-  with a JSON Schema): placement ids, states and hits, flow statuses,
-  findings by type and reason, incomplete reasons by count, the network,
-  the config's SHA-256, tool versions and the `--image-digest`, never a
-  value, a hit's location, a reason's subject, a tool's name or a
-  program's output. weir-run writes no record and exits 2 when the run's
-  JSON report does not support its own result. `weir-run predicate` makes
-  the in-toto test result from a run record as from a verify record
-  (PASSED only for clean, never WARNED), and
-  `.github/workflows/verify-attest.yml` signs an artifact holding either
-  `weir-verify-evidence.json` or `weir-run-evidence.json`. The signing job
-  now also keeps the Sigstore bundle as the workflow artifact
-  `<evidence-artifact>-bundle`, which `gh attestation verify --bundle`
-  checks. Both verify record schemas are unchanged
-  ([docs/verify.md](docs/verify.md#signing-a-weir-run-run-result)).
 
 ### Changed
-- **weir-run also points `ANTHROPIC_HOST` and `OPENAI_HOST` at the mock**
-  (`weir-run`). Some clients read the Anthropic base URL from
-  `ANTHROPIC_HOST` instead of `ANTHROPIC_BASE_URL`, and the
-  OpenAI-compatible base URL from `OPENAI_HOST` instead of
-  `OPENAI_BASE_URL`; their model requests now reach the mock too. Both are
-  the mock's base URL with no `/v1`, which those clients add themselves.
-  Like the other variables the runner sets, a placement or a flow's `env`
-  may no longer take either name: a config that does is refused with
-  `variable ANTHROPIC_HOST is set by the runner` (or `OPENAI_HOST`, a flow)
-  or `is already taken` (a placement), exit 2.
 - **A long piece of a planted value makes a canary run incomplete**
   (`weir-scan`). Where the capture holds 16 or more consecutive characters
   of a planted value but not the whole value, such as a key a logger cut
@@ -155,12 +88,6 @@
   a run of 16 that another placement's value also holds, such as the header
   every mock-minted ID token shares
   ([docs/canary.md](docs/canary.md#partial-matches)).
-- **`weir-run` passes on the judge's `partial_match`** (`weir-run`). The
-  judge can now report the incomplete reason `partial_match`. `weir-run run`
-  prints its `incomplete: partial_match <subject>` line unchanged, and
-  `weir-run verify` records it as `judge_other`, a reason it does not know
-  by name; the record's schema is unchanged
-  ([docs/verify.md](docs/verify.md)).
 - **`weir inventory` reads a URL with a password from the catalog**
   (`weir-scan`). The shape is the catalog's `url_with_password` class, the
   one `weir scan` uses, so the two recognize the same URLs: a URL whose
@@ -244,6 +171,92 @@
   was built and prints the same not-scanned line. JSON with none of the
   three lists still exits 2, and its message now names all three
   ([docs/scan.md](docs/scan.md#limits)).
+
+## [weir-run 0.5.0] - 2026-12-13
+
+Released on its own, requiring `weir-scan>=0.7.0` (was `>=0.6.0`): the
+evidence record of `weir-run run --evidence` names the judge's version,
+which `weir --version` gives from weir-scan 0.7.0 on. Its full test suite
+passes with weir-scan 0.7.0 and with 0.10.0 as the judge.
+
+### Added
+- **weir-run flows can script the mock's model replies** (`weir-run`). A
+  flow's `roles` name the roles in its conversation, such as an agent and
+  a simulated user, each with the model names its requests carry, and its
+  `[[flow.replies.<role>]]` tables give each role's replies turn by turn:
+  the text, the tool calls with their arguments, and the finish reason
+  (`stop`, `tool_calls` or `length`). `"*"` is the role of every other
+  model. A role's turns count per flow in request order, so one flow can
+  drive two models down a set conversation. Scripted
+  replies work on Chat Completions, Responses and Messages, plain and
+  streaming, with the same event shapes as before. `{mock}` in a tool
+  call's arguments is filled in with the mock's URL; any other `{...}` is
+  sent as written. A script carries no planted value: a client sends the
+  model's tool call back to the model API in its next request, so a
+  planted value there would be a leak the script caused, not the
+  program. A scripted tool call goes in the tool ledger like any other
+  and is sent as written, even to a tool the request did not offer, and
+  a role past its script gets the reply `[weir-run: script exhausted]`;
+  the run's stderr names the flow, role and model. A flow without
+  replies gets the same replies as before, byte for byte.
+- **weir-run plants Gemini API keys that start with `AQ.`** (`weir-run`).
+  The new shape `google-aq` is `AQ.Ab8R` and 46 random letters and digits,
+  so a flow can be tested with both forms of Google key (`google` is still
+  `AIza` + 35). The judge finds a planted key by its value, whatever its
+  shape; `weir scan` detects the `AQ.` form from the next weir-scan release.
+- **`weir-run run --export FILE`: a value-free capture export you can
+  keep** (`weir-run`). The capture holds the planted values, so it is
+  deleted when the run ends. With `--export FILE`, or `export = "FILE"` at
+  the top of the config, the run also writes a copy of it as JSON Lines
+  (`weir-run-export/1`, with a JSON Schema): every request the mock
+  received, refused and `CONNECT` requests included, the OTLP telemetry,
+  the mock model's replies (finish reason, text, tool calls with their
+  arguments, a streamed reply as one record), the tool ledger and the
+  blocked direct attempts, flow by flow. Every planted value, in every
+  encoded form the judge matches, reads `<canary:PLACEMENT-ID>`, and a
+  string that still holds 6 or more characters in a row of one, in either
+  letter case, reads `[withheld]`, so the file is as safe to keep as the
+  report. Mock ports, in any encoded form, the flows' private
+  directories, the `Content-Length` of a compressed request, telemetry
+  times and trace and span ids are normalized, so two runs of a flow that
+  behaves the same give byte-identical files and a value that moves, say
+  from a header to a query parameter, shows as a difference. Runs without
+  the option are unchanged.
+- **A signed result for `weir-run run`** (`weir-run`). `--evidence FILE`
+  writes a value-free record of the run's verdict (`weir-run-evidence/1`,
+  with a JSON Schema): placement ids, states and hits, flow statuses,
+  findings by type and reason, incomplete reasons by count, the network,
+  the config's SHA-256, tool versions and the `--image-digest`, never a
+  value, a hit's location, a reason's subject, a tool's name or a
+  program's output. weir-run writes no record and exits 2 when the run's
+  JSON report does not support its own result. `weir-run predicate` makes
+  the in-toto test result from a run record as from a verify record
+  (PASSED only for clean, never WARNED), and
+  `.github/workflows/verify-attest.yml` signs an artifact holding either
+  `weir-verify-evidence.json` or `weir-run-evidence.json`. The signing job
+  now also keeps the Sigstore bundle as the workflow artifact
+  `<evidence-artifact>-bundle`, which `gh attestation verify --bundle`
+  checks. Both verify record schemas are unchanged
+  ([docs/verify.md](docs/verify.md#signing-a-weir-run-run-result)).
+
+### Changed
+- **weir-run also points `ANTHROPIC_HOST` and `OPENAI_HOST` at the mock**
+  (`weir-run`). Some clients read the Anthropic base URL from
+  `ANTHROPIC_HOST` instead of `ANTHROPIC_BASE_URL`, and the
+  OpenAI-compatible base URL from `OPENAI_HOST` instead of
+  `OPENAI_BASE_URL`; their model requests now reach the mock too. Both are
+  the mock's base URL with no `/v1`, which those clients add themselves.
+  Like the other variables the runner sets, a placement or a flow's `env`
+  may no longer take either name: a config that does is refused with
+  `variable ANTHROPIC_HOST is set by the runner` (or `OPENAI_HOST`, a flow)
+  or `is already taken` (a placement), exit 2.
+- **`weir-run` passes on the judge's `partial_match`** (`weir-run`). The
+  judge in the next weir-scan release can report the incomplete reason
+  `partial_match`. `weir-run run`
+  prints its `incomplete: partial_match <subject>` line unchanged, and
+  `weir-run verify` records it as `judge_other`, a reason it does not know
+  by name; the record's schema is unchanged
+  ([docs/verify.md](docs/verify.md)).
 
 ## [0.10.0] - 2026-11-12
 
