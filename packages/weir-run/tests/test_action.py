@@ -1291,6 +1291,27 @@ def test_the_fingerprint_digests_the_prompt_and_tools_the_agent_sent(
 
 
 @skip_windows
+def test_artifact_false_uploads_nothing_and_still_writes_the_record(
+    tmp_path: Path, github: StubGitHub
+) -> None:
+    """action/README.md, "Inputs": `artifact: false` uploads no artifact,
+    and the files are still written."""
+    config, _ = _config(tmp_path)
+    run = run_action(
+        tmp_path,
+        {"config": config.name, "artifact": "false"},
+        event=SCHEDULE_EVENT,
+        event_name="schedule",
+        api=github.url,
+    )
+    assert run.code == 0, run.stdout + run.stderr
+    assert run.uses == {}
+    assert run.ran[-2:] == ["check", "report"]
+    assert _record(run).result == "clean"
+    assert Path(run.outputs["check"]["report"]).is_file()
+
+
+@skip_windows
 @pytest.mark.parametrize("mode", ["", "leak"])
 def test_a_failed_upload_still_reports_the_verdict(
     tmp_path: Path, github: StubGitHub, mode: str

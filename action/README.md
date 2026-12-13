@@ -309,9 +309,10 @@ in another, and then its digest differs too.
 `result`, and from the fingerprint `flows` (the flow ids), `models`,
 `prompts`, `tool_sets` and `destinations`, compared flow by flow. The
 verdict does not depend on them: a clean run is clean whatever changed.
-The step summary shows the trigger and what changed; a pull request's
-comment shows them when `approved-record` is given, and says so when the
-file given could not be read.
+The step summary shows the trigger and what changed, and says so when
+the `approved-record` given could not be read. On a pull request, the
+summary and the comment show these lines only when `approved-record` is
+given.
 
 ## The verdict
 
