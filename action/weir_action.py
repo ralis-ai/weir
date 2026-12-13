@@ -479,8 +479,9 @@ def _digest(node: Any) -> str:
 
 
 def _prompt(path: str, body: dict[str, Any]) -> list[Any]:
-    """The prompt the agent set in one model request: the system and
-    developer turns, the Responses API's `instructions`, the Messages API's
+    """The prompt the agent set in one model request, in the order
+    action/README.md ("The fingerprint") states: the Responses API's
+    `instructions`, then the system and developer turns; the Messages API's
     `system`. Empty when it set none."""
     parts: list[Any] = []
     if path == "/v1/messages":

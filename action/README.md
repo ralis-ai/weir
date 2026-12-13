@@ -232,7 +232,8 @@ than it documents. A version input takes one exact version, such as
 
 Each run uploads one artifact, `weir-` and the `comment-key` (by default
 the config path), any character but a letter, digit, `.`, `_` or `-` read
-as `-`. A re-run of the job replaces it, and so does another job of the
+as `-` and a leading or trailing `-` or `.` dropped (`weir-check` if
+nothing is left). A re-run of the job replaces it, and so does another job of the
 same workflow run with the same `comment-key`: artifacts belong to the
 workflow run, not the job, so give each job of a matrix its own
 `comment-key`. It holds:
