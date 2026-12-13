@@ -536,35 +536,48 @@ def fingerprint(export: bytes) -> list[dict[str, Any]]:
     ]
 
 
-def _fingerprint_view(flows: Any, key: str) -> Any:
-    if flows is None:
+def _flows(fingerprint: Any) -> dict[str, dict[str, Any]] | None:
+    """A record's fingerprint by flow id; raises on one that is not a
+    fingerprint."""
+    if fingerprint is None:
         return None
-    if not isinstance(flows, list):
+    if not isinstance(fingerprint, list):
         raise TypeError("not a fingerprint")
-    listed = cast(list[dict[str, Any]], flows)
-    if key == "flows":
-        return sorted(str(flow["flow"]) for flow in listed)
-    return sorted((str(flow["flow"]), flow[key]) for flow in listed)
+    return {
+        str(flow["flow"]): {key: flow[key] for key in FINGERPRINT_KEYS[1:]}
+        for flow in cast(list[dict[str, Any]], fingerprint)
+    }
 
 
 def compare(record: dict[str, Any], approved: dict[str, Any]) -> tuple[list[str], list[str]]:
     """(changed, not compared): the fields of this run's record that differ
-    from the approved release's, the fingerprint's compared flow by flow."""
+    from the approved release's. `flows` is the flow ids; the per-flow
+    fields are compared over the flows both records have, and not at all
+    when they have none in common."""
     changed: list[str] = []
     unknown: list[str] = []
-    sides = [
+    ours = _flows(record.get("fingerprint"))
+    theirs = _flows(approved.get("fingerprint"))
+    sides: list[tuple[str, Any, Any]] = [
         ("config", record.get("config_sha256"), approved.get("config_sha256")),
         ("tools", record.get("tools"), approved.get("tools")),
         ("result", record.get("result"), approved.get("result")),
+        (
+            "flows",
+            None if ours is None else sorted(ours),
+            None if theirs is None else sorted(theirs),
+        ),
     ]
-    for key in FINGERPRINT_KEYS:
-        ours = _fingerprint_view(record.get("fingerprint"), key)
-        theirs = _fingerprint_view(approved.get("fingerprint"), key)
-        sides.append((key, ours, theirs))
-    for key, ours, theirs in sides:
-        if ours is None or theirs is None:
+    shared = sorted(ours.keys() & theirs.keys()) if ours is not None and theirs is not None else []
+    for key in FINGERPRINT_KEYS[1:]:
+        if shared and ours is not None and theirs is not None:
+            sides.append((key, [ours[f][key] for f in shared], [theirs[f][key] for f in shared]))
+        else:
+            sides.append((key, None, None))
+    for key, mine, other in sides:
+        if mine is None or other is None:
             unknown.append(key)
-        elif ours != theirs:
+        elif mine != other:
             changed.append(key)
     return changed, unknown
 

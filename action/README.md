@@ -289,7 +289,7 @@ with, and has `additionalProperties: false` on every object.
 | `exit_code` | integer or null | weir-run's exit code |
 | `report_sha256`, `evidence_sha256`, `export_sha256` | string or null | SHA-256 of each file the artifact holds, null when it was not written |
 | `fingerprint` | array or null | per flow, read from the export: `flow`, its id; `models`, the model ids its model API requests named; `prompts`, a digest per distinct prompt its conversations carried; `tool_sets`, a digest per distinct tool set; `destinations`, where its requests went, as `<outcome> <endpoint> <host>`, each list sorted. Null without an export |
-| `approved` | object or null | the link to `approved-record`: `record_sha256`, the SHA-256 of that file's bytes; its `ref`, `commit` and `result`; `changed`, the fields of this record that differ from it; `not_compared`, the fields one of the two has no value for. Null when no record was given, or the file given is missing or not a `weir-action-run/1` record, which the action warns about and the step summary says |
+| `approved` | object or null | the link to `approved-record`: `record_sha256`, the SHA-256 of that file's bytes; its `ref`, `commit` and `result`; `changed`, the fields of this record that differ from it; `not_compared`, the fields one of the two has no value for, and the per-flow fields when the two have no flow in common. Null when no record was given, or the file given is missing or not a `weir-action-run/1` record, which the action warns about and the step summary says |
 
 **The fingerprint.** A prompt is a JSON array: for a Responses API
 request, its `instructions` and then the content of each system and
@@ -307,8 +307,10 @@ in another, and then its digest differs too.
 
 **Changed.** `changed` names fields of this record: `config`, `tools`,
 `result`, and from the fingerprint `flows` (the flow ids), `models`,
-`prompts`, `tool_sets` and `destinations`, compared flow by flow. The
-verdict does not depend on them: a clean run is clean whatever changed.
+`prompts`, `tool_sets` and `destinations`. Those last four are compared
+flow by flow, over the flows both records have, so a flow added or
+removed shows as `flows` alone; when the two have no flow in common,
+they are under `not_compared`. The verdict does not depend on them: a clean run is clean whatever changed.
 The step summary shows the trigger and what changed, and says so when
 the `approved-record` given could not be read. On a pull request, the
 summary and the comment show these lines only when `approved-record` is

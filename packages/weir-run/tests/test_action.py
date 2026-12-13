@@ -1406,6 +1406,57 @@ def test_a_malformed_approved_record_links_the_run_to_none(
 
 
 @skip_windows
+def test_an_added_flow_changes_only_the_flows(tmp_path: Path, github: StubGitHub) -> None:
+    """action/README.md, "Changed": the per-flow fields are compared over
+    the flows both records have, so a new flow that sends another model is
+    `flows` alone while the flow the release had is unchanged."""
+    release = tmp_path / "release"
+    release.mkdir()
+    _agent_config(release, tmp_path / "agent.py")
+    approved = run_action(
+        release,
+        {"config": "canary.toml"},
+        event={"ref": "refs/tags/v1.4.0"},
+        event_name="push",
+        api=github.url,
+    )
+    assert approved.code == 0, approved.stdout + approved.stderr
+    baseline = tmp_path / "approved.json"
+    baseline.write_bytes(Path(approved.outputs["check"]["record"]).read_bytes())
+
+    config = _agent_config(tmp_path)
+    text = config.read_text(encoding="utf-8")
+    flow = text[text.index("[[flow]]") :]
+    added = flow.replace('id = "agent"', 'id = "agent2"').replace("gpt-test-1", "gpt-test-2")
+    config.write_text(text + "\n" + added, encoding="utf-8")
+    run = run_action(
+        tmp_path,
+        {"config": "canary.toml", "approved-record": baseline.name},
+        event=SCHEDULE_EVENT,
+        event_name="schedule",
+        api=github.url,
+    )
+    assert run.code == 0, run.stdout + run.stderr
+    record = _record(run)
+    assert [f.flow for f in cast(list[FlowFingerprint], record.fingerprint)] == ["agent", "agent2"]
+    approved_link = cast(Approved, record.approved)
+    assert (approved_link.changed, approved_link.not_compared) == (["config", "flows"], [])
+    assert "Changed since then: `config`, `flows`." in run.summary
+
+
+def test_records_with_no_flow_in_common_compare_only_the_flows() -> None:
+    def fingerprint(flow: str) -> list[dict[str, Any]]:
+        fields = ("models", "prompts", "tool_sets", "destinations")
+        return [{"flow": flow} | {key: [] for key in fields}]
+
+    record = {"config_sha256": "a", "tools": [], "result": "clean", "fingerprint": fingerprint("a")}
+    approved = record | {"fingerprint": fingerprint("b")}
+    changed, unknown = weir_action.compare(record, approved)
+    assert changed == ["flows"]
+    assert unknown == ["models", "prompts", "tool_sets", "destinations"]
+
+
+@skip_windows
 def test_a_weir_run_without_records_still_writes_the_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
