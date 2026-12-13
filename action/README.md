@@ -182,7 +182,10 @@ the runner time the flows take.
    as usual: each flow's output with every planted value replaced, then
    the report.
    With a weir-run that has them, it adds `--evidence` and `--export`, then
-   writes the [run record](#the-run-record-weir-action-run1).
+   writes the [run record](#the-run-record-weir-action-run1). When the
+   config sets its own `export`, it passes no `--export`: weir-run writes
+   the export where the config says, and the action copies that file into
+   the artifact.
 4. With `artifact: true`, it uploads the run's files as one
    [artifact](#the-artifact), with actions/upload-artifact.
 5. In a separate step, the only one of its own steps that is given the

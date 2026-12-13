@@ -8,7 +8,8 @@
   has a workflow for `schedule`, `workflow_dispatch` and `push` with
   `paths:`, beside `pull_request`, and the off-pull-request path is
   tested. Each run now passes `--evidence` and `--export` to a weir-run
-  that has them and writes a run record, `weir-action-run/1` (JSON
+  that has them (no `--export` when the config sets its own `export`,
+  which is still written where the config says) and writes a run record, `weir-action-run/1` (JSON
   Schema in `action/`): what triggered the run, the commit, the files'
   digests and, per flow, the model ids, prompt and tool-set digests and
   destinations the agent sent. Given `approved-record`, the run record of

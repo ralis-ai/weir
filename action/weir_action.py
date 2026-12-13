@@ -305,18 +305,45 @@ def _install() -> int:
 
 
 def weir_run_command(
-    python: str, config: str, report: Path, require_isolation: bool, records: Path | None = None
+    python: str,
+    config: str,
+    report: Path,
+    require_isolation: bool,
+    records: Path | None = None,
+    export: bool = True,
 ) -> list[str]:
-    """records: the directory for the evidence record and the export, when
-    this weir-run writes them."""
+    """records: the directory for the evidence record and, unless export is
+    false, the export, when this weir-run writes them."""
     # -P: the workspace, the job's working directory, is not on sys.path.
     command = [python, "-P", "-m", "weir_run.cli", "run", "--config", config]
     command += ["--report", str(report)]
     if require_isolation:
         command.append("--require-isolation")
     if records is not None:
-        command += ["--evidence", str(records / EVIDENCE), "--export", str(records / EXPORT)]
+        command += ["--evidence", str(records / EVIDENCE)]
+        if export:
+            command += ["--export", str(records / EXPORT)]
     return command
+
+
+def config_export(config: Path) -> Path | None:
+    """Where the config's own top-level `export` has weir-run write the
+    capture export, resolved against the config's directory as weir-run
+    resolves it; None when it sets none or cannot be read."""
+    import tomllib
+
+    try:
+        value = tomllib.loads(config.read_text(encoding="utf-8")).get("export")
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return None
+    return config.resolve().parent / value if isinstance(value, str) else None
+
+
+def _modified(path: Path) -> int | None:
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return None
 
 
 def writes_records(python: str) -> bool:
@@ -766,13 +793,26 @@ def _check() -> int:
             " fingerprint",
             flush=True,
         )
-    command = weir_run_command(sys.executable, config, report, require, files if records else None)
+    configured = config_export(Path(config)) if records else None
+    before = None if configured is None else _modified(configured)
+    command = weir_run_command(
+        sys.executable,
+        config,
+        report,
+        require,
+        files if records else None,
+        export=configured is None,
+    )
     print("+ weir-run " + " ".join(command[4:]), flush=True)
     try:
         code, text = _run_weir(command, dict(os.environ))
     except OSError as exc:
         print(f"::error::cannot start weir-run: {exc.strerror}", flush=True)
         code, text = None, ""
+    if configured is not None and _modified(configured) != before:
+        written = _read(configured)
+        if written is not None:
+            (files / EXPORT).write_bytes(written)
     verdict.write_text(text, encoding="utf-8")
     result = outcome(code, text)
     record, warnings = run_record(

@@ -1456,6 +1456,60 @@ def test_records_with_no_flow_in_common_compare_only_the_flows() -> None:
     assert unknown == ["models", "prompts", "tool_sets", "destinations"]
 
 
+def _with_export(config: Path, export: str, extra: str = "") -> None:
+    text = config.read_text(encoding="utf-8")
+    config.write_text(f"export = {json.dumps(export)}\n{extra}\n{text}", encoding="utf-8")
+
+
+@skip_windows
+def test_a_configs_own_export_is_written_where_it_says_and_kept(
+    tmp_path: Path, github: StubGitHub
+) -> None:
+    """docs/canary.md, "The capture export": a config's top-level `export`
+    is relative to the config file. The action leaves it there, and the
+    artifact and the record hold that same file."""
+    ci = tmp_path / "ci"
+    (ci / "out").mkdir(parents=True)
+    config = _agent_config(ci)
+    _with_export(config, "out/weir-export.jsonl")
+    run = run_action(
+        tmp_path,
+        {"config": "ci/canary.toml"},
+        event=SCHEDULE_EVENT,
+        event_name="schedule",
+        api=github.url,
+    )
+    assert run.code == 0, run.stdout + run.stderr
+    written = (ci / "out" / "weir-export.jsonl").read_bytes()
+    kept = Path(run.outputs["check"]["artifact-dir"]) / "weir-run-export.jsonl"
+    assert kept.read_bytes() == written
+    record = _record(run)
+    assert record.export_sha256 == hashlib.sha256(written).hexdigest()
+    (flow,) = cast(list[FlowFingerprint], record.fingerprint)
+    assert (flow.flow, flow.models) == ("agent", ["gpt-test-1"])
+
+
+@skip_windows
+def test_a_configs_export_left_from_before_is_not_kept(tmp_path: Path, github: StubGitHub) -> None:
+    """A run that writes no export, here one weir-run refuses for an unknown
+    key, keeps no earlier file at the config's export path."""
+    config = _agent_config(tmp_path)
+    _with_export(config, "weir-export.jsonl", 'unknown = "key"')
+    (tmp_path / "weir-export.jsonl").write_text("from an earlier run\n", encoding="utf-8")
+    run = run_action(
+        tmp_path,
+        {"config": config.name, "comment": "false"},
+        event=SCHEDULE_EVENT,
+        event_name="schedule",
+        api=github.url,
+    )
+    assert run.code == 2, run.stdout + run.stderr
+    files = Path(run.outputs["check"]["artifact-dir"])
+    assert not (files / "weir-run-export.jsonl").exists()
+    record = _record(run)
+    assert record.export_sha256 is None and record.fingerprint is None
+
+
 @skip_windows
 def test_a_weir_run_without_records_still_writes_the_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
