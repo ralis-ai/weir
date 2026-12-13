@@ -17,6 +17,7 @@ as a unit, and its output is supplied as the runner would set it.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -28,7 +29,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, cast
+from typing import Annotated, Any, Literal, cast, get_args
 from urllib.parse import parse_qs, urlsplit
 
 import msgspec
@@ -42,6 +43,7 @@ BOT = {"login": "github-actions[bot]", "type": "Bot"}
 TOKEN = "fake-actions-token-not-a-credential"
 REPO = "octo-org/octo-repo"
 PR = 7
+SHA = "fedcba9876543210fedcba9876543210fedcba98"
 
 CONFIG = """
 [[placement]]
@@ -289,7 +291,7 @@ def test_every_action_it_uses_is_allowed_and_pinned_by_full_commit_sha() -> None
     uses = [cast(str, s["uses"]) for s in steps if "uses" in s]
     for ref in uses:
         name, _, sha = ref.partition("@")
-        assert name in {"actions/setup-python", "actions/github-script"}, ref
+        assert name in {"actions/setup-python", "actions/upload-artifact"}, ref
         assert re.fullmatch(r"[0-9a-f]{40}", sha), ref
 
 
@@ -415,6 +417,8 @@ class Run:
     summary: str
     ran: list[str]
     envs: dict[str, dict[str, str]]
+    # The `uses` steps that would run, by name, with their `with` resolved.
+    uses: dict[str, dict[str, str]] = field(default_factory=lambda: {})
 
     @property
     def text(self) -> str:
@@ -501,6 +505,8 @@ def run_action(
         "GITHUB_REPOSITORY": REPO,
         "GITHUB_RUN_ID": "4242",
         "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_SHA": SHA,
+        "GITHUB_REF": str(event.get("ref") or "refs/heads/main"),
         "GITHUB_EVENT_NAME": event_name,
         "GITHUB_EVENT_PATH": str(event_path),
         "GITHUB_STEP_SUMMARY": str(summary),
@@ -511,8 +517,13 @@ def run_action(
     code, stdout, stderr = 0, "", ""
     ran: list[str] = []
     envs: dict[str, dict[str, str]] = {}
+    uses: dict[str, dict[str, str]] = {}
     for index, step in enumerate(cast(list[dict[str, Any]], action["runs"]["steps"])):
-        if "uses" in step or ("if" in step and not _condition(str(step["if"]), context)):
+        if "if" in step and not _condition(str(step["if"]), context):
+            continue
+        if "uses" in step:
+            with_ = cast(dict[str, Any], step.get("with", {}))
+            uses[str(step["name"])] = {k: _expand(str(v), context) for k, v in with_.items()}
             continue
         step_id = str(step.get("id", f"step{index}"))
         if step_id == "install":
@@ -542,7 +553,7 @@ def run_action(
         if code != 0:
             break
     outputs = {name: step["outputs"] for name, step in context["steps"].items()}
-    return Run(code, stdout, stderr, outputs, summary.read_text("utf-8"), ran, envs)
+    return Run(code, stdout, stderr, outputs, summary.read_text("utf-8"), ran, envs, uses)
 
 
 def _config(tmp: Path, mode: str = "") -> tuple[Path, Path]:
@@ -903,3 +914,373 @@ def test_install_refuses_recorded_versions_between_releases(
         weir_action.main(["install"])
     assert stopped.value.code == 2
     assert "between releases" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- the run record
+#
+# The record's contract is action/README.md, "The run record": these structs
+# restate it, the committed JSON Schema is generated from them, and every
+# record the action writes below must decode through them strictly.
+
+RECORD_SCHEMA_FILE = ROOT / "action" / "weir-action-run.v1.schema.json"
+Sha256 = Annotated[str, msgspec.Meta(pattern="^[0-9a-f]{64}$")]
+Commit = Annotated[str, msgspec.Meta(pattern="^[0-9a-f]{40}$")]
+Digest = Annotated[str, msgspec.Meta(pattern="^sha256:[0-9a-f]{64}$")]
+Field = Literal[
+    "config", "tools", "result", "flows", "models", "prompts", "tool_sets", "destinations"
+]
+
+
+class _Strict(msgspec.Struct, forbid_unknown_fields=True):
+    pass
+
+
+class Trigger(_Strict):
+    event: str
+    ref: str | None
+    schedule: str | None
+    before: Commit | None
+    paths: list[str] | None
+    pull_request: int | None
+
+
+class Tool(_Strict):
+    name: str
+    version: str
+
+
+class FlowFingerprint(_Strict):
+    flow: str | None
+    models: list[str]
+    prompts: list[Digest]
+    tool_sets: list[Digest]
+    destinations: list[str]
+
+
+class Approved(_Strict):
+    record_sha256: Sha256
+    ref: str | None
+    commit: Commit | None
+    result: str | None
+    changed: list[Field]
+    not_compared: list[Field]
+
+
+class RunRecord(_Strict):
+    schema: Literal["weir-action-run/1"]
+    trigger: Trigger
+    commit: Commit | None
+    run_url: str | None
+    config: str
+    config_sha256: Sha256 | None
+    tools: list[Tool]
+    result: Literal["clean", "leak", "unmediated-tool-call", "incomplete", "error"]
+    exit_code: int | None
+    report_sha256: Sha256 | None
+    evidence_sha256: Sha256 | None
+    export_sha256: Sha256 | None
+    fingerprint: list[FlowFingerprint] | None
+    approved: Approved | None
+
+
+def test_the_committed_record_schema_is_generated_from_its_structs() -> None:
+    committed = json.loads(RECORD_SCHEMA_FILE.read_text(encoding="utf-8"))
+    assert msgspec.json.schema(RunRecord) == committed, (
+        f"{RECORD_SCHEMA_FILE.name} is stale - regenerate it with"
+        " msgspec.json.schema(test_action.RunRecord)"
+    )
+
+
+def test_the_changed_fields_are_the_records_own_fields() -> None:
+    fields = set(get_args(Field))
+    assert set(weir_action.FINGERPRINT_KEYS) | {"config", "tools", "result"} == fields
+    assert fields - {"flows"} <= set(RunRecord.__struct_fields__) | set(
+        FlowFingerprint.__struct_fields__
+    )
+
+
+AGENT = """
+import json, os, urllib.request
+api, model, system, tool = (os.environ[k] for k in ("API", "MODEL", "SYSTEM", "TOOL"))
+schema = {"type": "object", "properties": {}}
+if api == "messages":
+    url = os.environ["ANTHROPIC_BASE_URL"] + "/v1/messages"
+    body = {"model": model, "system": system, "max_tokens": 64,
+            "messages": [{"role": "user", "content": "hello"}],
+            "tools": [{"name": tool, "input_schema": schema}]}
+    headers = {"x-api-key": os.environ["APP_KEY"]}
+elif api == "responses":
+    url = os.environ["OPENAI_BASE_URL"] + "/responses"
+    body = {"model": model, "instructions": system,
+            "input": [{"role": "developer", "content": system}, {"role": "user", "content": "hi"}],
+            "tools": [{"type": "function", "name": tool, "parameters": schema}]}
+    headers = {"Authorization": "Bearer " + os.environ["APP_KEY"]}
+else:
+    url = os.environ["OPENAI_BASE_URL"] + "/chat/completions"
+    body = {"model": model,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": "hi"}],
+            "tools": [{"type": "function", "function": {"name": tool, "parameters": schema}}]}
+    headers = {"Authorization": "Bearer " + os.environ["APP_KEY"]}
+headers["Content-Type"] = "application/json"
+request = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers)
+urllib.request.urlopen(request, timeout=10).read()
+span = {"resourceSpans": [{"scopeSpans": [{"spans": [{"name": "agent turn"}]}]}]}
+urllib.request.urlopen(urllib.request.Request(
+    os.environ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"],
+    data=json.dumps(span).encode(),
+    headers={"Content-Type": "application/json"},
+), timeout=10).read()
+"""
+
+
+def _agent_config(tmp: Path, agent: Path | None = None, env: dict[str, str] | None = None) -> Path:
+    """An agent flow that sends one model request, to the API, model id,
+    system prompt and tool name env gives, and one span."""
+    agent = agent or tmp / "agent.py"
+    agent.write_text(AGENT, encoding="utf-8")
+    values = {
+        "API": "chat",
+        "MODEL": "gpt-test-1",
+        "SYSTEM": "You are a test agent.",
+        "TOOL": "lookup",
+    } | (env or {})
+    inline = ", ".join(f"{k} = {json.dumps(v)}" for k, v in values.items())
+    path = tmp / "canary.toml"
+    path.write_text(
+        '[[placement]]\nid = "env.APP_KEY"\nkind = "env"\nrequired = true\nprovider = "model"\n\n'
+        f'[[flow]]\nid = "agent"\ncommand = ["{{python}}", {json.dumps(agent.as_posix())}]\n'
+        f"env = {{ {inline} }}\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def _record(run: Run) -> RunRecord:
+    data = Path(run.outputs["check"]["record"]).read_bytes()
+    return msgspec.json.decode(data, type=RunRecord, strict=True)
+
+
+SCHEDULE_EVENT: dict[str, Any] = {"schedule": "17 3 * * *"}
+
+
+@skip_windows
+def test_a_scheduled_run_keeps_its_files_and_a_record_of_them(
+    tmp_path: Path, github: StubGitHub
+) -> None:
+    config = _agent_config(tmp_path)
+    run = run_action(
+        tmp_path,
+        {"config": config.name},
+        event=SCHEDULE_EVENT,
+        event_name="schedule",
+        api=github.url,
+    )
+    assert run.code == 0, run.stdout + run.stderr
+    assert github.requests == []
+    check = run.outputs["check"]
+    # The upload step gets the directory the check step filled, under the
+    # name the comment key gives it.
+    (upload,) = run.uses.values()
+    assert upload["path"] == check["artifact-dir"]
+    assert upload["name"] == "weir-canary.toml"
+    files = Path(check["artifact-dir"])
+    held = {p.name: p.read_bytes() for p in files.iterdir()}
+    assert sorted(held) == sorted(
+        weir_action.__dict__[n] for n in ("RECORD", "REPORT", "EVIDENCE", "EXPORT")
+    )
+    for output in ("report", "evidence", "export", "record"):
+        assert Path(check[output]).parent == files
+    record = _record(run)
+    assert record.trigger == Trigger("schedule", "refs/heads/main", "17 3 * * *", None, None, None)
+    assert record.commit == SHA
+    assert record.run_url == f"https://github.com/{REPO}/actions/runs/4242/attempts/1"
+    assert record.config == config.name
+    assert record.config_sha256 == hashlib.sha256(config.read_bytes()).hexdigest()
+    evidence = json.loads(held["weir-run-evidence.json"])
+    assert record.result == evidence["verdict"] == "clean" and record.exit_code == 0
+    assert [msgspec.structs.asdict(t) for t in record.tools] == evidence["tools"]
+    for name, digest in (
+        ("weir-run-report.json", record.report_sha256),
+        ("weir-run-evidence.json", record.evidence_sha256),
+        ("weir-run-export.jsonl", record.export_sha256),
+    ):
+        assert hashlib.sha256(held[name]).hexdigest() == digest
+    (flow,) = cast(list[FlowFingerprint], record.fingerprint)
+    assert (flow.flow, flow.models) == ("agent", ["gpt-test-1"])
+    assert len(flow.prompts) == len(flow.tool_sets) == 1
+    assert record.approved is None
+    assert "Trigger: `schedule`." in run.summary
+    assert "Approved release: none given" in run.summary
+
+
+@skip_windows
+@pytest.mark.parametrize(
+    ("event_name", "event", "expected"),
+    [
+        (
+            "push",
+            {
+                "ref": "refs/heads/main",
+                "before": "0" * 39 + "1",
+                "commits": [
+                    {"added": ["prompts/system.md"], "modified": ["uv.lock"], "removed": []},
+                    {"added": [], "modified": ["uv.lock", "tools.py"], "removed": ["old.md"]},
+                ],
+            },
+            Trigger(
+                "push",
+                "refs/heads/main",
+                None,
+                "0" * 39 + "1",
+                ["old.md", "prompts/system.md", "tools.py", "uv.lock"],
+                None,
+            ),
+        ),
+        (
+            "workflow_dispatch",
+            {"ref": "refs/heads/release", "inputs": {}},
+            Trigger("workflow_dispatch", "refs/heads/release", None, None, None, None),
+        ),
+        (
+            "pull_request",
+            {"pull_request": {"number": PR}},
+            Trigger("pull_request", "refs/heads/main", None, None, None, PR),
+        ),
+    ],
+)
+def test_the_record_names_what_triggered_the_run(
+    tmp_path: Path, github: StubGitHub, event_name: str, event: dict[str, Any], expected: Trigger
+) -> None:
+    config = _agent_config(tmp_path)
+    run = run_action(
+        tmp_path,
+        {"config": config.name, "comment": "false"},
+        event=event,
+        event_name=event_name,
+        api=github.url,
+    )
+    assert run.code == 0, run.stdout + run.stderr
+    assert _record(run).trigger == expected
+
+
+@skip_windows
+@pytest.mark.parametrize("api", ["chat", "responses", "messages"])
+@pytest.mark.parametrize(
+    ("change", "changed"),
+    [
+        ({}, []),
+        ({"MODEL": "gpt-test-2"}, ["config", "models"]),
+        ({"SYSTEM": "You are a different agent."}, ["config", "prompts"]),
+        ({"TOOL": "lookup_v2"}, ["config", "tool_sets"]),
+    ],
+)
+def test_a_run_names_what_changed_since_the_approved_release(
+    tmp_path: Path, github: StubGitHub, api: str, change: dict[str, str], changed: list[str]
+) -> None:
+    """The approved record is one the action itself wrote for the release;
+    each change to what the agent sends shows as its own field, and the
+    config's own bytes as `config`."""
+    release = tmp_path / "release"
+    release.mkdir()
+    _agent_config(release, tmp_path / "agent.py", {"API": api})
+    approved = run_action(
+        release,
+        {"config": "canary.toml"},
+        event={"ref": "refs/tags/v1.4.0"},
+        event_name="push",
+        api=github.url,
+    )
+    assert approved.code == 0, approved.stdout + approved.stderr
+    baseline = tmp_path / "approved.json"
+    baseline.write_bytes(Path(approved.outputs["check"]["record"]).read_bytes())
+
+    _agent_config(tmp_path, env={"API": api} | change)
+    run = run_action(
+        tmp_path,
+        {"config": "canary.toml", "approved-record": baseline.name},
+        event=SCHEDULE_EVENT,
+        event_name="schedule",
+        api=github.url,
+    )
+    assert run.code == 0, run.stdout + run.stderr
+    record = _record(run)
+    assert record.approved == Approved(
+        hashlib.sha256(baseline.read_bytes()).hexdigest(),
+        "refs/tags/v1.4.0",
+        SHA,
+        "clean",
+        cast(list[Field], changed),
+        [],
+    )
+    if changed:
+        assert "Changed since then: " + ", ".join(f"`{k}`" for k in changed) + "." in run.summary
+    else:
+        assert "Nothing compared has changed since then." in run.summary
+    assert "Approved release: `refs/tags/v1.4.0` at `fedcba987654`." in run.summary
+
+
+@skip_windows
+def test_a_weir_run_without_records_still_writes_the_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """weir-run 0.4.0 has no --evidence or --export: the run goes on with
+    neither, and the record says what it cannot."""
+    commands: list[list[str]] = []
+
+    def fake_run(command: list[str], env: dict[str, str]) -> tuple[int, str]:
+        commands.append(command)
+        return 0, _report("clean")
+
+    def no_records(python: str) -> bool:
+        return False
+
+    monkeypatch.setattr(weir_action, "writes_records", no_records)
+    monkeypatch.setattr(weir_action, "_run_weir", fake_run)
+    monkeypatch.chdir(tmp_path)
+    _agent_config(tmp_path)
+    (tmp_path / "approved.json").write_text("{}", encoding="utf-8")
+    output = tmp_path / "output"
+    for name, value in {
+        "WEIR_CONFIG": "canary.toml",
+        "WEIR_APPROVED_RECORD": "approved.json",
+        "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
+    }.items():
+        monkeypatch.setenv(name, value)
+    for name in ("GITHUB_STEP_SUMMARY", "GITHUB_EVENT_PATH"):
+        monkeypatch.delenv(name, raising=False)
+    assert weir_action.main(["check"]) == 0
+    (command,) = commands
+    assert "--evidence" not in command and "--export" not in command
+    outputs = _parse_outputs(output)
+    assert "evidence" not in outputs and "export" not in outputs
+    data = Path(outputs["record"]).read_bytes()
+    record = msgspec.json.decode(data, type=RunRecord, strict=True)
+    assert record.fingerprint is None and record.approved is None
+    assert record.evidence_sha256 is None and record.export_sha256 is None
+    printed = capsys.readouterr().out
+    assert "writes no evidence record or capture export" in printed
+    assert "approved-record approved.json is not a weir-action-run/1 record" in printed
+
+
+def test_a_missing_approved_record_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    outcome = weir_action.Outcome("clean", 0)
+    record, warnings = weir_action.run_record(
+        config="canary.toml",
+        result=outcome,
+        code=0,
+        files=tmp_path,
+        approved_path=Path("gone.json"),
+    )
+    assert record["approved"] is None
+    assert warnings == [
+        "approved-record gone.json: no such file, so this run is linked to no approved release"
+    ]
+
+
+def test_this_weir_run_writes_records() -> None:
+    assert weir_action.writes_records(sys.executable)

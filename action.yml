@@ -29,6 +29,18 @@ inputs:
       Set up this Python version first (actions/setup-python). Default: the
       job's own Python, the one your flows' dependencies are installed in.
     default: ""
+  artifact:
+    description: >-
+      true: upload weir-run's report, evidence record and capture export
+      and the run record as one artifact, weir-<comment-key>. All four are
+      value-free; the export holds what the agent sent, such as its prompts.
+    default: "true"
+  approved-record:
+    description: >-
+      The run record (weir-action-run.json) of the release this run is
+      checked against, relative to the workspace. Default: none, and the
+      record names no approved release.
+    default: ""
   weir-scan-version:
     description: The exact weir-scan version to install. Default, the version at this action's ref.
     default: ""
@@ -46,6 +58,18 @@ outputs:
   report:
     description: Path of weir-run's JSON report (canary-report/2), when the run reached a verdict.
     value: ${{ steps.check.outputs.report }}
+  record:
+    description: Path of the run record (weir-action-run/1).
+    value: ${{ steps.check.outputs.record }}
+  evidence:
+    description: Path of weir-run's evidence record (weir-run-evidence/1), when it wrote one.
+    value: ${{ steps.check.outputs.evidence }}
+  export:
+    description: Path of weir-run's capture export (weir-run-export/1), when it wrote one.
+    value: ${{ steps.check.outputs.export }}
+  artifact-name:
+    description: The name of the artifact the files are uploaded as.
+    value: ${{ steps.check.outputs.artifact-name }}
 
 runs:
   using: composite
@@ -86,7 +110,21 @@ runs:
         WEIR_PYTHON: ${{ steps.install.outputs.python }}
         WEIR_CONFIG: ${{ inputs.config }}
         WEIR_REQUIRE_ISOLATION: ${{ inputs.require-isolation }}
+        WEIR_ARTIFACT: ${{ inputs.artifact }}
+        WEIR_APPROVED_RECORD: ${{ inputs.approved-record }}
+        WEIR_COMMENT_KEY: ${{ inputs.comment-key }}
       run: 'exec "$WEIR_PYTHON" -I "$GITHUB_ACTION_PATH/action/weir_action.py" check'
+
+    # After the flows, before the verdict's exit code ends the job.
+    - name: Upload the run's records
+      if: inputs.artifact == 'true' && steps.check.outputs.artifact-dir != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ steps.check.outputs.artifact-name }}
+        path: ${{ steps.check.outputs.artifact-dir }}
+        if-no-files-found: error
+        # A re-run of the job replaces its attempt's files.
+        overwrite: "true"
 
     - name: Report the verdict
       id: report
@@ -96,6 +134,7 @@ runs:
         WEIR_CONFIG: ${{ inputs.config }}
         WEIR_EXIT_CODE: ${{ steps.check.outputs.exit-code }}
         WEIR_VERDICT: ${{ steps.check.outputs.verdict }}
+        WEIR_RECORD: ${{ steps.check.outputs.record }}
         WEIR_COMMENT: ${{ inputs.comment }}
         WEIR_COMMENT_KEY: ${{ inputs.comment-key }}
         WEIR_GITHUB_TOKEN: ${{ github.token }}

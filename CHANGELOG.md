@@ -3,6 +3,25 @@
 ## [Unreleased]
 
 ### Added
+- **The GitHub Action runs on a schedule and whenever your agent's model,
+  prompts, tools or dependencies change** (action). The action README
+  has a workflow for `schedule`, `workflow_dispatch` and `push` with
+  `paths:`, beside `pull_request`, and the off-pull-request path is
+  tested. Each run now passes `--evidence` and `--export` to a weir-run
+  that has them and writes a run record, `weir-action-run/1` (JSON
+  Schema in `action/`): what triggered the run, the commit, the files'
+  digests and, per flow, the model ids, prompt and tool-set digests and
+  destinations the agent sent. Given `approved-record`, the run record of
+  your last approved release, it names the fields that changed since then,
+  and the step summary shows them. A scripted run claims only the agent's
+  side of a model change, never how a model behaves. The report, the
+  evidence record, the export and the run record are uploaded as one
+  artifact, `weir-<comment-key>`, by default; `artifact: false` turns it
+  off. The export holds the prompts and tool definitions the agent sent,
+  with every planted value replaced, so a public repository's readers can
+  download them. With weir-run 0.4.0, which has neither option, the
+  action warns and the record has no fingerprint. New outputs: `record`,
+  `evidence`, `export` and `artifact-name`.
 - **weir-run flows can script the mock's model replies** (`weir-run`). A
   flow's `roles` name the roles in its conversation, such as an agent and
   a simulated user, each with the model names its requests carry, and its

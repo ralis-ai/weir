@@ -47,6 +47,8 @@ In a pull request, one step runs it and posts the verdict as a comment:
 - uses: ralis-ai/weir@<ref>
 ```
 
+Weir's Action runs on a schedule and whenever your agent's model, prompts, tools or dependencies change, and keeps each run's records as artifacts in your own CI, linked to your last approved release.
+
 Config, pytest fixture and the full workflow: [weir-run README](https://github.com/ralis-ai/weir/tree/main/packages/weir-run) · [action README](https://github.com/ralis-ai/weir/tree/main/action).
 
 To check a credential swap or sandbox instead of your agent, `weir-run verify --target iron-proxy` runs a planted key through it and writes a record you can sign and check before a deployment: [docs/verify.md](https://github.com/ralis-ai/weir/blob/main/docs/verify.md).

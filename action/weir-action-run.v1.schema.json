@@ -1,0 +1,371 @@
+{
+  "$ref": "#/$defs/RunRecord",
+  "$defs": {
+    "RunRecord": {
+      "title": "RunRecord",
+      "type": "object",
+      "properties": {
+        "schema": {
+          "enum": [
+            "weir-action-run/1"
+          ]
+        },
+        "trigger": {
+          "$ref": "#/$defs/Trigger"
+        },
+        "commit": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "run_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "config": {
+          "type": "string"
+        },
+        "config_sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Tool"
+          }
+        },
+        "result": {
+          "enum": [
+            "clean",
+            "error",
+            "incomplete",
+            "leak",
+            "unmediated-tool-call"
+          ]
+        },
+        "exit_code": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "report_sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidence_sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "export_sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fingerprint": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/FlowFingerprint"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "approved": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/Approved"
+            }
+          ]
+        }
+      },
+      "required": [
+        "schema",
+        "trigger",
+        "commit",
+        "run_url",
+        "config",
+        "config_sha256",
+        "tools",
+        "result",
+        "exit_code",
+        "report_sha256",
+        "evidence_sha256",
+        "export_sha256",
+        "fingerprint",
+        "approved"
+      ],
+      "additionalProperties": false
+    },
+    "Trigger": {
+      "title": "Trigger",
+      "type": "object",
+      "properties": {
+        "event": {
+          "type": "string"
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "schedule": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "before": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "paths": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pull_request": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "event",
+        "ref",
+        "schedule",
+        "before",
+        "paths",
+        "pull_request"
+      ],
+      "additionalProperties": false
+    },
+    "Tool": {
+      "title": "Tool",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "FlowFingerprint": {
+      "title": "FlowFingerprint",
+      "type": "object",
+      "properties": {
+        "flow": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "prompts": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        },
+        "tool_sets": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        },
+        "destinations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "flow",
+        "models",
+        "prompts",
+        "tool_sets",
+        "destinations"
+      ],
+      "additionalProperties": false
+    },
+    "Approved": {
+      "title": "Approved",
+      "type": "object",
+      "properties": {
+        "record_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "commit": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "changed": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "config",
+              "destinations",
+              "flows",
+              "models",
+              "prompts",
+              "result",
+              "tool_sets",
+              "tools"
+            ]
+          }
+        },
+        "not_compared": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "config",
+              "destinations",
+              "flows",
+              "models",
+              "prompts",
+              "result",
+              "tool_sets",
+              "tools"
+            ]
+          }
+        }
+      },
+      "required": [
+        "record_sha256",
+        "ref",
+        "commit",
+        "result",
+        "changed",
+        "not_compared"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

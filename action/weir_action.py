@@ -5,7 +5,10 @@ Three steps call it, each with the interpreter weir-run is installed into:
 - `install`: pip-installs weir-scan and weir-run at exact versions, by
   default the versions in this checkout of the action, so the action's ref
   is the pin;
-- `check`: runs `weir-run run` and keeps its report;
+- `check`: runs `weir-run run`, keeps its report, its evidence record and
+  its capture export, and writes the run record (`weir-action-run/1`): what
+  triggered the run, the commit, what the agent sent the model API, and its
+  link to the approved release's own record;
 - `report`: writes the verdict to the step summary and to one PR comment
   (updated in place on a re-run), and exits 0 on clean, 1 on a finding (a
   leak or an unmediated tool call), 3 on incomplete and 2 on any error.
@@ -25,6 +28,8 @@ under `python -I`, so nothing in the checked-out workspace can shadow it.
 
 from __future__ import annotations
 
+import hashlib
+import importlib.metadata
 import json
 import os
 import re
@@ -89,6 +94,20 @@ PIN = re.compile(r"\d+(\.\d+)*((a|b|rc)\d+)?(\.post\d+)?(\.dev\d+)?")
 REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 SCAN_REQUIREMENT = re.compile(r"weir-scan\s*>=\s*(\d+(?:\.\d+)*)")
+# The run record (action/README.md, "The run record") and the files the
+# artifact holds. weir-run-evidence.json is the name verify-attest.yml reads.
+RECORD_SCHEMA = "weir-action-run/1"
+RECORD = "weir-action-run.json"
+REPORT = "weir-run-report.json"
+EVIDENCE = "weir-run-evidence.json"
+EXPORT = "weir-run-export.jsonl"
+# docs/canary.md, "The request record": the model API paths that carry a
+# conversation, and the roles whose content is the prompt the agent sets.
+MODEL_APIS = ("/v1/chat/completions", "/v1/responses", "/v1/messages")
+PROMPT_ROLES = ("system", "developer")
+# What a scripted run can see change on the agent's side: `flows` the flow
+# ids, the rest each flow's own fields.
+FINGERPRINT_KEYS = ("flows", "models", "prompts", "tool_sets", "destinations")
 
 
 class ActionError(Exception):
@@ -160,8 +179,10 @@ def render(
     config: str,
     run_url: str | None,
     commit: str | None = None,
+    context: list[str] | None = None,
 ) -> str:
-    """The comment body: the marker, the headline, the verdict lines."""
+    """The comment body: the marker, the headline, the verdict lines, then
+    context, the run record's lines."""
     result = outcome(code, report).result
     parts = [marker(key), headline(result), ""]
     shown_config = re.sub(r"[`\r\n]", "", config)
@@ -176,6 +197,8 @@ def render(
         parts += [f"{fence}text", *lines, fence]
         if cut:
             parts.append(f"... and {cut} more lines in the job log.")
+    if context:
+        parts += ["", *context]
     footer = f"Config: `{shown_config}`."
     if commit and COMMIT.fullmatch(commit):
         footer += f" Head commit: `{commit[:12]}`."
@@ -281,13 +304,35 @@ def _install() -> int:
 # ---------------------------------------------------------------- check
 
 
-def weir_run_command(python: str, config: str, report: Path, require_isolation: bool) -> list[str]:
+def weir_run_command(
+    python: str, config: str, report: Path, require_isolation: bool, records: Path | None = None
+) -> list[str]:
+    """records: the directory for the evidence record and the export, when
+    this weir-run writes them."""
     # -P: the workspace, the job's working directory, is not on sys.path.
     command = [python, "-P", "-m", "weir_run.cli", "run", "--config", config]
     command += ["--report", str(report)]
     if require_isolation:
         command.append("--require-isolation")
+    if records is not None:
+        command += ["--evidence", str(records / EVIDENCE), "--export", str(records / EXPORT)]
     return command
+
+
+def writes_records(python: str) -> bool:
+    """Whether this weir-run has `--evidence` and `--export`: weir-run 0.4.0
+    and earlier have neither."""
+    try:
+        done = subprocess.run(
+            [python, "-P", "-m", "weir_run.cli", "run", "--help"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0 and "--evidence" in done.stdout and "--export" in done.stdout
 
 
 def _run_weir(command: list[str], env: dict[str, str]) -> tuple[int, str]:
@@ -320,7 +365,7 @@ def _run_weir(command: list[str], env: dict[str, str]) -> tuple[int, str]:
     return code, kept.decode("utf-8", "replace")
 
 
-def _event_pull_request() -> dict[str, Any]:
+def _event() -> dict[str, Any]:
     path = os.environ.get("GITHUB_EVENT_PATH")
     if not path:
         return {}
@@ -328,9 +373,11 @@ def _event_pull_request() -> dict[str, Any]:
         event = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    if not isinstance(event, dict):
-        return {}
-    pull_request = cast(dict[str, Any], event).get("pull_request")
+    return cast(dict[str, Any], event) if isinstance(event, dict) else {}
+
+
+def _event_pull_request() -> dict[str, Any]:
+    pull_request = _event().get("pull_request")
     return cast(dict[str, Any], pull_request) if isinstance(pull_request, dict) else {}
 
 
@@ -416,16 +463,287 @@ class GitHub:
         return "updated"
 
 
+# ---------------------------------------------------------------- the run record
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _canonical(node: Any) -> bytes:
+    return json.dumps(node, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+
+
+def _digest(node: Any) -> str:
+    return "sha256:" + _sha256(_canonical(node))
+
+
+def _prompt(path: str, body: dict[str, Any]) -> list[Any]:
+    """The prompt the agent set in one model request: the system and
+    developer turns, the Responses API's `instructions`, the Messages API's
+    `system`. Empty when it set none."""
+    parts: list[Any] = []
+    if path == "/v1/messages":
+        if body.get("system") is not None:
+            parts.append(body["system"])
+        return parts
+    if path == "/v1/responses" and body.get("instructions") is not None:
+        parts.append(body["instructions"])
+    turns = body.get("messages") if path == "/v1/chat/completions" else body.get("input")
+    for turn in cast(list[Any], turns) if isinstance(turns, list) else []:
+        if isinstance(turn, dict) and cast(dict[str, Any], turn).get("role") in PROMPT_ROLES:
+            parts.append(cast(dict[str, Any], turn).get("content"))
+    return parts
+
+
+def fingerprint(export: bytes) -> list[dict[str, Any]]:
+    """What each flow sent, read from its weir-run-export/1 file: the model
+    ids its model requests named, the digests of the prompts and tool sets
+    its conversations carried, and where its requests went. The export is
+    value-free and normalized, so a flow that sends the same gives the same
+    fingerprint."""
+    flows: dict[str | None, dict[str, set[str]]] = {}
+
+    def of(flow: str | None) -> dict[str, set[str]]:
+        return flows.setdefault(flow, {key: set() for key in FINGERPRINT_KEYS[1:]})
+
+    lines = export.decode("utf-8").splitlines()
+    if not lines or json.loads(lines[0]).get("schema") != "weir-run-export/1":
+        raise ValueError("not a weir-run-export/1 file")
+    for line in lines[1:]:
+        record = cast(dict[str, Any], json.loads(line))
+        flow = record.get("flow")
+        if record.get("type") == "flow":
+            of(flow)
+        if record.get("type") != "request":
+            continue
+        seen = of(flow)
+        endpoint = record.get("endpoint") or "-"
+        seen["destinations"].add(f"{record.get('outcome')} {endpoint} {record.get('host')}")
+        body = record.get("body")
+        if endpoint != "model" or not isinstance(body, dict):
+            continue
+        body = cast(dict[str, Any], body)
+        if isinstance(body.get("model"), str):
+            seen["models"].add(body["model"])
+        path = record.get("path")
+        if path in MODEL_APIS:
+            seen["prompts"].add(_digest(_prompt(path, body)))
+            seen["tool_sets"].add(_digest(body.get("tools") or []))
+    return [
+        {"flow": flow} | {key: sorted(values) for key, values in seen.items()}
+        for flow, seen in flows.items()
+    ]
+
+
+def _fingerprint_view(flows: list[dict[str, Any]] | None, key: str) -> Any:
+    if flows is None:
+        return None
+    if key == "flows":
+        return sorted(str(flow["flow"]) for flow in flows)
+    return sorted((str(flow["flow"]), flow[key]) for flow in flows)
+
+
+def compare(record: dict[str, Any], approved: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """(changed, not compared): the fields of this run's record that differ
+    from the approved release's, the fingerprint's compared flow by flow."""
+    changed: list[str] = []
+    unknown: list[str] = []
+    sides = [
+        ("config", record.get("config_sha256"), approved.get("config_sha256")),
+        ("tools", record.get("tools"), approved.get("tools")),
+        ("result", record.get("result"), approved.get("result")),
+    ]
+    for key in FINGERPRINT_KEYS:
+        ours = _fingerprint_view(record.get("fingerprint"), key)
+        theirs = _fingerprint_view(approved.get("fingerprint"), key)
+        sides.append((key, ours, theirs))
+    for key, ours, theirs in sides:
+        if ours is None or theirs is None:
+            unknown.append(key)
+        elif ours != theirs:
+            changed.append(key)
+    return changed, unknown
+
+
+def _sha(value: Any) -> str | None:
+    return value if isinstance(value, str) and COMMIT.fullmatch(value) else None
+
+
+def trigger(event_name: str, event: dict[str, Any], ref: str | None) -> dict[str, Any]:
+    """What started the run, from the workflow's event."""
+    paths: list[str] | None = None
+    if event_name == "push":
+        found: set[str] = set()
+        for commit in cast(list[Any], event.get("commits") or []):
+            if not isinstance(commit, dict):
+                continue
+            for kind in ("added", "modified", "removed"):
+                listed: Any = cast(dict[str, Any], commit).get(kind)
+                if isinstance(listed, list):
+                    found.update(p for p in cast(list[Any], listed) if isinstance(p, str))
+        paths = sorted(found)
+    schedule = event.get("schedule") if event_name == "schedule" else None
+    number = _event_pull_request().get("number")
+    return {
+        "event": event_name,
+        "ref": ref,
+        "schedule": schedule if isinstance(schedule, str) else None,
+        "before": _sha(event.get("before")) if event_name == "push" else None,
+        "paths": paths,
+        "pull_request": number if isinstance(number, int) else None,
+    }
+
+
+def _tools() -> list[dict[str, str]]:
+    found: list[dict[str, str]] = []
+    for name in ("weir-run", "weir-scan"):
+        try:
+            found.append({"name": name, "version": importlib.metadata.version(name)})
+        except importlib.metadata.PackageNotFoundError:
+            pass
+    return found
+
+
+def _read(path: Path | None) -> bytes | None:
+    try:
+        return path.read_bytes() if path is not None and path.is_file() else None
+    except OSError:
+        return None
+
+
+def run_record(
+    *,
+    config: str,
+    result: Outcome,
+    code: int | None,
+    files: Path,
+    approved_path: Path | None,
+) -> tuple[dict[str, Any], list[str]]:
+    """The run record, and the warnings the job log should show."""
+    warnings: list[str] = []
+    event_name = os.environ.get("GITHUB_EVENT_NAME", "")
+    config_bytes = _read(Path(config))
+    export = _read(files / EXPORT)
+    flows = None
+    if export is not None:
+        try:
+            flows = fingerprint(export)
+        except (ValueError, UnicodeDecodeError, AttributeError):
+            warnings.append(
+                "the capture export could not be read, so the record has no fingerprint"
+            )
+    digests: dict[str, str | None] = {}
+    for name in (REPORT, EVIDENCE, EXPORT):
+        data = export if name == EXPORT else _read(files / name)
+        digests[name] = None if data is None else _sha256(data)
+    record: dict[str, Any] = {
+        "schema": RECORD_SCHEMA,
+        "trigger": trigger(event_name, _event(), os.environ.get("GITHUB_REF") or None),
+        "commit": _sha(_commit()),
+        "run_url": _run_url(),
+        "config": config,
+        "config_sha256": None if config_bytes is None else _sha256(config_bytes),
+        "tools": _tools(),
+        "result": result.result,
+        "exit_code": code,
+        "report_sha256": digests[REPORT],
+        "evidence_sha256": digests[EVIDENCE],
+        "export_sha256": digests[EXPORT],
+        "fingerprint": flows,
+        "approved": None,
+    }
+    if approved_path is not None:
+        raw = _read(approved_path)
+        if raw is None:
+            warnings.append(
+                f"approved-record {approved_path}: no such file, so this run is linked to"
+                " no approved release"
+            )
+        try:
+            if raw is None:
+                raise LookupError
+            approved = cast(dict[str, Any], json.loads(raw))
+            if approved.get("schema") != RECORD_SCHEMA:
+                raise ValueError
+        except LookupError:
+            pass
+        except (ValueError, AttributeError):
+            warnings.append(
+                f"approved-record {approved_path} is not a {RECORD_SCHEMA} record,"
+                " so this run is linked to no approved release"
+            )
+        else:
+            changed, unknown = compare(record, approved)
+            trig = approved.get("trigger")
+            record["approved"] = {
+                "record_sha256": _sha256(raw),
+                "ref": cast(dict[str, Any], trig).get("ref") if isinstance(trig, dict) else None,
+                "commit": _sha(approved.get("commit")),
+                "result": approved.get("result"),
+                "changed": changed,
+                "not_compared": unknown,
+            }
+    return record, warnings
+
+
+def record_lines(record: dict[str, Any]) -> list[str]:
+    """The step summary's and the comment's lines about the run record."""
+    trig = cast(dict[str, Any], record.get("trigger") or {})
+    event = re.sub(r"[^A-Za-z0-9_.-]", "", str(trig.get("event") or "")) or "unknown"
+    approved = record.get("approved")
+    if approved is None and event.startswith("pull_request"):
+        return []
+    lines = [f"Trigger: `{event}`."]
+    if approved is None:
+        lines.append("Approved release: none given (`approved-record`), so nothing was compared.")
+        return lines
+    approved = cast(dict[str, Any], approved)
+    ref = re.sub(r"[`\r\n]", "", str(approved.get("ref") or "unknown ref"))
+    commit = approved.get("commit")
+    named = f"`{ref}`" + (f" at `{commit[:12]}`" if commit else "")
+    changed = cast(list[str], approved["changed"])
+    unknown = cast(list[str], approved["not_compared"])
+    text = f"Approved release: {named}. "
+    if changed:
+        text += "Changed since then: " + ", ".join(f"`{key}`" for key in changed) + "."
+    else:
+        text += "Nothing compared has changed since then."
+    if unknown:
+        text += " Not compared: " + ", ".join(f"`{key}`" for key in unknown) + "."
+    lines.append(text)
+    return lines
+
+
+def artifact_name(key: str) -> str:
+    """The artifact's name: `weir-` and the comment key, in the characters
+    an artifact name may hold."""
+    return "weir-" + (re.sub(r"[^A-Za-z0-9._-]", "-", key).strip("-.") or "check")
+
+
 def _check() -> int:
-    """Run weir-run and keep its report for the `report` step."""
+    """Run weir-run, keep its report, evidence record and export, and write
+    the run record, for the `report` step and the artifact."""
     # The token is only the `report` step's; never pass one to weir-run.
     os.environ.pop(TOKEN_VARIABLE, None)
     config = _env("WEIR_CONFIG")
     require = _flag("WEIR_REQUIRE_ISOLATION")
+    _flag("WEIR_ARTIFACT", default=True)
+    approved = os.environ.get("WEIR_APPROVED_RECORD", "")
     workdir = Path(tempfile.mkdtemp(prefix="weir-run-", dir=os.environ.get("RUNNER_TEMP")))
-    report = workdir / "report.json"
+    files = workdir / "artifact"
+    files.mkdir()
+    report = files / REPORT
     verdict = workdir / "verdict.txt"
-    command = weir_run_command(sys.executable, config, report, require)
+    records = writes_records(sys.executable)
+    if not records:
+        print(
+            "::warning title=Weir leak check::this weir-run writes no evidence record or"
+            " capture export (a release after 0.4.0 does), so the run record has no"
+            " fingerprint",
+            flush=True,
+        )
+    command = weir_run_command(sys.executable, config, report, require, files if records else None)
     print("+ weir-run " + " ".join(command[4:]), flush=True)
     try:
         code, text = _run_weir(command, dict(os.environ))
@@ -433,11 +751,30 @@ def _check() -> int:
         print(f"::error::cannot start weir-run: {exc.strerror}", flush=True)
         code, text = None, ""
     verdict.write_text(text, encoding="utf-8")
-    _output("result", outcome(code, text).result)
+    result = outcome(code, text)
+    record, warnings = run_record(
+        config=config,
+        result=result,
+        code=code,
+        files=files,
+        approved_path=Path(approved) if approved else None,
+    )
+    for warning in warnings:
+        print(f"::warning title=Weir leak check::{warning}", flush=True)
+    (files / RECORD).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    _output("result", result.result)
     _output("exit-code", "" if code is None else str(code))
     _output("verdict", str(verdict))
-    if report.is_file():
-        _output("report", str(report))
+    _output("record", str(files / RECORD))
+    _output("artifact-dir", str(files))
+    _output("artifact-name", artifact_name(os.environ.get("WEIR_COMMENT_KEY") or config))
+    for name, path in (
+        ("report", report),
+        ("evidence", files / EVIDENCE),
+        ("export", files / EXPORT),
+    ):
+        if path.is_file():
+            _output(name, str(path))
     return 0
 
 
@@ -453,7 +790,21 @@ def _report() -> int:
     except OSError:
         text = ""
     result = outcome(code, text)
-    body = render(code, text, key=key, config=config, run_url=_run_url(), commit=_commit())
+    context: list[str] = []
+    try:
+        record = json.loads(Path(os.environ.get("WEIR_RECORD", "")).read_text(encoding="utf-8"))
+        context = record_lines(cast(dict[str, Any], record))
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        pass
+    body = render(
+        code,
+        text,
+        key=key,
+        config=config,
+        run_url=_run_url(),
+        commit=_commit(),
+        context=context,
+    )
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as out:

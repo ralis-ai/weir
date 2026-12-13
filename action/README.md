@@ -6,6 +6,12 @@ comment, updated in place on every re-run. The job fails on a finding (a
 leak, or an unmediated tool call: a tool that ran without a model request
 asking for it) or an incomplete run, and passes on a clean one.
 
+Weir's Action runs on a schedule and whenever your agent's model, prompts,
+tools or dependencies change: see [On a schedule and on
+change](#on-a-schedule-and-on-change). Each run keeps its records as an
+artifact of the run, in your own CI, with a [run record](#the-run-record-weir-action-run1)
+that names what triggered it and links it to your last approved release.
+
 ## Use it
 
 One step, after the steps that check out your code and install your project:
@@ -53,6 +59,114 @@ describes it. Use `on: pull_request`, never `pull_request_target` with the
 pull request's code: that would run untrusted code in a job whose token can
 write.
 
+## On a schedule and on change
+
+The same check runs on any event. Outside a pull request it posts no
+comment: the step summary has the verdict, and a failing check fails the
+job, which GitHub reports as a failed run.
+
+```yaml
+name: leak check
+on:
+  pull_request:
+  # Whenever the agent's model setting, prompts, tools or dependencies
+  # change on the release branch. Name your own paths.
+  push:
+    branches: [main]
+    paths:
+      - canary.toml
+      - config/model.toml          # where the agent's model is set
+      - prompts/**                 # its prompts
+      - src/agent/tools/**         # its tool definitions
+      - uv.lock                    # its dependency lockfiles
+      - package-lock.json
+  # Nightly, for what no commit shows: unpinned dependencies, a rebuilt
+  # base image, settings kept outside the repository.
+  schedule:
+    - cron: "17 3 * * *"
+  # "Check now", from the Actions tab or `gh workflow run`.
+  workflow_dispatch:
+
+permissions:
+  contents: read                # the checkout and the release download
+  pull-requests: write          # the comment, on a pull request only
+
+concurrency:
+  group: weir-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  weir:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -e .
+      # The run record of your latest release, attached as below. Until a
+      # release has one, the check warns and links the run to none.
+      - name: Fetch the approved release's run record
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download --pattern weir-action-run.json --dir .weir-approved || true
+      - uses: ralis-ai/weir@<ref>
+        with:
+          config: canary.toml
+          require-isolation: true
+          approved-record: .weir-approved/weir-action-run.json
+```
+
+**The approved release.** A run is linked to the release you approved by
+that release's own run record. Run the check when you publish a release,
+and attach the record to it only if the check passed: a failing check ends
+the job before the upload step.
+
+```yaml
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write               # attach the record to the release
+
+jobs:
+  weir:
+    runs-on: ubuntu-latest
+    steps:
+      # checkout, setup-python and your install, as above
+      - uses: ralis-ai/weir@<ref>
+        id: weir
+        with:
+          config: canary.toml
+          require-isolation: true
+      - name: Attach the run record to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECORD: ${{ steps.weir.outputs.record }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          cp "$RECORD" weir-action-run.json
+          gh release upload "$TAG" weir-action-run.json --clobber
+```
+
+`gh release download` with no tag takes your latest release, so each
+scheduled or on-change run is compared with the last release you
+published. To approve some other way, commit a release's record to the
+repository and pass its path.
+
+**What a run claims.** The flows run against weir-run's mock, whose model
+API answers from a script, so a run claims only the agent's side of a
+model change: the model id it sends, the digests of the prompts and tool
+sets it sends, where it sends its requests, and leaks. It claims nothing
+about how a model behaves. No real model is called, so a provider
+changing what a model id does is not seen.
+
+**Cost.** A scheduled run calls no model and spends no tokens; it costs
+the runner time the flows take.
+
 ## What it does
 
 1. On a GitHub-hosted Linux runner, it allows unprivileged user
@@ -65,7 +179,11 @@ write.
    `--require-isolation` when asked. The job log shows weir-run's output
    as usual: each flow's output with every planted value replaced, then
    the report.
-4. In a separate step, the only one of its own steps that is given the
+   With a weir-run that has them, it adds `--evidence` and `--export`, then
+   writes the [run record](#the-run-record-weir-action-run1).
+4. With `artifact: true`, it uploads the run's files as one
+   [artifact](#the-artifact), with actions/upload-artifact.
+5. In a separate step, the only one of its own steps that is given the
    job's token, it writes the verdict to the job's step summary and, on a
    pull request, to its comment, then ends with the verdict's exit code.
 
@@ -76,7 +194,9 @@ write.
 | `config` | `canary.toml` | the weir-run config, relative to the workspace |
 | `require-isolation` | `false` | `true`: a run whose flows could not be isolated from the network is incomplete |
 | `comment` | `true` | `false`: no comment, only the step summary |
-| `comment-key` | the config path | tells two checks' comments apart on one pull request, such as a matrix's jobs |
+| `comment-key` | the config path | tells two checks' comments apart on one pull request, such as a matrix's jobs, and names the artifact |
+| `artifact` | `true` | `false`: upload no artifact; the files are still written and named by the outputs |
+| `approved-record` | none | the [run record](#the-run-record-weir-action-run1) of the release this run is checked against, relative to the workspace |
 | `python-version` | none | set up this Python first, with actions/setup-python; by default the job's own Python is used |
 | `weir-scan-version` | the version at the action's ref | the exact weir-scan version |
 | `weir-run-version` | the version at the action's ref | the exact weir-run version |
@@ -104,8 +224,80 @@ than it documents. A version input takes one exact version, such as
 | `result` | `clean`, `leak`, `unmediated-tool-call`, `incomplete` or `error` |
 | `exit-code` | weir-run's exit code |
 | `report` | the path of weir-run's JSON report (`canary-report/2`: the run's `result` and `exit_code`, with the judge's `canary-report/1` as its `judge` field), when the run reached a verdict |
+| `record` | the path of the [run record](#the-run-record-weir-action-run1) |
+| `evidence` | the path of weir-run's evidence record (`weir-run-evidence/1`), when it wrote one |
+| `export` | the path of weir-run's capture export (`weir-run-export/1`), when it wrote one |
+| `artifact-name` | the name of the [artifact](#the-artifact) |
 
-The report holds no value and may be uploaded as an artifact.
+## The artifact
+
+Each run uploads one artifact, `weir-` and the `comment-key` (by default
+the config path), any character but a letter, digit, `.`, `_` or `-` read
+as `-`. A re-run of the job replaces it. It holds:
+
+| file | what it is |
+| --- | --- |
+| `weir-action-run.json` | the [run record](#the-run-record-weir-action-run1) |
+| `weir-run-report.json` | the JSON report, `canary-report/2` |
+| `weir-run-evidence.json` | the [evidence record](https://github.com/ralis-ai/weir/blob/main/docs/verify.md), `weir-run-evidence/1`, which [verify-attest.yml](https://github.com/ralis-ai/weir/blob/main/.github/workflows/verify-attest.yml) can sign |
+| `weir-run-export.jsonl` | the [capture export](https://github.com/ralis-ai/weir/blob/main/docs/canary.md#the-capture-export-weir-run-export1), `weir-run-export/1` |
+
+The upload is on by default, as the comment is: every file is value-free,
+so it is as safe to keep as the report, and a scheduled run is only
+useful if what it saw is kept. The export holds what the agent sent with
+every planted value replaced: its prompts, tool definitions and
+telemetry. On a public repository anyone who can read it can download its
+artifacts, so set `artifact: false` there if your prompts are not already
+public. The artifacts stay in your own CI, for as long as your
+repository's retention setting keeps them.
+
+**Versions.** The evidence record and the export need a weir-run that
+writes them: weir-run on `main`, and the first weir-run release after
+0.4.0. With weir-run 0.4.0 or earlier the action warns, runs the check
+without them, and writes a run record with no fingerprint; the artifact
+holds the report and the record.
+
+## The run record (`weir-action-run/1`)
+
+One JSON object per run, written by the action, not by weir-run: it
+holds the CI's context, such as the event and the run's link, which
+weir-run's own records leave out so that the same behaviour gives the
+same bytes. A release run and a scheduled run write the same record. Its
+JSON Schema is
+[`weir-action-run.v1.schema.json`](weir-action-run.v1.schema.json),
+drift-tested, with `additionalProperties: false` on every object.
+
+| field | type | meaning |
+| --- | --- | --- |
+| `schema` | string | `"weir-action-run/1"` |
+| `trigger` | object | what started the run: `event`, the workflow's event name (`schedule`, `push`, `workflow_dispatch`, `pull_request`, `release`, ...); `ref`, the run's Git ref; `schedule`, the cron line, for `schedule`; `before`, the commit before the push, and `paths`, every path the pushed commits added, modified or removed as the push event lists them, sorted, for `push`; `pull_request`, its number. A field that does not apply is null |
+| `commit` | string or null | the commit the run named: a pull request's head, else the run's `GITHUB_SHA` |
+| `run_url` | string or null | the run's link, with its attempt |
+| `config` | string | the `config` input |
+| `config_sha256` | string or null | SHA-256 of the config file's bytes |
+| `tools` | array | `{name, version}` of the `weir-run` and `weir-scan` installed |
+| `result` | string | `clean`, `leak`, `unmediated-tool-call`, `incomplete` or `error`, as the `result` output |
+| `exit_code` | integer or null | weir-run's exit code |
+| `report_sha256`, `evidence_sha256`, `export_sha256` | string or null | SHA-256 of each file the artifact holds, null when it was not written |
+| `fingerprint` | array or null | per flow, read from the export: `flow`, its id; `models`, the model ids its model API requests named; `prompts`, a digest per distinct prompt its conversations carried; `tool_sets`, a digest per distinct tool set; `destinations`, where its requests went, as `<outcome> <endpoint> <host>`, each list sorted. Null without an export |
+| `approved` | object or null | the link to `approved-record`: `record_sha256`, the SHA-256 of that file's bytes; its `ref`, `commit` and `result`; `changed`, the fields of this record that differ from it; `not_compared`, the fields one of the two has no value for. Null when no record was given or it was not a `weir-action-run/1` record, which the action warns about |
+
+**The fingerprint.** A prompt is a request's system and developer turns
+(Chat Completions `messages`, Responses `input`), the Responses API's
+`instructions` and the Messages API's `system`, in that order; a tool set
+is the request's `tools`, as sent. Each digest is `sha256:` and the
+SHA-256 of that JSON, keys sorted, with no spaces. The export is
+value-free and normalized, so a flow that sends the same gives the same
+fingerprint, and a planted value in a prompt reads as its placeholder.
+As in the export, rarely a string reads `[withheld]` in one run and not
+in another, and then its digest differs too.
+
+**Changed.** `changed` names fields of this record: `config`, `tools`,
+`result`, and from the fingerprint `flows` (the flow ids), `models`,
+`prompts`, `tool_sets` and `destinations`, compared flow by flow. The
+verdict does not depend on them: a clean run is clean whatever changed.
+The step summary shows the trigger and what changed; a pull request's
+comment shows them when `approved-record` is given.
 
 ## The verdict
 
@@ -164,8 +356,10 @@ branch, so the tree judged is that merge commit.
   ```
 
 - It makes no request but the comment's, to the GitHub API the job runs
-  against, the PyPI install and, with `python-version`, the download
-  actions/setup-python makes.
+  against, the PyPI install, the artifact upload actions/upload-artifact
+  makes and, with `python-version`, the download actions/setup-python
+  makes. actions/upload-artifact runs after the flows and is not given the
+  job's token.
 
 ## Limits
 
