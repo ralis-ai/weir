@@ -483,8 +483,11 @@ def run_action(
     event: dict[str, Any],
     event_name: str,
     api: str,
+    failing: frozenset[str] = frozenset(),
 ) -> Run:
-    """Run action.yml's run steps as the runner would, one bash per step."""
+    """Run action.yml's run steps as the runner would, one bash per step.
+    A `uses` step named in `failing` fails, which ends the job unless the
+    step continues on error, as on the runner."""
     action = _action()
     runner_temp = tmp / "runner-temp"
     runner_temp.mkdir(exist_ok=True)
@@ -524,6 +527,9 @@ def run_action(
         if "uses" in step:
             with_ = cast(dict[str, Any], step.get("with", {}))
             uses[str(step["name"])] = {k: _expand(str(v), context) for k, v in with_.items()}
+            if step["name"] in failing and step.get("continue-on-error") is not True:
+                code = 1
+                break
             continue
         step_id = str(step.get("id", f"step{index}"))
         if step_id == "install":
@@ -1230,9 +1236,12 @@ def test_a_run_names_what_changed_since_the_approved_release(
 
 def _readme_digest(node: Any) -> str:
     """action/README.md, "The fingerprint": `sha256:` and the SHA-256 of
-    the JSON, keys sorted, with no spaces."""
-    text = json.dumps(node, sort_keys=True, separators=(",", ":"))
-    return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+    the JSON's UTF-8 bytes, keys sorted, no spaces, non-ASCII unescaped."""
+    text = json.dumps(node, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+AGENT_PROMPT = "Tu es un agent de test, réponds brièvement ✓"
 
 
 SCHEMA_SENT: dict[str, Any] = {"type": "object", "properties": {}}
@@ -1244,17 +1253,17 @@ SCHEMA_SENT: dict[str, Any] = {"type": "object", "properties": {}}
     [
         (
             "chat",
-            ["You are a test agent."],
+            [AGENT_PROMPT],
             [{"type": "function", "function": {"name": "lookup", "parameters": SCHEMA_SENT}}],
         ),
         (
             "responses",
-            ["You are a test agent.", "Developer: You are a test agent."],
+            [AGENT_PROMPT, "Developer: " + AGENT_PROMPT],
             [{"type": "function", "name": "lookup", "parameters": SCHEMA_SENT}],
         ),
         (
             "messages",
-            ["You are a test agent."],
+            [AGENT_PROMPT],
             [{"name": "lookup", "input_schema": SCHEMA_SENT}],
         ),
     ],
@@ -1263,9 +1272,11 @@ def test_the_fingerprint_digests_the_prompt_and_tools_the_agent_sent(
     tmp_path: Path, github: StubGitHub, api: str, prompt: list[str], tools: list[Any]
 ) -> None:
     """The expected digests restate AGENT's request by hand and apply the
-    README's rule to it: the system and developer turns and `instructions`
-    or `system`, in that order, never a user turn; the tools as sent."""
-    config = _agent_config(tmp_path, env={"API": api})
+    README's rule to it: Responses `instructions` first, then the system
+    and developer turns, or the Messages `system`, never a user turn; the
+    tools as sent. The prompt is not ASCII, as the README's encoding
+    covers."""
+    config = _agent_config(tmp_path, env={"API": api, "SYSTEM": AGENT_PROMPT})
     run = run_action(
         tmp_path,
         {"config": config.name},
@@ -1277,6 +1288,29 @@ def test_the_fingerprint_digests_the_prompt_and_tools_the_agent_sent(
     (flow,) = cast(list[FlowFingerprint], _record(run).fingerprint)
     assert flow.prompts == [_readme_digest(prompt)]
     assert flow.tool_sets == [_readme_digest(tools)]
+
+
+@skip_windows
+@pytest.mark.parametrize("mode", ["", "leak"])
+def test_a_failed_upload_still_reports_the_verdict(
+    tmp_path: Path, github: StubGitHub, mode: str
+) -> None:
+    """The job ends with the verdict weir-run itself gives, and the step
+    summary shows it, whether or not the artifact could be uploaded."""
+    config, _ = _config(tmp_path, mode)
+    direct_code, direct_report = _direct(config)
+    run = run_action(
+        tmp_path,
+        {"config": config.name},
+        event=SCHEDULE_EVENT,
+        event_name="schedule",
+        api=github.url,
+        failing=frozenset({"Upload the run's records"}),
+    )
+    assert "Upload the run's records" in run.uses
+    assert run.ran[-1] == "report", run.stdout + run.stderr
+    assert run.code == direct_code == (1 if mode else 0)
+    assert _block(run.summary) == direct_report.splitlines()
 
 
 @skip_windows

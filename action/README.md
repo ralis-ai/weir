@@ -253,6 +253,12 @@ artifacts, so set `artifact: false` there if your prompts are not already
 public. The artifacts stay in your own CI, for as long as your
 repository's retention setting keeps them.
 
+**A failed upload.** An upload that fails, such as one past your
+artifact storage quota, shows as a failed step in the job log, and the
+verdict is still reported: the job passes or fails on the verdict alone.
+actions/upload-artifact, which the action uses, does not run on GitHub
+Enterprise Server, so set `artifact: false` there.
+
 **Versions.** The evidence record and the export need a weir-run that
 writes them: weir-run on `main`, and the first weir-run release after
 0.4.0. With weir-run 0.4.0 or earlier the action warns, runs the check
@@ -285,11 +291,15 @@ with, and has `additionalProperties: false` on every object.
 | `fingerprint` | array or null | per flow, read from the export: `flow`, its id; `models`, the model ids its model API requests named; `prompts`, a digest per distinct prompt its conversations carried; `tool_sets`, a digest per distinct tool set; `destinations`, where its requests went, as `<outcome> <endpoint> <host>`, each list sorted. Null without an export |
 | `approved` | object or null | the link to `approved-record`: `record_sha256`, the SHA-256 of that file's bytes; its `ref`, `commit` and `result`; `changed`, the fields of this record that differ from it; `not_compared`, the fields one of the two has no value for. Null when no record was given, or the file given is missing or not a `weir-action-run/1` record, which the action warns about and the step summary says |
 
-**The fingerprint.** A prompt is a request's system and developer turns
-(Chat Completions `messages`, Responses `input`), the Responses API's
-`instructions` and the Messages API's `system`, in that order; a tool set
-is the request's `tools`, as sent. Each digest is `sha256:` and the
-SHA-256 of that JSON, keys sorted, with no spaces. The export is
+**The fingerprint.** A prompt is a JSON array: for a Responses API
+request, its `instructions` and then the content of each system and
+developer turn of its `input`; for a Chat Completions request, the
+content of each system and developer turn of its `messages`; for a
+Messages API request, its `system`. A part the request does not have is
+left out, so a request with none gives `[]`. A tool set is the request's
+`tools`, as sent, or `[]`. Each digest is `sha256:` and the SHA-256 of
+that JSON's UTF-8 bytes, keys sorted, with no spaces, and every
+character other than ASCII written as itself, never as a `\u` escape. The export is
 value-free and normalized, so a flow that sends the same gives the same
 fingerprint, and a planted value in a prompt reads as its placeholder.
 As in the export, rarely a string reads `[withheld]` in one run and not

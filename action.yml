@@ -112,6 +112,7 @@ runs:
     - name: Upload the run's records
       if: inputs.artifact == 'true' && steps.check.outputs.artifact-dir != ''
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      continue-on-error: true
       with:
         name: ${{ steps.check.outputs.artifact-name }}
         path: ${{ steps.check.outputs.artifact-dir }}
