@@ -30,6 +30,7 @@ _EXPECTED_REASONS: dict[str, set[DegradationReason]] = {
     "invalid-utf8.json": {DegradationReason.INVALID_ENCODING},
     "mixed-signals.jsonl": {DegradationReason.NON_TRACE_BATCHES_SKIPPED},
     "undecodable-scope.json": {DegradationReason.UNDECODABLE_SCOPE},
+    "undecodable-resource.json": {DegradationReason.UNDECODABLE_RESOURCE},
     "string-enum-kinds.json": set(),  # permissive scalar: maps cleanly
     "array-wrapped.json": set(),  # accepted wrapper: no crash, no reject
 }

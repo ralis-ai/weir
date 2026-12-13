@@ -158,6 +158,17 @@
   ([docs/inventory.md](docs/inventory.md)).
 
 ### Fixed
+- **`weir scan` names a resource it could not read** (`weir-scan`). In an
+  OTLP export, a resource that is not an object, or whose `attributes` are
+  not a list, was counted as one value not scanned, and the spans and log
+  records under it were scanned without its attributes, but nothing said
+  which part was not read. Such a resource now adds the
+  `undecodable_resource` degradation, so `weir gauge` and the HTML report
+  print `a resource failed structural decode; its spans and log records
+  were scanned without their resource attributes - check the exporter's
+  resource serialization`. The spans and log records under it are still
+  scanned, it still counts as not scanned, and `weir scan` still exits 3
+  ([docs/contract.md](docs/contract.md)).
 - **`weir scan` reads nested OpenTelemetry attribute values** (`weir-scan`).
   Content recorded as the OpenTelemetry GenAI semantic conventions allow, as
   a structured value (an array or kvlist at any depth, in camelCase or

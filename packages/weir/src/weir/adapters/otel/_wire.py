@@ -268,8 +268,11 @@ def _scoped(
 ]:
     """Every raw record under one resource list, with its scope, schema URL,
     resource attributes and the raw resource and scope elements. Spans and
-    log records nest the same way. A None marks a resource, scope or list
-    whose shape could not be read, counted as not scanned."""
+    log records nest the same way. A None marks an element or list whose
+    shape could not be read, counted as not scanned. A resource or scope
+    that could not be read is taken as empty and named in the ledger, and
+    the records under it are still yielded; any other unreadable element
+    or list is skipped whole, with everything under it."""
     for rs in resources:
         if not isinstance(rs, dict):
             yield None
@@ -282,6 +285,19 @@ def _scoped(
             else []
         )
         if not isinstance(resource, dict | None) or not isinstance(resource_attrs, list | None):
+            # G4: name the shape, never the value.
+            part, unread = (
+                ("attributes", resource_attrs)
+                if isinstance(resource, dict)
+                else ("resource", resource)
+            )
+            degradations.append(
+                Degradation(
+                    reason=DegradationReason.UNDECODABLE_RESOURCE,
+                    subject="resource",
+                    note=f"{part} is {type(unread).__name__}",
+                )
+            )
             yield None
         if not isinstance(resource_attrs, list):
             resource_attrs = []

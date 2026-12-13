@@ -487,13 +487,14 @@ _REPO = Path(__file__).resolve().parents[3]
 )
 def test_a_committed_traces_fixture_counts_only_its_quarantined_data(fixture: str) -> None:
     # These fixtures hold no log record, and no span value in a shape the
-    # scan does not read: only a span or scope quarantined at decode, as the
-    # ledger names it, is counted as not scanned.
+    # scan does not read: only a span, scope or resource quarantined at
+    # decode, as the ledger names it, is counted as not scanned.
     data = (_REPO / "fixtures" / "otlp-corrupt" / fixture).read_bytes()
     assert b"resourceLogs" not in data and b"resource_logs" not in data
     wire = decode_input(data)
     quarantined = sum(
-        d.reason in ("undecodable_span", "undecodable_scope") for d in wire.degradations
+        d.reason in ("undecodable_span", "undecodable_scope", "undecodable_resource")
+        for d in wire.degradations
     )
     assert scan_surface(wire).values_not_scanned == quarantined
 

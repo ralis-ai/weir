@@ -176,6 +176,44 @@ def test_undecodable_scope_degrades_not_silent() -> None:
     assert DegradationReason.UNDECODABLE_SCOPE in [d.reason for d in wire.degradations]
 
 
+# Issue #122's export, byte for byte: a resource that is not an object.
+_UNREADABLE_RESOURCE_EXPORT = (
+    '{"resourceSpans": [{"resource": "oops", "scopeSpans": [{"scope": {"name": "s"}, '
+    '"spans": [{"traceId": "aa", "spanId": "bb", "name": "tool.call"}]}]}]}'
+)
+
+
+def _resource_variants() -> dict[str, bytes]:
+    attrs_map = _minimal_doc()
+    attrs_map["resourceSpans"][0]["resource"] = {"attributes": {"service.name": "svc"}}
+    logs = {"resourceLogs": [{"resource": 7, "scopeLogs": [
+        {"scope": {"name": "s"}, "logRecords": [{"body": {"stringValue": "hi"}}]}]}]}
+    return {
+        "resource is a string": _UNREADABLE_RESOURCE_EXPORT.encode(),
+        "attributes is a map": json.dumps(attrs_map).encode(),
+        "log records under it": json.dumps(logs).encode(),
+    }
+
+
+# The shape that was not read, never its value.
+_RESOURCE_NOTES = {
+    "resource is a string": "resource is str",
+    "attributes is a map": "attributes is dict",
+    "log records under it": "resource is int",
+}
+
+
+@pytest.mark.parametrize("variant", sorted(_resource_variants()))
+def test_unreadable_resource_keeps_its_records_and_names_the_gap(variant: str) -> None:
+    wire = decode_input(_resource_variants()[variant])
+    records = [*wire.spans, *wire.log_records]
+    assert len(records) == 1
+    assert records[0].resource_attributes == []
+    assert wire.values_not_scanned == 1
+    named = [d for d in wire.degradations if d.reason == DegradationReason.UNDECODABLE_RESOURCE]
+    assert [(d.subject, d.note) for d in named] == [("resource", _RESOURCE_NOTES[variant])]
+
+
 def test_non_trace_batches_skipped_counts_malformed_traces_batch() -> None:
     good = json.dumps(_minimal_doc())
     garbage_line = json.dumps({"resourceSpans": "garbage"})

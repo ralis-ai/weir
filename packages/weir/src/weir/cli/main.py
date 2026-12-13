@@ -97,11 +97,16 @@ from weir.taint import build_tainted_graph
 _BOM = b"\xef\xbb\xbf"
 
 # What a gauge with no spans (a logs-only or metrics-only export) still owes
-# the reader: input the decoder could not read at all. The flow-side
-# remediations describe a trace that does not exist.
+# the reader: input the decoder could not read, including a resource whose
+# log records were scanned without it. The flow-side remediations describe a
+# trace that does not exist.
 _INPUT_REMEDIATIONS = frozenset(
     REMEDIATION[reason]
-    for reason in (DegradationReason.INVALID_ENCODING, DegradationReason.UNDECODABLE_BATCH)
+    for reason in (
+        DegradationReason.INVALID_ENCODING,
+        DegradationReason.UNDECODABLE_BATCH,
+        DegradationReason.UNDECODABLE_RESOURCE,
+    )
 )
 
 # --fail-on is real for every finding family now (spec section 3): a finding

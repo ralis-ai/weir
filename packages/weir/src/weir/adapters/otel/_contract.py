@@ -20,6 +20,7 @@ class DegradationReason(enum.StrEnum):
     NON_TRACE_BATCHES_SKIPPED = "non_trace_batches_skipped"
     UNDECODABLE_SPAN = "undecodable_span"
     UNDECODABLE_SCOPE = "undecodable_scope"
+    UNDECODABLE_RESOURCE = "undecodable_resource"
     ORPHANED_PARENT = "orphaned_parent"
     DUPLICATE_SPAN_ID = "duplicate_span_id"
     MISSING_SPAN_ID = "missing_span_id"
@@ -58,6 +59,11 @@ REMEDIATION: dict[DegradationReason, str] = {
         "an instrumentation scope failed structural decode and was dropped; "
         "framework identity for its spans is lost - check the exporter's "
         "scope serialization"
+    ),
+    DegradationReason.UNDECODABLE_RESOURCE: (
+        "a resource failed structural decode; its spans and log records were "
+        "scanned without their resource attributes - check the exporter's "
+        "resource serialization"
     ),
     DegradationReason.ORPHANED_PARENT: (
         "a span references a parent absent from this export; include the full "
@@ -138,6 +144,9 @@ TRIGGER: dict[DegradationReason, str] = {
     DegradationReason.UNDECODABLE_SCOPE: (
         "an instrumentation scope object failed structural decode"
     ),
+    DegradationReason.UNDECODABLE_RESOURCE: (
+        "a resource is not an object, or its attributes are not a list"
+    ),
     DegradationReason.ORPHANED_PARENT: (
         "a span's parentSpanId names no span present in this export"
     ),
@@ -209,6 +218,11 @@ DISPOSITION: dict[DegradationReason, str] = {
     DegradationReason.UNDECODABLE_SCOPE: (
         "the scope is replaced with an empty scope; its spans are still "
         "mapped but lose framework identity"
+    ),
+    DegradationReason.UNDECODABLE_RESOURCE: (
+        "the resource attributes are replaced with an empty list and "
+        "counted as not scanned; its spans and log records are still "
+        "mapped and scanned"
     ),
     DegradationReason.ORPHANED_PARENT: (
         "the parent link is cleared; the node is kept but appears "

@@ -14,12 +14,13 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import Callable
+from html import unescape
 from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
 
-from weir.adapters.otel import decode_input
+from weir.adapters.otel import REMEDIATION, DegradationReason, decode_input
 from weir.adapters.otel.exposure import scan_surface
 from weir.cli.main import main
 
@@ -219,6 +220,54 @@ def test_a_span_that_fails_to_decode_exits_3_incomplete() -> None:
     assert 'class="incomplete-screen"' in html
     assert stdout.splitlines()[-1] == _INCOMPLETE
     assert _read_lines(stdout) == _read_lines(control_stdout)
+
+
+def test_a_resource_that_is_not_an_object_is_named_and_its_span_still_read(
+    tmp_path: Path,
+) -> None:
+    # Issue #122's export, byte for byte, through the file a user scans.
+    export = tmp_path / "export.json"
+    export.write_text(
+        '{"resourceSpans": [{"resource": "oops", "scopeSpans": [{"scope": {"name": "s"}, '
+        '"spans": [{"traceId": "aa", "spanId": "bb", "name": "tool.call"}]}]}]}',
+        encoding="utf-8",
+    )
+    exported = json.loads(export.read_text(encoding="utf-8"))
+    spans = [s for rs in exported["resourceSpans"] for ss in rs["scopeSpans"] for s in ss["spans"]]
+    report = tmp_path / "r.html"
+    runner = CliRunner()
+    scan = runner.invoke(main, ["scan", str(export), "--report", str(report)])
+    gauge = runner.invoke(main, ["gauge", str(export)])
+    named = REMEDIATION[DegradationReason.UNDECODABLE_RESOURCE]
+    assert (scan.exit_code, gauge.exit_code) == (3, 0), scan.output
+    assert scan.output.splitlines()[-1] == _INCOMPLETE
+    assert named in gauge.output.splitlines()
+    assert f"<div>{named}</div>" in unescape(report.read_text(encoding="utf-8"))
+    assert f"exposure scan: {len(spans)} spans," in gauge.output
+
+
+def test_a_logs_only_export_with_an_unreadable_resource_names_it_in_gauge(
+    tmp_path: Path,
+) -> None:
+    # No spans, so gauge takes its no-trace path; the resource gap still shows.
+    export = tmp_path / "export.json"
+    export.write_text(
+        '{"resourceLogs": [{"resource": 7, "scopeLogs": [{"scope": {"name": "s"}, '
+        '"logRecords": [{"body": {"stringValue": "hi"}}]}]}]}',
+        encoding="utf-8",
+    )
+    exported = json.loads(export.read_text(encoding="utf-8"))
+    records = [r for rl in exported["resourceLogs"] for sl in rl["scopeLogs"]
+               for r in sl["logRecords"]]
+    report = tmp_path / "r.html"
+    runner = CliRunner()
+    scan = runner.invoke(main, ["scan", str(export), "--report", str(report)])
+    gauge = runner.invoke(main, ["gauge", str(export)])
+    named = REMEDIATION[DegradationReason.UNDECODABLE_RESOURCE]
+    assert (scan.exit_code, gauge.exit_code) == (3, 0), scan.output
+    assert named in gauge.output.splitlines()
+    assert f"<div>{named}</div>" in unescape(report.read_text(encoding="utf-8"))
+    assert f"0 spans, {len(records)} log record," in gauge.output
 
 
 def test_a_span_that_fails_to_decode_beside_a_finding_still_exits_1() -> None:

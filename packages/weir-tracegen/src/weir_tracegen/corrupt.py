@@ -193,6 +193,12 @@ def render_corrupt_corpus() -> dict[str, bytes]:
     doc["resourceSpans"][0]["scopeSpans"][0]["scope"] = {"name": ["not", "a", "string"]}
     items["undecodable-scope.json"] = _dumps(doc)
 
+    # A resource whose attributes are a map, not a list: emptied, named.
+    doc = _doc()
+    resource = doc["resourceSpans"][0]["resource"]
+    resource["attributes"] = {a["key"]: a["value"] for a in resource["attributes"]}
+    items["undecodable-resource.json"] = _dumps(doc)
+
     # Vanilla protojson (default MessageToJson options): span kind rendered
     # as its proto enum NAME, not the OTLP/JSON-mandated int.
     doc = _doc()
