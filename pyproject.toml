@@ -68,6 +68,7 @@ testpaths = [
     "packages/weir/tests",
     "packages/weir-tracegen/tests",
     "packages/weir-run/tests",
+    "skills",
 ]
 # action/: the GitHub Action's helper, a script tested as a module.
 pythonpath = ["tests", "action"]

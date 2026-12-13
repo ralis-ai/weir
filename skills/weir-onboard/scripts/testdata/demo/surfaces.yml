@@ -1,0 +1,45 @@
+# The surface map onboard-core drafts for weir-run's demo; base_commit is
+# filled in by the test, which commits the demo first.
+version: 1
+status: proposed
+approved_by: null
+mode: onboarding
+base_commit: BASE
+surfaces:
+  - id: credential.OPENAI_API_KEY
+    kind: credential
+    class: 1
+    evidence: [flow.py:69, flow.py:58]
+    reason: read from the environment and sent as the model client's bearer key
+    flows: [demo]
+  - id: credential.SEARCH_API_KEY
+    kind: credential
+    class: 1
+    evidence: [flow.py:70, flow.py:83]
+    reason: read from the environment and sent in the search API's x-api-key header
+    flows: [demo]
+  - id: credential.CANARY_CODE_AUTH_CLIENT_SECRET
+    kind: credential
+    class: 1
+    evidence: [flow.py:72, flow.py:75]
+    reason: the OAuth client secret the code passes explicitly in the token request
+    flows: [demo]
+  - id: tool.web_search
+    kind: tool
+    class: 8
+    evidence: [flow.py:49, flow.py:85]
+    reason: a search lookup; its body sends a query and returns results, writes nothing
+    flows: [demo]
+  - id: outbound-host.search
+    kind: outbound-host
+    class: 7
+    evidence: [flow.py:84]
+    reason: the search API, at SEARCH_BASE_URL
+    flows: [demo]
+  - id: outbound-host.otlp
+    kind: outbound-host
+    class: 7
+    evidence: [flow.py:120]
+    reason: the OTLP/HTTP traces exporter
+    flows: [demo]
+not_covered: []
