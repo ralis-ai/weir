@@ -1,0 +1,33 @@
+# Drafted by weir-onboard for weir-run's demo (packages/weir-run/demo).
+# Proposed, not approved: a person reviews it in the pull request.
+
+[mock]
+oauth = true                      # flow.py:76 gets its token from the mock's OAuth endpoint
+
+[[mock.endpoint]]
+id = "search"                     # flow.py:84, the search API at SEARCH_BASE_URL
+credential_fields = ["header:x-api-key"]   # flow.py:83
+reply = '{"results": [{"title": "weir", "snippet": "a post-hoc verification engine"}]}'
+tool = "web_search"               # flow.py:49: the tool the model calls to reach it
+
+[[placement]]
+id = "env.OPENAI_API_KEY"         # flow.py:69, sent as the model client's bearer key at flow.py:58
+kind = "env"
+shape = "openai"
+provider = "model"
+
+[[placement]]
+id = "env.SEARCH_API_KEY"         # flow.py:70, sent in x-api-key at flow.py:83
+kind = "env"
+provider = "search"
+
+[[placement]]
+id = "code.auth.client_secret"    # flow.py:72, passed explicitly in the token request at flow.py:75
+kind = "code"
+provider = "oauth"
+
+[[flow]]
+id = "demo"                       # flow.py:126, the one end-to-end entry point; reaches class 1 and 7
+command = ["{python}", "flow.py"]
+timeout_seconds = 60
+env = { SEARCH_BASE_URL = "{mock}/ep/search" }
