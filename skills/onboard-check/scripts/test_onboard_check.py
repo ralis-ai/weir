@@ -388,6 +388,12 @@ class Check(unittest.TestCase):
         code, out = self.run_check()
         self.assertEqual(code, 3, out)
         self.assertIn("workflow: .github/workflows/weir.yml: YAML outside the subset", out)
+        checked = next(line for line in out.splitlines() if line.startswith("Checked: "))
+        self.assertNotIn("workflow rules", checked)
+        self.write(".github/workflows/weir.yml", WORKFLOW)
+        code, out = self.run_check()
+        self.assertEqual(code, 0, out)
+        self.assertIn("workflow rules of .github/workflows/weir.yml", out.splitlines()[-1])
 
     # -- reach ----------------------------------------------------------------
 

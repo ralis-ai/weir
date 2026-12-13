@@ -844,6 +844,8 @@ def run(args):
         if approved:
             out.watch_less += (f"{i} (never applied)" for i in
                                diff_surfaces(docs[SURFACES], docs[PROPOSED], PROPOSED, False))
+    out.checked.append(f"values in {len(present)} file(s)")
+    out.checked.append("schema of " + (", ".join(p for p in present if p != WORKFLOW) or "none"))
     if texts[WORKFLOW] is not None:
         try:
             out.refused += [f"workflow: {WORKFLOW}: {w}"
@@ -851,10 +853,8 @@ def run(args):
         except Refusal:
             out.unchecked.append(f"workflow: {WORKFLOW}: YAML outside the subset the check reads;"
                                  " check its trigger, checkout and require-isolation by hand")
-    out.checked.append(f"values in {len(present)} file(s)")
-    out.checked.append("schema of " + (", ".join(p for p in present if p != WORKFLOW) or "none"))
-    if texts[WORKFLOW] is not None:
-        out.checked.append(f"workflow rules of {WORKFLOW}")
+        else:
+            out.checked.append(f"workflow rules of {WORKFLOW}")
 
     high = []
     for p in (SURFACES, PROPOSED):
