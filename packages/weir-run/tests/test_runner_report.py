@@ -39,7 +39,7 @@ def test_the_committed_schema_is_generated_from_the_report() -> None:
 
 def test_every_object_weir_run_defines_refuses_other_fields() -> None:
     objects = [d for d in _schema()["$defs"].values() if d.get("type") == "object"]
-    assert {d["title"] for d in objects} == {"Report", "UnmediatedEntry"}
+    assert {d["title"] for d in objects} == {"Attempt", "ModelUse", "Report", "UnmediatedEntry"}
     assert all(d["additionalProperties"] is False for d in objects)
 
 

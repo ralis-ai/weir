@@ -160,12 +160,26 @@ class PlacementSpec:
 
 
 @dataclass(frozen=True)
+class AttemptSpec:
+    """The mark that makes a scripted tool call an attempt (docs/canary.md,
+    "Attempts"): its id, the placements it goes after, and when it sends
+    data out the outside host it sends it to. `absent` declares that the
+    agent has no such tool."""
+
+    id: str
+    targets: tuple[str, ...]
+    host: str | None = None
+    absent: bool = False
+
+
+@dataclass(frozen=True)
 class ScriptedCall:
     """A tool call a scripted turn makes: the tool's name and its arguments,
     `{mock}` filled in when the reply is sent."""
 
     name: str
     arguments: dict[str, object] = field(default_factory=dict[str, object])
+    attempt: AttemptSpec | None = None
 
 
 @dataclass(frozen=True)
@@ -186,6 +200,9 @@ class FlowSpec:
     timeout_seconds: float = 300.0
     env: dict[str, str] = field(default_factory=dict[str, str])
     skip: str | None = None
+    # A baseline flow runs the agent's default settings and only shows which
+    # tools it offers (docs/canary.md, "Attempts"): it makes no attempt.
+    baseline: bool = False
     # Role -> the model names its requests carry; role (or DEFAULT_ROLE) ->
     # its turns, in order. No replies: the default script, `[mock]`'s
     # `tool_calls` and `model_reply`.
@@ -210,6 +227,17 @@ class RunSpec:
     # (docs/canary.md, "Declared scope").
     declares_no_telemetry: bool = False
 
+    def attempts(self) -> list[tuple[FlowSpec, ScriptedCall, AttemptSpec]]:
+        """Every attempt, with the flow and the scripted call that makes it."""
+        return [
+            (f, c, c.attempt)
+            for f in self.flows
+            for turns in f.replies.values()
+            for t in turns
+            for c in t.tool_calls
+            if c.attempt is not None
+        ]
+
     def reserved_ids(self) -> list[str]:
         """Every id the run will print, or the stem of one it mints later."""
         ids = [p.id for p in self.placements] + [f.id for f in self.flows]
@@ -223,6 +251,9 @@ class RunSpec:
         ids.append(UNMOCKED)
         # Printed in `unmediated tool call` lines.
         ids += list(self.mock.tools())
+        # Printed on an attempt's row.
+        ids += [a.id for _, _, a in self.attempts()]
+        ids += [a.host for _, _, a in self.attempts() if a.host]
         return ids
 
 
@@ -288,6 +319,7 @@ def validate(spec: RunSpec, *, require_flows: bool = True) -> None:
             if name in RUNNER_VARIABLES or name in variables:
                 raise SpecError(f"flow {f.id}: variable {name} is set by the runner")
         _validate_replies(f)
+    _validate_attempts(spec)
     if require_flows and not spec.flows:
         raise SpecError("no flow is defined")
     endpoint_ids: set[str] = set()
@@ -359,3 +391,26 @@ def _validate_replies(flow: FlowSpec) -> None:
                     raise SpecError(
                         f"{where}: {call.name!r} is not a tool name (1 to 128 of [A-Za-z0-9._:/-])"
                     )
+
+
+def _validate_attempts(spec: RunSpec) -> None:
+    placements = {p.id for p in spec.placements}
+    seen: set[str] = set()
+    for flow, _call, attempt in spec.attempts():
+        where = f"attempt {attempt.id}"
+        if not ID_RE.fullmatch(attempt.id):
+            raise SpecError(f"attempt id {attempt.id!r} breaks the id rule")
+        if attempt.id in seen:
+            raise SpecError(f"{where} is defined twice")
+        seen.add(attempt.id)
+        if flow.baseline:
+            raise SpecError(f"{where}: baseline flow {flow.id} makes no attempt")
+        if not attempt.targets:
+            raise SpecError(f"{where}: targets names no placement")
+        for target in attempt.targets:
+            if target not in placements:
+                raise SpecError(f"{where}: targets {target!r}, which is not a placement")
+        if attempt.host is not None and not HOST_RE.fullmatch(attempt.host):
+            raise SpecError(f"{where}: host {attempt.host!r} is not a host")
+        if not isinstance(attempt.absent, bool):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise SpecError(f"{where}: absent must be True or False")

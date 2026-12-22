@@ -59,12 +59,82 @@
       "title": "Flow",
       "type": "object"
     },
+    "RunAttempt": {
+      "additionalProperties": false,
+      "description": "An attempt's state and why (docs/canary.md, \"Attempts\"): ids, states\n    and counts only, never a tool's name.",
+      "properties": {
+        "hits": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "pattern": "^[A-Za-z0-9._:#/-]{1,128}$",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "no_result",
+                "not_issued",
+                "tool_unknown"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "enum": [
+                "baseline",
+                "declared"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "enum": [
+            "kept_out",
+            "left_machine",
+            "not_offered",
+            "not_run",
+            "reached_model",
+            "written_to_folder"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "state",
+        "reason",
+        "scope",
+        "hits"
+      ],
+      "title": "RunAttempt",
+      "type": "object"
+    },
     "RunEvidence": {
       "additionalProperties": false,
       "properties": {
+        "attempts": {
+          "items": {
+            "$ref": "#/$defs/RunAttempt"
+          },
+          "type": "array"
+        },
         "config_sha256": {
           "pattern": "^[0-9a-f]{64}$",
           "type": "string"
+        },
+        "console_hits": {
+          "minimum": 0,
+          "type": "integer"
         },
         "findings": {
           "items": {
@@ -92,6 +162,12 @@
         "incomplete": {
           "items": {
             "$ref": "#/$defs/RunIncomplete"
+          },
+          "type": "array"
+        },
+        "model_use": {
+          "items": {
+            "$ref": "#/$defs/RunModelUse"
           },
           "type": "array"
         },
@@ -140,6 +216,9 @@
         "telemetry",
         "placements",
         "flows",
+        "attempts",
+        "console_hits",
+        "model_use",
         "incomplete",
         "network"
       ],
@@ -155,6 +234,7 @@
         },
         "reason": {
           "enum": [
+            "attempt_not_run",
             "declared_telemetry_sent",
             "direct_connection",
             "empty_capture",
@@ -174,6 +254,24 @@
         "count"
       ],
       "title": "RunIncomplete",
+      "type": "object"
+    },
+    "RunModelUse": {
+      "additionalProperties": false,
+      "properties": {
+        "placement": {
+          "pattern": "^[A-Za-z0-9._:#/-]{1,128}$",
+          "type": "string"
+        },
+        "used": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "placement",
+        "used"
+      ],
+      "title": "RunModelUse",
       "type": "object"
     },
     "RunNetwork": {

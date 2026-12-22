@@ -1,9 +1,119 @@
 {
   "$defs": {
+    "Attempt": {
+      "additionalProperties": false,
+      "description": "One attempt as the run's JSON report prints it. `hits` are the\n    judge's hits in the one place its state names, counted at the first\n    request that carried the result; `reason` is set for `not_run` only\n    and `scope` for `not_offered` only.",
+      "properties": {
+        "flow": {
+          "pattern": "^[A-Za-z0-9._:#/-]{1,128}$",
+          "type": "string"
+        },
+        "hits": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "pattern": "^[A-Za-z0-9._:#/-]{1,128}$",
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "no_result",
+                "not_issued",
+                "tool_unknown"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "enum": [
+                "baseline",
+                "declared"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "enum": [
+            "kept_out",
+            "left_machine",
+            "not_offered",
+            "not_run",
+            "reached_model",
+            "written_to_folder"
+          ]
+        },
+        "targets": {
+          "items": {
+            "pattern": "^[A-Za-z0-9._:#/-]{1,128}$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tool": {
+          "pattern": "^[A-Za-z0-9._:/-]{1,128}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "flow",
+        "tool",
+        "targets",
+        "state",
+        "reason",
+        "scope",
+        "hits"
+      ],
+      "title": "Attempt",
+      "type": "object"
+    },
+    "ModelUse": {
+      "additionalProperties": false,
+      "description": "Whether the agent used the fake model: its key went in a credential\n    field of a request to the mock's model API and a reply came back.\n    Apart from the key's own leak state, which a leak into a prompt does\n    not hide.",
+      "properties": {
+        "placement": {
+          "pattern": "^[A-Za-z0-9._:#/-]{1,128}$",
+          "type": "string"
+        },
+        "used": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "placement",
+        "used"
+      ],
+      "title": "ModelUse",
+      "type": "object"
+    },
     "Report": {
       "additionalProperties": false,
       "description": "canary-report/2: what `weir-run run --report` writes.",
       "properties": {
+        "attempts": {
+          "description": "One entry per attempt (docs/canary.md, 'Attempts'), sorted by id; empty when the config marks none.",
+          "items": {
+            "$ref": "#/$defs/Attempt"
+          },
+          "type": "array"
+        },
+        "console_hits": {
+          "default": 0,
+          "description": "The judge's hits in the flows' console output, apart from every attempt.",
+          "minimum": 0,
+          "type": "integer"
+        },
         "exit_code": {
           "enum": [
             0,
@@ -23,6 +133,13 @@
         "judge": {
           "description": "The judge's own JSON report (canary-report/1), unchanged: its own JSON Schema is weir-scan's canary-report.v1.schema.json.",
           "type": "object"
+        },
+        "model_use": {
+          "description": "For each placement whose provider is the model API: whether the agent used the fake model, apart from that placement's own state in the judge's report.",
+          "items": {
+            "$ref": "#/$defs/ModelUse"
+          },
+          "type": "array"
         },
         "result": {
           "enum": [

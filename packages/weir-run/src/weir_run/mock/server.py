@@ -36,6 +36,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
 from urllib.parse import SplitResult, parse_qs, urlsplit
 
+from weir_run.attempts import AttemptLog
 from weir_run.capture import Capture
 from weir_run.ledger import Ledger
 from weir_run.mock import otlp
@@ -112,7 +113,19 @@ class Mock:
         # docs/canary.md, "Tool calls": the calls the model issued and the
         # tools seen executing, the runner's own record.
         self.tools = ToolLedger(capture.keep)
-        self.model = ModelApi(spec.model_reply, spec.tool_calls, self.tools, capture.keep)
+        # docs/canary.md, "Attempts".
+        self.attempts = AttemptLog()
+        self.model = ModelApi(
+            spec.model_reply,
+            spec.tool_calls,
+            self.tools,
+            capture.keep,
+            self.attempts,
+            capture.request_line,
+        )
+        # The placements of the model API whose key went in a credential
+        # field of a request the model API answered.
+        self.model_used: set[str] = set()
         self.endpoints = {e.id: e for e in spec.endpoints}
         # A credential the OAuth endpoints issue belongs to them and to the
         # program's own APIs (docs/canary.md, "A placement's own provider").
@@ -194,6 +207,16 @@ class Mock:
         for name, value in fields:
             if value and not self.ledger.holders(value.encode("utf-8", "surrogateescape")):
                 self.ledger.unexpected(endpoint, name)
+
+    def model_keys(self, fields: list[tuple[str, str]]) -> list[str]:
+        """The model API's own placements whose value one of fields holds."""
+        data = "\0".join(value for _, value in fields).encode("utf-8", "surrogateescape")
+        own = {p.id for p in self.ledger.placements if "model" in p.providers}
+        return [pid for pid in self.ledger.holders(data) if pid in own]
+
+    def note_model_use(self, keys: list[str]) -> None:
+        with self._lock:
+            self.model_used.update(keys)
 
     def endpoint_of(self, method: str, path: str) -> str | None:
         """The mocked endpoint that answers a request for path, if any."""
@@ -449,8 +472,9 @@ class _Handler(BaseHTTPRequestHandler):
         body_fields = _body_fields(body, content_type)
 
         if endpoint == "model":
-            owner.inspect("model", self._fields(owner.spec.fields_for("model"), query, body_fields))
-            return self._model(method, path, body)
+            fields = self._fields(owner.spec.fields_for("model"), query, body_fields)
+            owner.inspect("model", fields)
+            return self._model(method, path, body, owner.model_keys(fields))
 
         if endpoint == "oauth":
             fields = self._fields(owner.spec.fields_for("oauth"), query, body_fields)
@@ -470,7 +494,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     # -- handlers ------------------------------------------------------
 
-    def _model(self, method: str, path: str, body: bytes) -> Reply:
+    def _model(self, method: str, path: str, body: bytes, keys: list[str]) -> Reply:
         model = self.owner.model
         try:
             doc: object = json.loads(body.decode("utf-8")) if body else {}
@@ -486,6 +510,8 @@ class _Handler(BaseHTTPRequestHandler):
         handler = routes.get((method, path))
         if handler is not None:
             reply, kind = handler(request)
+            if path != "/v1/embeddings":
+                self.owner.note_model_use(keys)
             return 200, reply, kind, {}
         if method in ("GET", "HEAD") and path == ANTHROPIC_PREFLIGHT:
             return 200, b"{}", "application/json", {}

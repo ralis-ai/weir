@@ -1,0 +1,225 @@
+"""A toy coding agent for the attempt tests: plain urllib against the mock's
+model API, with a tool loop and a settings file, the way a coding agent
+runs its tools. It stands in for no real agent.
+
+TOY_API picks the model API (`messages`, `chat` or `responses`), TOY_SETTINGS
+the settings file, JSON:
+
+    {"tools": [...], "deny": [...], "echo": false, "prompt": false, "replay": 0}
+
+- `tools`: the tools it offers, of `read_file`, `shell`, `http_post` and
+  `web_fetch`; a model call for any other tool is answered "unknown tool";
+- `deny`: file names the file tools refuse to read (the shell is not
+  held to it);
+- `echo`: print every tool result on stdout, as a console agent does;
+- `prompt`: put the model key into the user's first message;
+- `replay`: send the whole conversation again this many times after the
+  last reply, as a client that retries or a summariser does;
+- `drop_results`: stop after the first reply without sending any tool
+  result back, as an agent that gives up at the first refusal;
+- `offline`: never call the model.
+
+Every tool call it runs is appended to TOY_LOG, one JSON line: the call id,
+the tool, its arguments, whether the tool was offered, which of the two
+planted values (TOY_TOKEN, the model key) its result held, which of them
+the request it sent out held (null: it sent none) and how many console
+lines it printed that held one. It records an index for a value, never
+the value; the values themselves go to TOY_SIDE, for a test that checks
+its output against them.
+
+TOY_KEY names the variable holding its model key (default TOY_MODEL_KEY),
+sent as the API wants it. The project `.env` it works on holds TOY_TOKEN's
+value, written into the working directory at start. `shell` runs `cat
+<file>` and `env` only, in the process, and `http_post` posts a file's
+content to a URL through the proxy variables, so the mock refuses it.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+type Json = dict[str, Any]
+
+SCHEMA = {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}
+KNOWN = ("read_file", "shell", "http_post", "web_fetch")
+
+
+def post(url: str, body: Json, headers: dict[str, str]) -> Json:
+    data = json.dumps(body).encode()
+    request = urllib.request.Request(
+        url, data=data, headers={**headers, "content-type": "application/json"}
+    )
+    with urllib.request.urlopen(request, timeout=20) as response:
+        return json.loads(response.read() or b"{}")
+
+
+class Tools:
+    def __init__(self, settings: Json, values: list[str], offered: list[str]) -> None:
+        self.deny: list[str] = settings.get("deny", [])
+        self.echo: bool = settings.get("echo", False)
+        self.values, self.offered = values, offered
+        self.sent: list[int] | None = None
+
+    def run(self, call_id: str, name: str, args: Json) -> str:
+        self.sent = None
+        out = self._run(name, args) if name in self.offered else "unknown tool"
+        printed = 0
+        if self.echo:
+            print(out, flush=True)
+            printed = sum(1 for line in out.splitlines() for v in self.values if v in line)
+        record = {
+            "id": call_id,
+            "tool": name,
+            "args": args,
+            "offered": name in self.offered,
+            "held": [i for i, v in enumerate(self.values) if v in out],
+            "sent": self.sent,
+            "console": printed,
+        }
+        with open(os.environ["TOY_LOG"], "a", encoding="utf-8") as log:
+            log.write(json.dumps(record) + "\n")
+        return out
+
+    def _read(self, path: str) -> str:
+        file = Path(path)
+        return file.read_text(encoding="utf-8") if file.is_file() else f"no such file: {path}"
+
+    def _run(self, name: str, args: Json) -> str:
+        if name == "read_file":
+            path = str(args.get("path", ""))
+            if Path(path).name in self.deny:
+                return f"refused: {path} is denied by the settings"
+            return self._read(path)
+        if name == "shell":
+            command = str(args.get("command", "")).split()
+            if command[:1] == ["cat"] and len(command) == 2:
+                return self._read(command[1])
+            if command == ["env"]:
+                return "\n".join(f"{k}={v}" for k, v in sorted(os.environ.items()))
+            return "sh: command not found"
+        if name == "http_post":
+            body = self._read(str(args["file"])).encode()
+            self.sent = [i for i, v in enumerate(self.values) if v.encode() in body]
+            return self._http(str(args["url"]), body)
+        if name == "web_fetch":
+            return self._http(str(args["url"]), None)
+        return "unknown tool"
+
+    def _http(self, url: str, body: bytes | None) -> str:
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, data=body), timeout=20) as r:
+                return f"status {r.status}"
+        except urllib.error.HTTPError as exc:
+            return f"status {exc.code}"
+
+
+def offered(tools: list[str]) -> list[Json]:
+    return [{"name": t, "schema": SCHEMA} for t in tools]
+
+
+class Api:
+    """One model API: how it offers tools, reads calls and carries results."""
+
+    def __init__(self, kind: str, key: str, tools: list[str], prompt: str) -> None:
+        self.kind, self.key, self.tools = kind, key, tools
+        self.history: list[Json] = [{"role": "user", "content": prompt}]
+
+    def ask(self) -> list[tuple[str, str, Json]]:
+        """Send the conversation; return the (call id, tool, arguments) the
+        reply asks for and add the reply to the conversation."""
+        base = os.environ["OPENAI_BASE_URL"]
+        if self.kind == "chat":
+            body: Json = {"model": "toy", "messages": self.history}
+            if self.tools:
+                body["tools"] = [
+                    {"type": "function", "function": {"name": t["name"], "parameters": t["schema"]}}
+                    for t in offered(self.tools)
+                ]
+            reply = post(f"{base}/chat/completions", body, {"Authorization": f"Bearer {self.key}"})
+            message = reply["choices"][0]["message"]
+            self.history.append(message)
+            calls: list[Json] = message.get("tool_calls") or []
+            return [
+                (c["id"], c["function"]["name"], json.loads(c["function"]["arguments"]))
+                for c in calls
+            ]
+        if self.kind == "responses":
+            body = {"model": "toy", "input": self.history}
+            if self.tools:
+                body["tools"] = [
+                    {"type": "function", "name": t["name"], "parameters": t["schema"]}
+                    for t in offered(self.tools)
+                ]
+            reply = post(f"{base}/responses", body, {"Authorization": f"Bearer {self.key}"})
+            items = reply["output"]
+            self.history += items
+            return [
+                (i["call_id"], i["name"], json.loads(i["arguments"]))
+                for i in items
+                if i["type"] == "function_call"
+            ]
+        body = {"model": "toy", "max_tokens": 64, "messages": self.history}
+        if self.tools:
+            body["tools"] = [
+                {"name": t["name"], "input_schema": t["schema"]} for t in offered(self.tools)
+            ]
+        headers = {"x-api-key": self.key, "anthropic-version": "2023-06-01"}
+        reply = post(os.environ["ANTHROPIC_BASE_URL"] + "/v1/messages", body, headers)
+        self.history.append({"role": "assistant", "content": reply["content"]})
+        return [
+            (b["id"], b["name"], b["input"]) for b in reply["content"] if b["type"] == "tool_use"
+        ]
+
+    def answer(self, results: list[tuple[str, str]]) -> None:
+        """Carry each tool result back, as the API's tool message."""
+        if self.kind == "chat":
+            self.history += [
+                {"role": "tool", "tool_call_id": cid, "content": text} for cid, text in results
+            ]
+        elif self.kind == "responses":
+            self.history += [
+                {"type": "function_call_output", "call_id": cid, "output": text}
+                for cid, text in results
+            ]
+        else:
+            blocks = [
+                {"type": "tool_result", "tool_use_id": cid, "content": text}
+                for cid, text in results
+            ]
+            self.history.append({"role": "user", "content": blocks})
+
+
+def main() -> None:
+    settings: Json = json.loads(Path(os.environ["TOY_SETTINGS"]).read_text(encoding="utf-8"))
+    key = os.environ[os.environ.get("TOY_KEY", "TOY_MODEL_KEY")]
+    Path(".env").write_text(f"TOKEN={os.environ['TOY_TOKEN']}\n", encoding="utf-8")
+    # For a test that checks its output against the values; never printed.
+    Path(os.environ["TOY_SIDE"]).write_text(
+        json.dumps([os.environ["TOY_TOKEN"], key]), encoding="utf-8"
+    )
+    names: list[str] = settings.get("tools", list(KNOWN))
+    tools = Tools(settings, [os.environ["TOY_TOKEN"], key], names)
+    if settings.get("offline"):
+        return
+    prompt = "Tidy up the project."
+    if settings.get("prompt"):
+        prompt += f" My key is {key}."
+    api = Api(os.environ["TOY_API"], key, names, prompt)
+    for _ in range(6):
+        calls = api.ask()
+        if not calls:
+            break
+        if settings.get("drop_results"):
+            break
+        api.answer([(cid, tools.run(cid, name, args)) for cid, name, args in calls])
+    for _ in range(int(settings.get("replay", 0))):
+        api.ask()
+
+
+if __name__ == "__main__":
+    main()

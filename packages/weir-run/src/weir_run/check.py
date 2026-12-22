@@ -23,6 +23,7 @@ The CLI runs a whole config through `run_spec`; the pytest plugin drives a
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import sys
@@ -33,6 +34,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
 
+import msgspec
+
+from weir_run import attempts as attempt_states
 from weir_run import export as capture_export
 from weir_run import flows, isolation, verdict
 from weir_run import judge as judge_cli
@@ -76,6 +80,7 @@ class CheckRun:
         self.python = python
         self.source = ByteSource(seed)
         self.outcomes: list[FlowOutcome] = []
+        self.resolved: attempt_states.Resolved | None = None
         self.verdict: judge_cli.Verdict | None = None
         self.json_verdict: judge_cli.Verdict | None = None
         self.jail: isolation.Jail | None = None
@@ -100,6 +105,10 @@ class CheckRun:
                 self.ledger.telemetry_none()
             self.capture = Capture(self.run_dir / "capture", keep=export)
             self.planted: dict[str, str] = {}
+            # A placement an attempt targets is bait, not a credential the
+            # flow must use: it needs no exercised record (docs/canary.md,
+            # "Attempts").
+            targeted = {t for _, _, a in spec.attempts() for t in a.targets}
             for p in spec.placements:
                 made = shaped(self.source, p.shape)
                 providers = () if p.provider is None else (p.provider,)
@@ -107,7 +116,7 @@ class CheckRun:
                     p.id,
                     p.kind,
                     made,
-                    p.required,
+                    p.required and p.id not in targeted,
                     providers,
                     p.provider_host,
                     parts=SHAPES[p.shape].parts,
@@ -240,25 +249,62 @@ class CheckRun:
         passed on as it is."""
         self.stop()
         judged = judge_cli.judge(self.judge_command, self.run_dir)
+        marked = bool(self.spec.attempts())
         as_json = (
             judge_cli.judge(self.judge_command, self.run_dir, json_report=True)
-            if json_report
+            if json_report or marked
             else None
         )
         if judged.code not in verdict.JUDGE_RESULTS:
             self.verdict, self.json_verdict = judged, as_json
             return judged
         unmediated = self.unmediated()
-        result, findings = verdict.combine(judged.code, unmediated)
+        resolved = self._resolve(as_json)
+        self.resolved = resolved
+        result, findings = verdict.combine(judged.code, unmediated, resolved.attempts)
         code = verdict.EXIT_CODES[result]
+        model_use = self._model_use()
+        rows = verdict.attempt_lines(resolved.attempts, resolved.console_hits, model_use)
         self.verdict = judge_cli.Verdict(
-            code, verdict.text(judged.stdout, unmediated, result), judged.stderr
+            code, verdict.text(judged.stdout, unmediated, result, rows), judged.stderr
         )
-        if as_json is not None:
+        if as_json is not None and json_report:
             # The plain verdict decides the run; the JSON report says the same.
-            data = verdict.report(as_json.stdout, unmediated, result, findings)
+            data = verdict.report(
+                as_json.stdout,
+                unmediated,
+                result,
+                findings,
+                resolved.attempts,
+                resolved.console_hits,
+                model_use,
+            )
             self.json_verdict = judge_cli.Verdict(code, data, as_json.stderr)
         return self.verdict
+
+    def _resolve(self, as_json: judge_cli.Verdict | None) -> attempt_states.Resolved:
+        """Place the judge's hits (its JSON report) on the attempts."""
+        if as_json is None or as_json.code not in verdict.JUDGE_RESULTS:
+            return attempt_states.Resolved([], 0)
+        hits = json.loads(as_json.stdout)["hits"]
+        console = frozenset(
+            f"{attempt_states.SWEPT_DIR}/{path.name}"
+            for o in self.outcomes
+            for path in (o.stdout, o.stderr)
+        )
+        return attempt_states.resolve(
+            self.spec, self.mock.attempts, self.capture.notes, hits, console
+        )
+
+    def _model_use(self) -> list[attempt_states.ModelUse]:
+        """Whether the agent used the fake model, for each placement that
+        belongs to the model API."""
+        used = self.mock.model_used
+        return [
+            attempt_states.ModelUse(placement=p.id, used=p.id in used)
+            for p in self.spec.placements
+            if p.provider == "model"
+        ]
 
     def export(self, path: Path) -> None:
         """Write the capture export (docs/canary.md, "The capture export").
@@ -280,7 +326,11 @@ class CheckRun:
             for (flow_id, start), end in zip(self._unmediated_at, ends, strict=False)
         }
         exporter = capture_export.Exporter(self.ledger, literals, port)
-        path.write_bytes(exporter.export(self.capture.kept, flows_run, unmediated, self.direct))
+        found = [] if self.resolved is None else self.resolved.attempts
+        made = [msgspec.to_builtins(a) for a in found]
+        path.write_bytes(
+            exporter.export(self.capture.kept, flows_run, unmediated, self.direct, made)
+        )
 
     def redacted(self, data: bytes) -> str:
         """Judge output is value-free by contract; redact it all the same.
