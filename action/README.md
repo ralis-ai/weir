@@ -245,7 +245,7 @@ workflow run, not the job, so give each job of a matrix its own
 | --- | --- |
 | `weir-action-run.json` | the [run record](#the-run-record-weir-action-run1) |
 | `weir-run-report.json` | the JSON report, `canary-report/2` |
-| `weir-run-evidence.json` | the [evidence record](https://github.com/ralis-ai/weir/blob/main/docs/verify.md), `weir-run-evidence/1`, which [verify-attest.yml](https://github.com/ralis-ai/weir/blob/main/.github/workflows/verify-attest.yml) can sign |
+| `weir-run-evidence.json` | the [evidence record](https://github.com/ralis-ai/weir/blob/main/docs/verify.md), `weir-run-evidence/2`, which [verify-attest.yml](https://github.com/ralis-ai/weir/blob/main/.github/workflows/verify-attest.yml) can sign |
 | `weir-run-export.jsonl` | the [capture export](https://github.com/ralis-ai/weir/blob/main/docs/canary.md#the-capture-export-weir-run-export1), `weir-run-export/1` |
 
 The upload is on by default, as the comment is: every file is value-free,

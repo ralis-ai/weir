@@ -26,13 +26,14 @@ import yaml
 from _forms import forms, windows
 from click.testing import CliRunner, Result
 
-from weir_run import cli, evidence, isolation
+from weir_run import cli, evidence, evidence_run_v1, isolation
 from weir_run import judge as judge_cli
 
 TESTS = Path(__file__).parent
 ROOT = TESTS.parents[2]
 ARTIFACTS = TESTS.parent / "schema_artifacts"
-SCHEMA_FILE = ARTIFACTS / "weir-run-evidence.v1.schema.json"
+SCHEMA_FILE = ARTIFACTS / "weir-run-evidence.v2.schema.json"
+V1_SCHEMA_FILE = ARTIFACTS / "weir-run-evidence.v1.schema.json"
 VERIFY_SCHEMA = ARTIFACTS / "weir-verify-evidence.v2.schema.json"
 RUN_REPORT_SCHEMA = ARTIFACTS / "canary-report.v2.schema.json"
 JUDGE_SCHEMA = ROOT / "packages" / "weir" / "schema_artifacts" / "canary-report.v1.schema.json"
@@ -424,9 +425,26 @@ def test_a_judge_reason_the_run_does_not_know_is_incomplete(
 def test_the_committed_schema_is_generated_from_the_record() -> None:
     generated = json.dumps(msgspec.json.schema(evidence.RunEvidence), indent=2, sort_keys=True)
     assert SCHEMA_FILE.read_text(encoding="utf-8") == generated + "\n", (
-        "schema_artifacts/weir-run-evidence.v1.schema.json is stale - regenerate it with json.dumps"
+        "schema_artifacts/weir-run-evidence.v2.schema.json is stale - regenerate it with json.dumps"
         "(msgspec.json.schema(weir_run.evidence.RunEvidence), indent=2, sort_keys=True)"
     )
+
+
+def test_the_v1_schema_still_describes_the_record_weir_run_0_5_0_wrote() -> None:
+    """A published schema never changes (docs/verify.md): v1 stays the file
+    weir-run 0.5.0 shipped, and a v1 record is still accepted."""
+    generated = json.dumps(
+        msgspec.json.schema(evidence_run_v1.RunEvidence), indent=2, sort_keys=True
+    )
+    assert V1_SCHEMA_FILE.read_text(encoding="utf-8") == generated + "\n"
+    assert "telemetry" not in _defs(V1_SCHEMA_FILE)["RunEvidence"]["properties"]
+
+
+def test_a_v1_record_is_still_loaded_and_signs_as_before(tmp_path: Path) -> None:
+    old = _record("clean")
+    del old["telemetry"]
+    old["schema"] = "weir-run-evidence/1"
+    assert _checked_predicate(tmp_path, old)["result"] == "PASSED"
 
 
 def test_every_object_in_the_committed_schema_refuses_other_fields() -> None:
@@ -476,6 +494,7 @@ def _record(verdict: str) -> dict[str, Any]:
         "image_digest": DIGEST,
         "verdict": verdict,
         "findings": findings,
+        "telemetry": "checked",
         "placements": [placement, optional],
         "flows": [flow],
         "incomplete": incomplete,
@@ -518,6 +537,8 @@ SWAPPED = {"id": "env.APP_KEY", "required": True, "state": "exercised", "hits": 
 OPTIONAL_LEAKED = {"id": "env.OPTIONAL_KEY", "required": False, "state": "leaked", "hits": 0}
 NOT_ISSUED = {"type": "unmediated-tool-call", "reason": "not_issued", "count": 1}
 MISMATCH = {"type": "unmediated-tool-call", "reason": "tool_mismatch", "count": 1}
+EMPTY = {"reason": "empty_capture", "count": 1}
+SENT = {"reason": "declared_telemetry_sent", "count": 1}
 
 
 @pytest.mark.parametrize(
@@ -560,7 +581,11 @@ MISMATCH = {"type": "unmediated-tool-call", "reason": "tool_mismatch", "count": 
         ("clean", {"flows": [{"id": "x" * 129, "status": "ok"}]}),
         ("clean", {"flows": [{"id": "main flow", "status": "ok"}]}),
         ("clean", {"tools": [{"name": "-weir-run", "version": "1.0.0"}]}),
-        ("clean", {"schema": "weir-run-evidence/2"}),
+        ("clean", {"schema": "weir-run-evidence/3"}),
+        # a scope the incomplete reasons contradict (docs/canary.md, "Declared scope")
+        ("incomplete", {"telemetry": "declared_none", "incomplete": [EMPTY]}),
+        ("incomplete", {"telemetry": "checked", "incomplete": [SENT]}),
+        ("clean", {"telemetry": "unknown"}),
     ],
 )
 def test_a_record_that_breaks_its_schema_or_contradicts_itself_is_refused(

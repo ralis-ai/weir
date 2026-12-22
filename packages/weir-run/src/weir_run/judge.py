@@ -54,9 +54,11 @@ def resolve(explicit: str | None = None) -> list[str]:
     return [found]
 
 
-def check_available(command: Sequence[str]) -> None:
+def check_available(command: Sequence[str], *, declares_no_telemetry: bool = False) -> None:
     """Fail before any flow runs when this weir has no canary judge, or one
-    that cannot judge the request capture."""
+    that cannot judge the request capture, or, when the run declares that
+    its flows send no telemetry, one that does not know the declaration: it
+    would reject the ledger, or never print the scope."""
     try:
         done = subprocess.run(
             [*command, "canary", "judge", "--help"],
@@ -76,6 +78,14 @@ def check_available(command: Sequence[str]) -> None:
         raise SpecError(
             "this weir's `weir canary judge` cannot judge outbound requests (no --requests);"
             " install a weir-scan release that ships it"
+        )
+    # click re-wraps the help text, so compare it as words.
+    if declares_no_telemetry and b"declares that the flows send no telemetry" not in b" ".join(
+        done.stdout.split()
+    ):
+        raise SpecError(
+            "this weir's `weir canary judge` does not know a declared no-telemetry scope"
+            ' (telemetry = "none"); install a weir-scan release that ships it'
         )
 
 

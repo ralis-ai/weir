@@ -112,7 +112,7 @@ def run_command(
         if target is not None and target.is_dir():
             raise SpecError(f"export {target}: is a directory")
         command = judge_cli.resolve(weir_path)
-        judge_cli.check_available(command)
+        judge_cli.check_available(command, declares_no_telemetry=spec.declares_no_telemetry)
         record = None
         if evidence_path is not None:
             record = _run_record(evidence_path, command, config_path, image_digest)

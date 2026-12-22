@@ -292,6 +292,7 @@
     },
     "IncompleteReason": {
       "enum": [
+        "declared_telemetry_sent",
         "direct_connection",
         "empty_capture",
         "flow_not_ok",
@@ -440,6 +441,12 @@
           "enum": [
             "canary-report/1"
           ]
+        },
+        "telemetry": {
+          "enum": [
+            "checked",
+            "declared_none"
+          ]
         }
       },
       "required": [
@@ -453,7 +460,8 @@
         "blocked",
         "incomplete",
         "coverage",
-        "network"
+        "network",
+        "telemetry"
       ],
       "title": "Report",
       "type": "object"

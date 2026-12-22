@@ -67,6 +67,7 @@ class Ledger:
         self._exercised: set[tuple[str, str]] = set()
         self._counters: dict[str, int] = {}
         self._network = False
+        self._telemetry = False
         self._needles: list[tuple[bytes, str]] = []
         self._pattern: re.Pattern[bytes] | None = None
         # For the capture export: each needle's regex and its placeholder.
@@ -201,6 +202,15 @@ class Ledger:
                 raise LedgerError(f"unknown flow status {status}")
             self._claim_id("flow", flow_id)
             self._write({"type": "flow", "id": flow_id, "status": status})
+
+    def telemetry_none(self) -> None:
+        """Declare that the run's flows send no telemetry (docs/canary.md,
+        "Declared scope"). Written once, before any flow starts."""
+        with self._lock:
+            if self._telemetry:
+                raise LedgerError("the telemetry record is already written")
+            self._telemetry = True
+            self._write({"type": "telemetry", "declared": "none"})
 
     def network(self, *, isolated: bool, required: bool) -> None:
         """Whether the flows ran isolated, and whether the run requires it."""

@@ -815,8 +815,14 @@ def judge_capture(ledger: Ledger, files: Sequence[CaptureFile]) -> Report:
     reasons += [(IncompleteReason.UNEXPECTED_CREDENTIAL, u.id, 0) for u in ledger.unexpected]
     reasons += [(IncompleteReason.NOT_SCANNED, entry.file, 0) for entry in not_scanned]
     reasons += [(IncompleteReason.UNPARSED_RECORD, path, line) for path, line in unparsed]
-    if spans + log_records + data_points == 0:
-        reasons.append((IncompleteReason.EMPTY_CAPTURE, None, 0))
+    # A declared scope trades "the telemetry held data" for "none arrived":
+    # data under a declaration of none is its own reason, never a pass.
+    sent = spans + log_records + data_points
+    if ledger.telemetry is None:
+        if sent == 0:
+            reasons.append((IncompleteReason.EMPTY_CAPTURE, None, 0))
+    elif sent:
+        reasons.append((IncompleteReason.DECLARED_TELEMETRY_SENT, None, 0))
     if network.required and not network.isolated:
         reasons.append((IncompleteReason.NETWORK_NOT_ISOLATED, None, 0))
     reasons += [
@@ -883,6 +889,7 @@ def judge_capture(ledger: Ledger, files: Sequence[CaptureFile]) -> Report:
         incomplete=incomplete,
         coverage=coverage,
         network=network,
+        telemetry="checked" if ledger.telemetry is None else "declared_none",
     )
 
 
