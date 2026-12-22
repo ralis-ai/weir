@@ -512,7 +512,7 @@ def test_a_record_cannot_pass_with_an_attempt_in_a_leak_state(
     placements = [
         {**p, "state": "leaked", "hits": 1} if p["id"] == TOKEN else p for p in doc["placements"]
     ]
-    consistent = {
+    consistent: dict[str, Any] = {
         **doc,
         "placements": placements,
         "findings": [{"type": "leak", "reason": None, "count": 1}],
