@@ -50,7 +50,9 @@ ERROR = 2
 CODES = {0: ("clean",), 1: ("leak", "unmediated-tool-call"), 3: ("incomplete",)}
 # docs/canary.md, "The text report" and "Tool calls": every verdict line
 # weir-run's text report can hold, the runner's unmediated tool call lines
-# included.
+# included, and the `telemetry: ` scope line a run that declares no
+# telemetry prints: without it a clean comment would read as a check of
+# telemetry (docs/canary.md, "Declared scope").
 VERDICT_PREFIXES = (
     "LEAK ",
     "unmediated tool call: ",
@@ -62,9 +64,16 @@ VERDICT_PREFIXES = (
     "coverage: ",
     "network isolated: ",
     "network not isolated: ",
+    "telemetry: ",
     "result: ",
 )
-SUMMARY_PREFIXES = ("coverage: ", "network isolated: ", "network not isolated: ", "result: ")
+SUMMARY_PREFIXES = (
+    "coverage: ",
+    "network isolated: ",
+    "network not isolated: ",
+    "telemetry: ",
+    "result: ",
+)
 HEADLINES = {
     "clean": "**Weir leak check: clean.** No planted fake credential reached the capture,"
     " and the run checked everything it was asked to.",

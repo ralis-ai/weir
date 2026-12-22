@@ -29,6 +29,7 @@ from weir.canary._types import (
     LedgerRecord,
     Network,
     Placement,
+    Telemetry,
     Unexpected,
 )
 
@@ -110,7 +111,7 @@ def _ids(record: LedgerRecord) -> Iterable[str]:
         yield record.placement
     elif isinstance(record, Direct):
         yield record.flow
-    elif not isinstance(record, Network):
+    elif not isinstance(record, (Network, Telemetry)):
         yield record.id
 
 
@@ -163,7 +164,7 @@ def parse_ledger(data: bytes, name: str) -> Ledger:
                     f"ledger {name} line {number}: an id holds {RUN} or more consecutive"
                     " characters of a ledger value"
                 )
-        if isinstance(record, (Exercised, Network, Direct)):
+        if isinstance(record, (Exercised, Network, Telemetry, Direct)):
             continue
         ids = unique.setdefault(type(record), set())
         if record.id in ids:
@@ -188,6 +189,12 @@ def parse_ledger(data: bytes, name: str) -> Ledger:
             if network is not None:
                 raise LedgerError(f"ledger {name} line {number}: a second network record")
             network = record
+    telemetry: Telemetry | None = None
+    for number, record in records:
+        if isinstance(record, Telemetry):
+            if telemetry is not None:
+                raise LedgerError(f"ledger {name} line {number}: a second telemetry record")
+            telemetry = record
     flow_ids = unique.get(Flow, set())
     directs: set[tuple[str, str, str]] = set()
     for number, record in records:
@@ -217,6 +224,7 @@ def parse_ledger(data: bytes, name: str) -> Ledger:
         unexpected=tuple(r for r in by_type if isinstance(r, Unexpected)),
         network=network,
         direct=tuple(r for r in by_type if isinstance(r, Direct)),
+        telemetry=telemetry,
     )
 
 

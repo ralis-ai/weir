@@ -1148,7 +1148,9 @@ def canary_judge_command(
     """Report every placement whose value, or an encoded form of it, appears
     in the capture, or in a request to anything but its own provider. PATHS
     are further files or directories swept for canaries. Prints placement
-    ids, locations and sinks, never a value.
+    ids, locations and sinks, never a value. A ledger `telemetry` record
+    declares that the flows send no telemetry: the telemetry files are then
+    not checked for data (declared none) and the report says so.
 
     Exit 0 clean, 1 leak, 2 unusable input, 3 incomplete."""
     if sample:

@@ -245,7 +245,7 @@ workflow run, not the job, so give each job of a matrix its own
 | --- | --- |
 | `weir-action-run.json` | the [run record](#the-run-record-weir-action-run1) |
 | `weir-run-report.json` | the JSON report, `canary-report/2` |
-| `weir-run-evidence.json` | the [evidence record](https://github.com/ralis-ai/weir/blob/main/docs/verify.md), `weir-run-evidence/1`, which [verify-attest.yml](https://github.com/ralis-ai/weir/blob/main/.github/workflows/verify-attest.yml) can sign |
+| `weir-run-evidence.json` | the [evidence record](https://github.com/ralis-ai/weir/blob/main/docs/verify.md), `weir-run-evidence/2`, which [verify-attest.yml](https://github.com/ralis-ai/weir/blob/main/.github/workflows/verify-attest.yml) can sign |
 | `weir-run-export.jsonl` | the [capture export](https://github.com/ralis-ai/weir/blob/main/docs/canary.md#the-capture-export-weir-run-export1), `weir-run-export/1` |
 
 The upload is on by default, as the comment is: every file is value-free,
@@ -344,10 +344,11 @@ else wrote is never touched, whatever it holds.
 It shows the result, then the report's own lines in a code block: each
 `LEAK` line, each `unmediated tool call` line, the not-exercised
 placements, the blocked destinations, the incomplete reasons, and the
-coverage, network and result lines. Only lines of weir-run's text report
+coverage, network, telemetry-scope (`telemetry: not checked (declared
+none)`, only when the config declares no telemetry) and result lines. Only lines of weir-run's text report
 are shown, and they name placements, locations, sinks and tools, never a
 value or a fragment of one. A long report is cut after 60
-lines, the coverage, network and result lines kept, and the job log has the
+lines, the coverage, network, telemetry-scope and result lines kept, and the job log has the
 rest. An error shows weir-run's exit code and no report. The footer names
 the config, the pull request's head commit and the job log. On a
 `pull_request` event GitHub checks out the merge of that head into the base

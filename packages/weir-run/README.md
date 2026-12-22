@@ -99,6 +99,7 @@ relayed debug line reads `debug: search key <canary:env.SEARCH_API_KEY>`.
 
 ```toml
 export = "capture-export.jsonl"   # optional: write the capture export here (see Output)
+telemetry = "none"                # optional: declare that your flows send no telemetry
 
 [mock]
 oauth = true                      # serve the OAuth endpoints (default false)
@@ -432,6 +433,32 @@ default plus `unshare` with `CLONE_NEWUSER|CLONE_NEWNET` and `setns` with
 `--security-opt seccomp=unconfined` also works, but drops every system
 call filter on the container.
 
+### A program that sends no telemetry
+
+By default a run needs at least one span, log record or metric data point
+in the telemetry it captures, and a run with none is incomplete
+(`empty_capture`, exit 3). An agent that sends no telemetry would never
+pass. Put `telemetry = "none"` at the top of the config, beside `export`,
+to declare that none of its flows sends any. The run then:
+
+- has no `empty_capture` reason, and can be clean without telemetry;
+- says so in every result: the text report ends `telemetry: not checked
+  (declared none)` before its result line, the JSON report's `judge`
+  object has `"telemetry": "declared_none"` (`"checked"` otherwise), and
+  the evidence record (`weir-run-evidence/2`) has the same `telemetry`
+  field;
+- still fails everything else: a planted value in the console output, a
+  request to anything but its own provider or any telemetry that does
+  arrive is a leak, a required placement the flow never used (the model
+  call included) or a flow that is not `ok` is incomplete, and telemetry
+  that arrives despite the declaration is incomplete
+  (`declared_telemetry_sent`) until you remove the declaration.
+
+The declaration is your claim about the program; nothing verifies it. It
+needs a weir-scan release that knows it, and `weir-run` stops before any
+flow runs when the one it finds does not. Details:
+[`docs/canary.md`](https://github.com/ralis-ai/weir/blob/main/docs/canary.md#declared-scope).
+
 ## Output
 
 - **stderr:** first, one line for each placement with neither a
@@ -451,7 +478,9 @@ call filter on the container.
   destinations.
 - **stdout:** the judge's text report: one `LEAK` line per hit, the
   not-exercised placements, the blocked destinations, the incomplete
-  reasons, the coverage line, the network line; with the runner's own
+  reasons, the coverage line, the network line and, for a run that
+  declares no telemetry, the `telemetry: not checked (declared none)`
+  line; with the runner's own
   `unmediated tool call` lines before the coverage line, and the run's
   result as the last line. It names placements, locations, sinks and
   tools, never a value or a fragment of one.
@@ -474,7 +503,7 @@ call filter on the container.
   its JSON Schema is
   [`schema_artifacts/weir-run-export.v1.schema.json`](schema_artifacts/weir-run-export.v1.schema.json).
 - `--evidence FILE` also writes a value-free evidence record of the run's
-  verdict (`weir-run-evidence/1`), with the image named by
+  verdict (`weir-run-evidence/2`), with the image named by
   `--image-digest`, which `weir-run predicate` and the signing workflow
   turn into a signed test result; see
   [`docs/verify.md`](https://github.com/ralis-ai/weir/blob/main/docs/verify.md#signing-a-weir-run-run-result).

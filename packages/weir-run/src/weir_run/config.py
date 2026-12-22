@@ -26,7 +26,7 @@ from weir_run.spec import (
     validate,
 )
 
-_TOP = {"mock", "placement", "flow", "export"}
+_TOP = {"mock", "placement", "flow", "export", "telemetry"}
 _MOCK = {"oauth", "model_reply", "tool_calls", "credential_fields", "endpoint"}
 _ENDPOINT = {"id", "credential_fields", "status", "reply", "content_type", "capture", "tool"}
 _PLACEMENT = {"id", "kind", "variable", "shape", "required", "provider", "provider_host"}
@@ -194,11 +194,17 @@ def load(path: Path) -> RunSpec:
     _keys(raw, _TOP, str(path))
     base = path.resolve().parent
     export = _opt_str(raw, "export", str(path))
+    telemetry = _opt_str(raw, "telemetry", str(path))
+    if telemetry not in (None, "none"):
+        raise SpecError(
+            f'{path}: telemetry must be "none" (leave it out when flows send telemetry)'
+        )
     spec = RunSpec(
         placements=tuple(_placement(p) for p in _tables(raw.get("placement", []), "placement")),
         flows=tuple(_flow(f, base) for f in _tables(raw.get("flow", []), "flow")),
         mock=_mock(_table(raw.get("mock", {}), "mock")),
         export=None if export is None else base / export,
+        declares_no_telemetry=telemetry == "none",
     )
     validate(spec)
     return spec

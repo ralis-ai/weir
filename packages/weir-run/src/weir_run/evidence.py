@@ -12,11 +12,17 @@ from typing import Annotated, Any, Literal, get_args
 
 import msgspec
 
-from weir_run import evidence_v1, verdict
+from weir_run import evidence_run_v1, evidence_v1, verdict
+from weir_run.evidence_run_v1 import (
+    Finding,
+    Flow,
+    RunNetwork,
+    RunPlacement,
+    Verdict,
+)
 from weir_run.evidence_v1 import JUDGE_REASONS as JUDGE_REASONS
 from weir_run.evidence_v1 import SINKS as SINKS
 from weir_run.evidence_v1 import (
-    Count,
     Digest,
     ManifestDigest,
     Name,
@@ -27,25 +33,10 @@ from weir_run.evidence_v1 import (
     Tool,
 )
 from weir_run.evidence_v1 import Incomplete as Incomplete
-from weir_run.spec import ID_RE
 
 SCHEMA = "weir-verify-evidence/2"
-RUN_SCHEMA = "weir-run-evidence/1"
+RUN_SCHEMA = "weir-run-evidence/2"
 PREDICATE_TYPE = "https://in-toto.io/attestation/test-result/v0.1"
-# What fails a run (docs/canary.md, "Coverage states"), and why a tool call
-# was unmediated (docs/canary.md, "Tool calls").
-FindingType = Literal["leak", "unmediated-tool-call"]
-FindingReason = Literal["not_issued", "tool_mismatch"]
-Verdict = Literal["clean", "leak", "unmediated-tool-call", "incomplete"]
-
-
-class Finding(Strict):
-    """One finding type, with its reason for an unmediated tool call (null
-    for a leak), and how many: hits for a leak, tool calls otherwise."""
-
-    type: FindingType
-    reason: FindingReason | None
-    count: Annotated[int, msgspec.Meta(ge=1)]
 
 
 class Evidence(Strict):
@@ -66,25 +57,16 @@ class Evidence(Strict):
 # weir-run 0.3.0 wrote.
 type Record = Evidence | evidence_v1.Evidence
 
-# A placement or flow id, by the ledger's id rule (docs/canary.md), which
-# also keeps every value out of it.
-Id = Annotated[str, msgspec.Meta(pattern=f"^{ID_RE.pattern}$")]
-# The judge's reasons (docs/canary.md, "Coverage states"); judge_other
-# stands for one a newer judge gives.
-RunReason = Literal[evidence_v1.JudgeReason, "partial_match", "judge_other"]
+# The judge's reasons (docs/canary.md, "Coverage states"), and the one a
+# declared no-telemetry run adds; judge_other stands for one a newer judge
+# gives.
+RunReason = Literal[
+    evidence_v1.JudgeReason, "partial_match", "declared_telemetry_sent", "judge_other"
+]
 RUN_REASONS: frozenset[str] = frozenset(get_args(RunReason))
-
-
-class RunPlacement(Strict):
-    id: Id
-    required: bool
-    state: Literal["leaked", "exercised", "not_exercised"]
-    hits: Count
-
-
-class Flow(Strict):
-    id: Id
-    status: Literal["ok", "failed", "timeout", "skipped"]
+# What the record says of the run's telemetry: checked, or declared to be
+# none and so not checked (docs/canary.md, "Declared scope").
+TelemetryScope = Literal["checked", "declared_none"]
 
 
 class RunIncomplete(Strict):
@@ -92,29 +74,29 @@ class RunIncomplete(Strict):
     count: Annotated[int, msgspec.Meta(ge=1)]
 
 
-class RunNetwork(Strict):
-    isolated: bool
-    required: bool
-    direct_attempts: Count
-
-
 class RunEvidence(Strict):
-    schema: Literal["weir-run-evidence/1"]
+    schema: Literal["weir-run-evidence/2"]
     tools: list[Tool]
     config_sha256: ManifestDigest
     image_digest: Digest | None
     verdict: Verdict
     findings: list[Finding]
+    telemetry: TelemetryScope
     placements: list[RunPlacement]
     flows: list[Flow]
     incomplete: list[RunIncomplete]
     network: RunNetwork
 
 
-RECORDS: dict[str, type[Record | RunEvidence]] = {
+# A run record `weir-run predicate` loads: the one a run writes, or one
+# weir-run 0.5.0 wrote, which says nothing of its telemetry.
+type RunRecord = RunEvidence | evidence_run_v1.RunEvidence
+
+RECORDS: dict[str, type[Record | RunRecord]] = {
     SCHEMA: Evidence,
     evidence_v1.SCHEMA: evidence_v1.Evidence,
     RUN_SCHEMA: RunEvidence,
+    evidence_run_v1.SCHEMA: evidence_run_v1.RunEvidence,
 }
 
 
@@ -169,7 +151,7 @@ def derive(e: Record) -> Verdict:
     return "clean" if complete else "incomplete"
 
 
-def derive_run(e: RunEvidence) -> Verdict:
+def derive_run(e: RunRecord) -> Verdict:
     """The verdict a run record's fields support, by the run's rules
     (docs/canary.md, "Coverage states" and "Tool calls"): a leak first, then
     an unmediated tool call; clean needs a placement and a flow, every flow
@@ -232,6 +214,8 @@ def run_record(
             "image_digest": image_digest,
             "verdict": doc["result"],
             "findings": findings,
+            # A judge older than the declaration never prints the scope.
+            "telemetry": judged.get("telemetry", "checked"),
             "placements": [
                 {k: p[k] for k in ("id", "required", "state", "hits")} for p in judged["placements"]
             ],
@@ -258,13 +242,20 @@ def encode(e: Evidence | RunEvidence) -> bytes:
     return data
 
 
-def _supported(e: Record | RunEvidence) -> bool:
+def _supported(e: Record | RunRecord) -> bool:
     """Counts, findings and a verdict the record's own fields support."""
-    if isinstance(e, RunEvidence):
+    if isinstance(e, RunEvidence | evidence_run_v1.RunEvidence):
         hits = sum(p.hits for p in e.placements)
+        # An empty capture is a reason only for a run whose telemetry was
+        # checked; data under a declaration of none only for one that
+        # declared it (docs/canary.md, "Declared scope").
+        declared = isinstance(e, RunEvidence) and e.telemetry == "declared_none"
+        reasons = {i.reason for i in e.incomplete}
         return (
             all((p.state == "leaked") == bool(p.hits) for p in e.placements)
             and findings_supported(e.findings, hits)
+            and not (declared and "empty_capture" in reasons)
+            and not (not declared and "declared_telemetry_sent" in reasons)
             and e.verdict == derive_run(e)
         )
     if isinstance(e, Evidence) and not findings_supported(e.findings, sum(s.hits for s in e.sinks)):
@@ -274,7 +265,7 @@ def _supported(e: Record | RunEvidence) -> bool:
     )
 
 
-def load(data: bytes) -> Record | RunEvidence:
+def load(data: bytes) -> Record | RunRecord:
     """A record, strictly, by the schema its `schema` names: sink verdicts
     and placement states that match their counts, findings that match its
     hits (verify v2 and run), and a verdict its fields support. Anything
@@ -296,7 +287,7 @@ def predicate(data: bytes, url: str | None = None) -> dict[str, Any]:
     clean, FAILED for any finding and for incomplete, never WARNED. A v1
     record makes the predicate weir-run 0.3.0 made for it."""
     e = load(data)
-    if isinstance(e, RunEvidence):
+    if isinstance(e, RunEvidence | evidence_run_v1.RunEvidence):
         checked = {"name": "weir-run-config", "digest": {"sha256": e.config_sha256}}
         # An optional placement no flow touched was not tested either way.
         tested = [p for p in e.placements if p.required or p.state != "not_exercised"]

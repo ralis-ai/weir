@@ -134,4 +134,6 @@ def report_lines(report: Report) -> Iterator[str]:
         yield f"network isolated: {len(report.network.direct)} direct connections blocked"
     else:
         yield "network not isolated: direct connections were not observed"
+    if report.telemetry == "declared_none":
+        yield "telemetry: not checked (declared none)"
     yield f"result: {report.result}"

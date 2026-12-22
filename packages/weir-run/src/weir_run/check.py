@@ -96,6 +96,8 @@ class CheckRun:
                 self.not_isolated = str(exc)
             self.ledger = Ledger(self.run_dir / judge_cli.LEDGER, self.source, spec.reserved_ids())
             self.ledger.network(isolated=self.jail is not None, required=require_isolation)
+            if spec.declares_no_telemetry:
+                self.ledger.telemetry_none()
             self.capture = Capture(self.run_dir / "capture", keep=export)
             self.planted: dict[str, str] = {}
             for p in spec.placements:

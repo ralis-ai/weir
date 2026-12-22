@@ -208,6 +208,28 @@
       "title": "Placement",
       "type": "object"
     },
+    "Telemetry": {
+      "additionalProperties": false,
+      "description": "The run's declaration that its flows send no telemetry (docs/canary.md,\n    \"Declared scope\"). At most one. Without it the telemetry files must hold\n    a span, a log record or a metric data point.",
+      "properties": {
+        "declared": {
+          "enum": [
+            "none"
+          ]
+        },
+        "type": {
+          "enum": [
+            "telemetry"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "declared"
+      ],
+      "title": "Telemetry",
+      "type": "object"
+    },
     "Unexpected": {
       "additionalProperties": false,
       "description": "A credential field the mock received that held no needle. Never a value.",
@@ -254,6 +276,9 @@
           "$ref": "#/$defs/Network"
         },
         {
+          "$ref": "#/$defs/Telemetry"
+        },
+        {
           "$ref": "#/$defs/Direct"
         }
       ],
@@ -264,6 +289,7 @@
           "flow": "#/$defs/Flow",
           "network": "#/$defs/Network",
           "placement": "#/$defs/Placement",
+          "telemetry": "#/$defs/Telemetry",
           "unexpected": "#/$defs/Unexpected"
         },
         "propertyName": "type"
