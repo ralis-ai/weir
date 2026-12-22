@@ -164,7 +164,7 @@ weir canary judge --sample [--json]
 | option | meaning |
 | --- | --- |
 | `--ledger` | **Required** unless `--sample`. The canary ledger (`canary-ledger/1`, below). |
-| `--otlp` | **Required** unless `--sample`; repeatable. A telemetry file, or a directory of them: OTLP/JSON export requests, one per line. Only these count toward completeness. |
+| `--otlp` | **Required** unless `--sample`; repeatable. A telemetry file, or a directory of them: OTLP/JSON export requests, one per line. Only these count toward completeness, unless the ledger [declares that the flows send no telemetry](#declared-scope). |
 | `--requests` | Optional; repeatable. A request capture file (`canary-requests/1`, see [The request capture](#the-request-capture-canary-requests1)), or a directory of them: every request the mock received. Judged by the attribution rules there. Never counts toward completeness. |
 | `PATH` | Zero or more further capture files or directories, such as non-OTLP telemetry bodies and each flow's stdout and stderr. They are swept for canaries and never count toward completeness. |
 | `--json` | Print the `canary-report/1` JSON report instead of the text report. |
@@ -525,6 +525,7 @@ one line each.
 | `flow` | `id` | string | the flow's id, an id |
 | | `status` | string | `ok`, `failed` (crashed or exited non-zero), `timeout` or `skipped` |
 | `unexpected` | `id` | string | an id, `unexpected.<endpoint>.<field>#<n>`: a credential field the mock received that held no needle of any ledger value. The record never carries the value |
+| `telemetry` | `declared` | string | `none`: the run declares that its flows send no telemetry ([Declared scope](#declared-scope)). The only value; leave the record out when the flows do send telemetry |
 | `network` | `isolated` | boolean | the flows ran in a network with no route out but loopback ([Network isolation](#network-isolation)) |
 | | `required` | boolean | optional, default `false`: the run is incomplete unless `isolated` |
 | `direct` | `flow` | string | the id of the flow that made the attempt, defined by a `flow` record on any line |
@@ -532,7 +533,8 @@ one line each.
 | | `target` | string | `<address>:<port>` (an IPv6 address in brackets) for `tcp` and `udp`, the name asked for for `dns`; 1 to 260 characters from `[A-Za-z0-9._:[]-]` |
 | | `attempts` | integer | how many times, at least 1 |
 
-A ledger has at most one `network` record. Without one, nothing says the
+A ledger has at most one `telemetry` record and at most one `network`
+record. Without a `network` record, nothing says the
 flows were isolated, so the judge reports them as not isolated. A `direct`
 record is a connection attempt that isolation blocked, so it needs a
 `network` record that says `isolated`, and its flow, protocol and target
@@ -544,10 +546,10 @@ number, never content, when: the file cannot be read; it is readable by
 group or others on a POSIX system; the header is missing or names another
 schema; a line is not a JSON object or does not end in a newline; a record
 has an unknown `type`, an unknown field, a wrong type or an unknown
-`kind`, `evidence` or `status`; an id, provider or provider host breaks
+`kind`, `evidence`, `status` or `declared`; an id, provider or provider host breaks
 its rule; a value repeats
 or is shorter than 16 characters; an `exercised` record names no defined
-placement; a second `network` record; a `direct` record that names no
+placement; a second `telemetry` or `network` record; a `direct` record that names no
 defined flow, repeats another's flow, protocol and target, or appears
 without a `network` record that says `isolated`; or the ledger defines no
 placement. A ledger the judge cannot
@@ -761,7 +763,8 @@ one reason:
 | `unexpected_credential` | the `unexpected` record's id | the mock received a credential field that held no needle of any ledger value |
 | `not_scanned` | the file | a capture file was not scanned (`compressed`, or a `symlink` inside a capture directory) |
 | `unparsed_record` | `<file>:<line>` | a line of a telemetry file is not an OTLP export request, or a line of a request capture file is not a request record or names a body the judge could not search in full (`unread`), or a line of any capture file holds text escaped deeper than [the decoded view](#the-decoded-view) reads |
-| `empty_capture` | none | the telemetry files hold no span, log record or metric data point. Swept files never count, whatever they hold |
+| `empty_capture` | none | the telemetry files hold no span, log record or metric data point, and the ledger has no `telemetry` record. Swept files never count, whatever they hold |
+| `declared_telemetry_sent` | none | the ledger has a `telemetry` record declaring that the flows send none, and the telemetry files hold a span, log record or metric data point. The declaration is wrong or out of date, so the run does not pass on it |
 | `network_not_isolated` | none | the `network` record says `required` and not `isolated`: the run required isolation and did not have it |
 | `partial_match` | `<placement id>=<file>:<line>` | the capture holds a run of 16 or more consecutive characters of the placement's value but not the whole value, where the whole value would be a hit; a run of 16 that another placement's value also holds does not count ([partial matches](#partial-matches)) |
 | `direct_connection` | `<flow>=<protocol>:<target>`, such as `quickstart=tcp:203.0.113.7:443` | a `direct` record: a flow tried to reach a host around the mock. Isolation blocked it, so nothing left, but what it would have sent was never seen |
@@ -770,7 +773,38 @@ Silence is never a clean result: an empty capture, a crashed flow, an
 unaccounted credential, an untouched required placement or a connection
 around the mock fails visibly instead of passing quietly. A blocked
 connection attempt is not a reason: it is listed and counted in the
-coverage.
+coverage. The one silence a run may state in advance is its telemetry
+([Declared scope](#declared-scope)); every other silence still fails.
+
+### Declared scope
+
+A program that sends no telemetry would otherwise read `empty_capture`
+and be incomplete on every run. The run's flows can instead declare that
+they send none, with a `telemetry` record in the ledger (`weir-run`: the
+config's `telemetry = "none"`). The declaration changes exactly one thing:
+
+- **No `empty_capture` reason.** The telemetry files are not checked
+  for completeness, because the run said there is nothing to check.
+- **The scope is printed, always.** The text report says `telemetry: not
+  checked (declared none)` before its result line, the JSON report's
+  `telemetry` field is `declared_none` instead of `checked`, and a
+  `weir-run` evidence record carries the same field, so no report or
+  record of such a run reads as a check of telemetry.
+- **Nothing else is softened.** Every placement is still judged in every
+  place: a planted value in the console output, a request to anything but
+  the placement's own provider or the telemetry that arrived is still a
+  leak. A `required` placement still has to be exercised, so a flow that
+  never called the model is still incomplete, and a flow that is not `ok`,
+  a credential the mock did not account for, an unread record and a
+  connection around the mock are still reasons.
+- **A declaration the capture contradicts does not pass.** If a span, log
+  record or metric data point arrives, the run is incomplete with
+  `declared_telemetry_sent`, and everything in the telemetry is still
+  judged for planted values.
+
+The declaration is the maintainer's claim about their program, not
+something the judge verified: it is printed in every report so a reader
+sees which scope the result covers.
 
 The **result** is `leak` when there is any hit, otherwise `incomplete`
 when any reason above holds, otherwise `clean`. A found leak outranks
@@ -864,8 +898,10 @@ that fails on any nonzero exit fails on it as it does on a leak.
 
 One line per hit, then one line per not-exercised placement, per file not
 scanned, per blocked destination and per incomplete reason, then the
-coverage line, the network line and the result. Every output that reaches
-a verdict carries the coverage and network lines, the clean one included.
+coverage line, the network line, the `telemetry: not checked (declared
+none)` line when the ledger declares that scope, and the result. Every
+output that reaches a verdict carries the coverage and network lines, the
+clean one included.
 
 ```text
 LEAK code.search_client.api_key file=capture/otlp.jsonl:4 signal=traces span="execute_tool fetch" at=events[0].attributes.http.request.header.authorization form=base64
@@ -896,6 +932,8 @@ Precisely:
   `, <Q> requests (<X> refused, <C> blocked connections)`.
 - `network isolated: <D> direct connections blocked`, `<D>` the number of
   `direct` records, or `network not isolated: direct connections were not observed`.
+- `telemetry: not checked (declared none)`, only when the ledger has a
+  `telemetry` record ([Declared scope](#declared-scope)).
 - `result: clean|leak|incomplete`
 
 A run with a request capture reads like this (an excerpt):
@@ -930,9 +968,10 @@ the text report:
 | `flows` | array | `{id, status}` |
 | `not_scanned` | array | `{file, reason}`; reason `compressed` or `symlink` |
 | `blocked` | array | `{kind, host, port, count}`: one per blocked destination; `kind` is `connection` (`connect` records) or `request` (`refused` records), `host` printed under the printing rule, `count` the number of records |
-| `incomplete` | array | `{reason, subject}`; `subject` is null for `empty_capture` |
+| `incomplete` | array | `{reason, subject}`; `subject` is null for `empty_capture` and `declared_telemetry_sent` |
 | `coverage` | object | `placements`, `leaked`, `exercised`, `not_exercised`, `required`, `flows`, `flows_ok`, `files`, `files_not_scanned`, `spans`, `log_records`, `metric_data_points`, `unparsed_records`, `strings`, `bytes`, `request_files`, `requests`, `requests_refused`, `connections_blocked` |
 | `network` | object | `isolated`, `required`, `direct`: the `network` record's two flags, `false` without one, and one `{flow, protocol, target, attempts}` per `direct` record, sorted by flow, protocol and target; `target` printed under the capture-text rule |
+| `telemetry` | string | `checked`, or `declared_none` when the ledger has a `telemetry` record ([Declared scope](#declared-scope)) |
 
 A hit:
 
@@ -993,7 +1032,9 @@ contract:
    is never printed either; a host, `direct` target or unmocked request
    it prints from its own records follows "Printing capture-derived
    text", judged on the whole value and in either letter case;
-6. writes one `network` record saying whether the flows ran isolated, and
+6. writes one `telemetry` record when the program's flows are declared to
+   send no telemetry, and says so in every report and record it makes;
+   writes one `network` record saying whether the flows ran isolated, and
    whether the run requires it, and one `direct` record per distinct
    connection attempt isolation blocked;
 7. exits with the run's verdict ([Exit codes](#exit-codes)), and deletes

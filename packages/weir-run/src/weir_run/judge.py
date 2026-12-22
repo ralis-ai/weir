@@ -9,6 +9,7 @@ variable, and none of the job's secrets need to reach it.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -54,9 +55,11 @@ def resolve(explicit: str | None = None) -> list[str]:
     return [found]
 
 
-def check_available(command: Sequence[str]) -> None:
+def check_available(command: Sequence[str], *, declares_no_telemetry: bool = False) -> None:
     """Fail before any flow runs when this weir has no canary judge, or one
-    that cannot judge the request capture."""
+    that cannot judge the request capture, or, when the run declares that
+    its flows send no telemetry, one that does not know the declaration: it
+    would reject the ledger, or never print the scope."""
     try:
         done = subprocess.run(
             [*command, "canary", "judge", "--help"],
@@ -77,6 +80,29 @@ def check_available(command: Sequence[str]) -> None:
             "this weir's `weir canary judge` cannot judge outbound requests (no --requests);"
             " install a weir-scan release that ships it"
         )
+    if declares_no_telemetry and not _reports_telemetry_scope(command):
+        raise SpecError(
+            "this weir's `weir canary judge` does not know a declared no-telemetry scope"
+            ' (telemetry = "none"); install a weir-scan release that ships it'
+        )
+
+
+def _reports_telemetry_scope(command: Sequence[str]) -> bool:
+    """Whether the judge's JSON report has the `telemetry` field
+    (docs/canary.md, "The JSON report"), read from its bundled sample, which
+    exits 1 (a leak) and needs no input."""
+    try:
+        done = subprocess.run(
+            [*command, "canary", "judge", "--sample", "--json"],
+            env=_environment(),
+            capture_output=True,
+            timeout=JUDGE_TIMEOUT_SECONDS,
+            check=False,
+        )
+        report = json.loads(done.stdout)
+    except (OSError, ValueError):
+        return False
+    return isinstance(report, dict) and "telemetry" in report
 
 
 def judge(command: Sequence[str], run_dir: Path, *, json_report: bool = False) -> Verdict:

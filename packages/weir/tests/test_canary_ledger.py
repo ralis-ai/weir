@@ -98,6 +98,26 @@ _CASES: list[tuple[str, str, int | None]] = [
         4,
     ),
     ("network without isolated", _lines(_GOOD, {"type": "network"}), 3),
+    (
+        "a second telemetry record",
+        _lines(
+            _GOOD,
+            {"type": "telemetry", "declared": "none"},
+            {"type": "telemetry", "declared": "none"},
+        ),
+        4,
+    ),
+    (
+        "telemetry declared as something else",
+        _lines(_GOOD, {"type": "telemetry", "declared": _MARK}),
+        3,
+    ),
+    ("telemetry without declared", _lines(_GOOD, {"type": "telemetry"}), 3),
+    (
+        "telemetry with another field",
+        _lines(_GOOD, {"type": "telemetry", "declared": "none", _MARK: 1}),
+        3,
+    ),
     ("unknown network field", _lines(_GOOD, {"type": "network", "isolated": True, _MARK: 1}), 3),
     (
         "direct without a network record",

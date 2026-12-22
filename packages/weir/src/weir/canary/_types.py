@@ -91,6 +91,14 @@ class Network(msgspec.Struct, tag_field="type", tag="network", forbid_unknown_fi
     required: bool = False
 
 
+class Telemetry(msgspec.Struct, tag_field="type", tag="telemetry", forbid_unknown_fields=True):
+    """The run's declaration that its flows send no telemetry (docs/canary.md,
+    "Declared scope"). At most one. Without it the telemetry files must hold
+    a span, a log record or a metric data point."""
+
+    declared: Literal["none"]
+
+
 class Direct(msgspec.Struct, tag_field="type", tag="direct", forbid_unknown_fields=True):
     """A connection a flow tried to open around the mock, blocked by
     isolation. Never content: a protocol, a target and a count."""
@@ -101,13 +109,14 @@ class Direct(msgspec.Struct, tag_field="type", tag="direct", forbid_unknown_fiel
     attempts: Annotated[int, msgspec.Meta(ge=1)]
 
 
-LedgerRecord = Placement | Exercised | Flow | Unexpected | Network | Direct
+LedgerRecord = Placement | Exercised | Flow | Unexpected | Network | Telemetry | Direct
 RECORD_TYPES: tuple[type[LedgerRecord], ...] = (
     Placement,
     Exercised,
     Flow,
     Unexpected,
     Network,
+    Telemetry,
     Direct,
 )
 
@@ -151,6 +160,9 @@ class Ledger(msgspec.Struct, frozen=True):
     # were isolated, so they were not.
     network: Network | None
     direct: tuple[Direct, ...]
+    # None when the ledger has no telemetry record: the telemetry files are
+    # checked and must hold data.
+    telemetry: Telemetry | None = None
 
 
 class Form(enum.StrEnum):
@@ -206,6 +218,7 @@ class IncompleteReason(enum.StrEnum):
     NOT_SCANNED = "not_scanned"
     UNPARSED_RECORD = "unparsed_record"
     EMPTY_CAPTURE = "empty_capture"
+    DECLARED_TELEMETRY_SENT = "declared_telemetry_sent"
     NETWORK_NOT_ISOLATED = "network_not_isolated"
     DIRECT_CONNECTION = "direct_connection"
     PARTIAL_MATCH = "partial_match"
@@ -294,6 +307,9 @@ class NetworkState(msgspec.Struct, frozen=True):
     direct: list[DirectEntry]
 
 
+TelemetryScope = Literal["checked", "declared_none"]
+
+
 class Report(msgspec.Struct, frozen=True):
     """canary-report/1: what `weir canary judge --json` prints."""
 
@@ -308,6 +324,9 @@ class Report(msgspec.Struct, frozen=True):
     incomplete: list[Incomplete]
     coverage: Coverage
     network: NetworkState
+    # What the run says about its telemetry: `checked`, or `declared_none`
+    # (the ledger declared the flows send none, so it is not checked).
+    telemetry: TelemetryScope
 
 
 def ledger_json_schema() -> dict[str, object]:

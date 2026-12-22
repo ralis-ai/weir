@@ -39,6 +39,7 @@ from weir.canary import (
     Report,
     Request,
     State,
+    Telemetry,
     Unexpected,
 )
 
@@ -112,6 +113,7 @@ def test_ledger_record_fields_match_the_contract_table() -> None:
         "exercised": Exercised,
         "flow": Flow,
         "unexpected": Unexpected,
+        "telemetry": Telemetry,
         "network": Network,
         "direct": Direct,
     }
@@ -128,6 +130,8 @@ def test_ledger_enumerations_match_the_contract_table() -> None:
     assert set(_ticked(rows["evidence"])) == _literal_args(Exercised, "evidence")
     assert set(_ticked(rows["flow.status"])) == _literal_args(Flow, "status")
     assert set(_ticked(rows["direct.protocol"])) == _literal_args(Direct, "protocol")
+    declared = dict(_ledger_rows()["telemetry"])["declared"]
+    assert set(_ticked(declared)) == _literal_args(Telemetry, "declared")
 
 
 def test_coverage_states_and_incomplete_reasons_match_the_contract() -> None:

@@ -150,20 +150,24 @@ could not be isolated can still be clean, as the judge rules.
 
 A run has many placements of several kinds and its own flows, where verify
 has one placement, a target and four fixed sinks, so the run record is its
-own schema, `weir-run-evidence/1`; both verify schemas are unchanged. It is
+own schema, `weir-run-evidence/2`; both verify schemas are unchanged.
+`weir-run-evidence/1`, which weir-run 0.5.0 wrote, lacks the
+`telemetry` field below and the `declared_telemetry_sent` reason; its schema is unchanged and `weir-run predicate`
+still loads it. The run record is
 as stable a contract, with the same rules: its JSON Schema is
-[`packages/weir-run/schema_artifacts/weir-run-evidence.v1.schema.json`](../packages/weir-run/schema_artifacts/weir-run-evidence.v1.schema.json),
+[`packages/weir-run/schema_artifacts/weir-run-evidence.v2.schema.json`](../packages/weir-run/schema_artifacts/weir-run-evidence.v2.schema.json),
 generated from the record's structs and drift-tested, with
 `additionalProperties: false` on every object.
 
 | field | type | meaning |
 | --- | --- | --- |
-| `schema` | string | `"weir-run-evidence/1"` |
+| `schema` | string | `"weir-run-evidence/2"` |
 | `tools` | array | `{name, version}` for `weir-run` and `weir-scan`, when its version was read |
 | `config_sha256` | string | SHA-256 of the config file's bytes |
 | `image_digest` | string or null | `sha256:<64 hex>` from `--image-digest` |
 | `verdict` | string | `clean`, `leak`, `unmediated-tool-call` or `incomplete`: the run's result |
 | `findings` | array | `{type, reason, count}`, as in verify's record: one `leak` entry when the judge found a hit, `reason` null and `count` the hits; one `unmediated-tool-call` entry per reason, `count` the tool calls ([canary.md](canary.md#tool-calls)). Empty when the verdict is `clean` or `incomplete` |
+| `telemetry` | string | `checked`, or `declared_none` when the config declares that the flows send no telemetry, so the telemetry was not checked ([canary.md](canary.md#declared-scope)). A `declared_none` record never lists `empty_capture`; `declared_telemetry_sent` only a `declared_none` record does |
 | `placements` | array | `{id, required, state, hits}`, from the judge's report; `id` by the ledger's id rule, `^[A-Za-z0-9._:#/-]{1,128}$` |
 | `flows` | array | `{id, status}`; `status` is `ok`, `failed`, `timeout` or `skipped` |
 | `incomplete` | array | `{reason, count}`, by the judge's reason ([canary.md](canary.md#coverage-states)), or `judge_other` for one this weir-run does not know |

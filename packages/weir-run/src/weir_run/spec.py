@@ -206,6 +206,9 @@ class RunSpec:
     mock: MockSpec = MockSpec()
     # Where to write the capture export (docs/canary.md, "The capture export").
     export: Path | None = None
+    # True when the config declares that its flows send no telemetry
+    # (docs/canary.md, "Declared scope").
+    declares_no_telemetry: bool = False
 
     def reserved_ids(self) -> list[str]:
         """Every id the run will print, or the stem of one it mints later."""

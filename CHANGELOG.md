@@ -3,6 +3,27 @@
 ## [Unreleased]
 
 ### Added
+- **A flow that sends no telemetry can say so and get a clean verdict**
+  (`weir-scan`, `weir-run`, the GitHub Action). A canary run used to be
+  incomplete (exit 3, `empty_capture`) whenever the telemetry held no span, log record or
+  metric data point, so an agent that sends none could never pass. Put
+  `telemetry = "none"` at the top of the `weir-run` config, or write a
+  `{"type": "telemetry", "declared": "none"}` ledger record, and the run
+  has no `empty_capture` reason. The scope is printed every time: the text
+  report ends `telemetry: not checked (declared none)` before its result
+  line (the Action's pull request comment and step summary keep it), the JSON report has `"telemetry": "declared_none"` (`"checked"`
+  otherwise), and the run's evidence record carries the same field. Nothing
+  else is softened: a planted value in the console output or in a request
+  to anything but its own provider is still a leak, a required placement
+  the flow never used (the model call included) or a flow that is not `ok`
+  is still incomplete, and telemetry that arrives despite the declaration
+  is incomplete with a new reason, `declared_telemetry_sent`. `weir-run`
+  refuses a declaration, before any flow runs, when the weir-scan it finds
+  does not know it. **The run evidence record is now
+  `weir-run-evidence/2`**, which adds the required `telemetry` field and
+  the `declared_telemetry_sent` reason; `weir-run-evidence/1` and its schema
+  are unchanged and `weir-run predicate` still loads a v1 record
+  ([docs/canary.md](docs/canary.md#declared-scope)).
 - **The GitHub Action runs on a schedule and whenever your agent's model,
   prompts, tools or dependencies change** (action). The action README
   has a workflow for `schedule`, `workflow_dispatch` and `push` with

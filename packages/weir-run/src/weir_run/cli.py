@@ -79,7 +79,7 @@ def main() -> None:
     "--evidence",
     "evidence_path",
     type=click.Path(path_type=Path, dir_okay=False),
-    help="Also write the evidence record (weir-run-evidence/1) here, for signing.",
+    help="Also write the evidence record (weir-run-evidence/2) here, for signing.",
 )
 @click.option(
     "--image-digest",
@@ -112,7 +112,7 @@ def run_command(
         if target is not None and target.is_dir():
             raise SpecError(f"export {target}: is a directory")
         command = judge_cli.resolve(weir_path)
-        judge_cli.check_available(command)
+        judge_cli.check_available(command, declares_no_telemetry=spec.declares_no_telemetry)
         record = None
         if evidence_path is not None:
             record = _run_record(evidence_path, command, config_path, image_digest)
@@ -253,8 +253,8 @@ def verify_command(
 def predicate_command(evidence_path: Path, url: str | None) -> None:
     """Print the in-toto test-result predicate for an evidence record
     (weir-verify-evidence/2, or /1 as weir-run 0.3.0 wrote it, or
-    weir-run-evidence/1): PASSED for clean, FAILED for a finding or
-    incomplete. A record that breaks its
+    weir-run-evidence/2, or /1 as weir-run 0.5.0 wrote it): PASSED for
+    clean, FAILED for a finding or incomplete. A record that breaks its
     schema, or whose verdict its fields do not support, is refused (exit 2)."""
     try:
         doc = evidence.predicate(evidence_path.read_bytes(), url)
