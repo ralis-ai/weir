@@ -3,6 +3,26 @@
 ## [Unreleased]
 
 ### Added
+- **Onboarding skills for your coding agent** (`skills/`). Three folders
+  in the Agent Skills format, copied side by side into the folder your
+  coding agent loads skills from. `onboard-core` reads the agent's
+  repository, runs a fit test, sorts every surface it finds (credentials,
+  tools, prompts, documents, fixtures, outbound hosts) into a fixed
+  eight-class risk taxonomy with `path:line` evidence, and opens a pull
+  request. `weir-onboard` drafts `canary.toml` and the Weir Action workflow
+  from that map, runs `weir-run` until no placement reads `not exercised`,
+  and quotes the verdict in the pull request. `onboard-check` is a fixed
+  check with no model that admits or refuses each draft: weir-run's config
+  schema, no credential-shaped value that is not a generated fake, a
+  workflow that never runs on `pull_request_target`, checks out with
+  `persist-credentials: false` and sets `require-isolation: true`, and
+  reach. A class 1 credential's reach is read from weir-run's report; a
+  class 2 or 3 tool's reach needs a trace the team supplies with
+  `--trace FLOW=FILE` (OTLP JSON or a model-call log), and without one it
+  is reported "Not checked" and the result is incomplete. The skills only
+  draft: weir-run's fixed rule gives the verdict, and a person merges.
+  They need weir-run 0.5.0 or later. Install and use:
+  [skills/README.md](skills/README.md).
 - **A flow that sends no telemetry can say so and get a clean verdict**
   (`weir-scan`, `weir-run`, the GitHub Action). A canary run used to be
   incomplete (exit 3, `empty_capture`) whenever the telemetry held no span, log record or

@@ -68,6 +68,22 @@ weir statusline setup         # shows the change, applies it only when you type 
 
 `weir statusline undo` removes it. Linux and macOS. Details: [docs/statusline.md](https://github.com/ralis-ai/weir/blob/main/docs/statusline.md).
 
+## Let your coding agent set it up
+
+The [`skills/`](https://github.com/ralis-ai/weir/tree/main/skills) folder holds onboarding skills, in the [Agent Skills](https://agentskills.io) format. In your agent's repository, your coding agent reads the code, drafts `canary.toml` and the workflow, runs `weir-run` until every planted key is exercised, and opens a pull request for your team to review. The skill only drafts: `weir-run`'s fixed rule gives the verdict, and a person merges.
+
+They need weir-run 0.5.0 or later. Install them by copying the three folders, side by side, into the folder your coding agent loads skills from, here Claude Code's:
+
+```sh
+pip install weir-scan 'weir-run>=0.5.0'
+git clone --depth 1 https://github.com/ralis-ai/weir weir-skills
+mkdir -p ~/.claude/skills
+cp -R weir-skills/skills/onboard-core weir-skills/skills/weir-onboard \
+  weir-skills/skills/onboard-check ~/.claude/skills/
+```
+
+Then ask your coding agent to onboard the repository onto Weir. Other agents, and what a clean or incomplete result means: [skills/README.md](https://github.com/ralis-ai/weir/blob/main/skills/README.md).
+
 ## Why it's different
 
 - **It doesn't guess.** It looks for the exact values it planted, raw or encoded, so a hit is a real leak.
