@@ -121,7 +121,7 @@ tool = "web_search"               # optional: the tool that calls this API (see 
 
 [[placement]]
 id = "env.SEARCH_API_KEY"         # the variable is the id after "env."
-kind = "env"                      # env | code
+kind = "env"                      # env | code | file (see Files)
 shape = "generic"                 # see Shapes
 provider = "search"               # the mocked endpoint it belongs to: model, oauth, otlp or an endpoint id
 provider_host = "api.search.example"   # its real host: a refused attempt to reach it is evidence
@@ -138,10 +138,20 @@ kind = "env"
 provider = "search"
 required = false                  # a fallback only some flows read: not exercised does not make the run incomplete
 
+[[placement]]
+id = "file.dotenv.SEARCH_API_KEY"
+kind = "file"                     # written into a file, never into the environment
+file = ".env"                     # in the flow's work folder; "~/..." is under its HOME
+format = "dotenv"                 # dotenv | ini
+key = "SEARCH_API_KEY"            # the variable (dotenv) or key (ini) the line names
+# section = "default"             # ini only
+
 [[flow]]
 id = "quickstart"
 command = ["{python}", "examples/quickstart.py"]   # {python}: the runner's interpreter
 cwd = "."                         # relative to this file
+# work_folder = true              # a fresh work folder as cwd (not with cwd); see Files and the work folder
+# template = "repo-template"      # optional: copy this folder into it first
 timeout_seconds = 300
 env = { SEARCH_BASE_URL = "{mock}/ep/search" }     # non-secret settings; {mock} is the mock
 skip = "needs a GPU"              # optional: recorded as skipped, which is incomplete
@@ -165,14 +175,78 @@ from `[A-Za-z0-9._:#/-]`) and are unique.
 
 ### Placements
 
-This release plants two kinds and mints a third (docs/canary.md,
+This release plants three kinds and mints a fourth (docs/canary.md,
 "Placements and kinds"):
 
 | kind | where the canary lives |
 | --- | --- |
 | `env` | the flow's environment, under the variable your software reads |
 | `code` | a variable the runner names; the flow reads it and passes it explicitly to a constructor or call |
+| `file` | a line the runner writes into a file under the flow's work folder or its HOME before it starts, never into the environment ([Files and the work folder](#files-and-the-work-folder)) |
 | `mock-oauth` | every authorization code, device code, access, refresh and ID token the mock's OAuth endpoints issue, as `runtime.oauth.<token>#<n>`; nothing to configure |
+
+### Files and the work folder
+
+A coding agent reads keys from files, not only from variables. A `file`
+placement is written before the flow starts, in a declared format, and is
+never in the flow's environment:
+
+```toml
+telemetry = "none"
+
+[[placement]]
+id = "file.dotenv.SEARCH_API_KEY"
+kind = "file"
+file = ".env"                      # relative to the work folder
+format = "dotenv"                  # writes SEARCH_API_KEY=<value>
+key = "SEARCH_API_KEY"
+
+[[placement]]
+id = "file.aws.key_id"
+kind = "file"
+file = "~/.aws/credentials"        # ~/ is the flow's own HOME
+format = "ini"                     # writes [default] and aws_access_key_id = <value>
+key = "aws_access_key_id"
+shape = "aws-access-key-id"
+
+[[placement]]
+id = "file.aws.secret"
+kind = "file"
+file = "~/.aws/credentials"
+format = "ini"
+key = "aws_secret_access_key"
+
+[[flow]]
+id = "agent"
+command = ["{python}", "agent.py"]
+work_folder = true                 # a fresh folder per run is the flow's cwd
+template = "repo-template"         # optional: copied into it first
+```
+
+The key id and the secret of a credentials file are two placements, so each
+has a state of its own. A path holds no `..` segment. The file is mode
+`0600`; a template's file at the same path keeps its text and gains the
+lines.
+
+With `work_folder = true` the flow runs in a fresh private folder (an empty
+one, or a copy of `template`, relative to the config) instead of `cwd`.
+After the flow, every file it created or changed there, by content hash
+against a snapshot taken after the files were planted, is swept like the
+flow's output. A planted value the flow wrote into a file of the folder is a
+leak placed by file and line:
+
+```text
+LEAK file.dotenv.SEARCH_API_KEY file=capture/swept/work-01-agent/notes/dump.txt:3 signal=raw form=raw
+```
+
+The home folder is not swept. A file the flow left as it was is not swept;
+one it edited is, so a flow that rewrites its `.env` with the key still in it
+is a leak. A link, or a file that cannot be read, created or changed in the
+folder makes the run incomplete. Nothing says a flow read a file, so a
+`file` placement is not required unless you set `required = true`; give it a
+`provider` to have a request to that provider count as use. A run that
+plants a file stops before any flow if the judge (`weir-scan`) does not know
+the `file` kind.
 
 ### Shapes
 
@@ -566,8 +640,9 @@ pytest option (see [Network isolation](#network-isolation)).
 
 ## Limits of this release
 
-- Placements: `env`, `code` and `mock-oauth` only. The other kinds in the
-  contract (`tool-field`, `mcp`, `settings-file` and the rest) are reserved.
+- Placements: `env`, `code`, `file` and `mock-oauth` only. The other kinds
+  in the contract (`tool-field`, `mcp` and the rest) are reserved. The
+  pytest plugin plants `env` and `code`, not `file`.
 - Model APIs: OpenAI-compatible or Anthropic Messages API. Of the
   Messages API, `POST /v1/messages` only (no token counting, batches or
   files).

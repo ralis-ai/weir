@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import cast
 
 from weir_run.spec import (
+    DEFAULT_INI_SECTION,
     CredentialField,
     EndpointSpec,
     FlowSpec,
@@ -29,8 +30,31 @@ from weir_run.spec import (
 _TOP = {"mock", "placement", "flow", "export", "telemetry"}
 _MOCK = {"oauth", "model_reply", "tool_calls", "credential_fields", "endpoint"}
 _ENDPOINT = {"id", "credential_fields", "status", "reply", "content_type", "capture", "tool"}
-_PLACEMENT = {"id", "kind", "variable", "shape", "required", "provider", "provider_host"}
-_FLOW = {"id", "command", "cwd", "timeout_seconds", "env", "skip", "roles", "replies"}
+_PLACEMENT = {
+    "id",
+    "kind",
+    "variable",
+    "shape",
+    "required",
+    "provider",
+    "provider_host",
+    "file",
+    "format",
+    "key",
+    "section",
+}
+_FLOW = {
+    "id",
+    "command",
+    "cwd",
+    "timeout_seconds",
+    "env",
+    "skip",
+    "roles",
+    "replies",
+    "work_folder",
+    "template",
+}
 _TURN = {"text", "tool_calls", "finish"}
 _CALL = {"name", "arguments"}
 
@@ -121,7 +145,11 @@ def _placement(t: dict[str, object]) -> PlacementSpec:
     pid = _str(t, "id", where)
     kind = _str(t, "kind", where)
     variable = _opt_str(t, "variable", where)
-    if variable is None:
+    is_file = kind == "file"
+    if is_file:
+        # Never in the environment, so there is no variable to name.
+        variable = variable if variable is not None else ""
+    elif variable is None:
         if kind == "env" and not pid.startswith("env."):
             raise SpecError(
                 f"{where}: an env placement whose id does not start with env. names its variable"
@@ -132,9 +160,15 @@ def _placement(t: dict[str, object]) -> PlacementSpec:
         kind=kind,
         variable=variable,
         shape=_str(t, "shape", where, "generic"),
-        required=_bool(t, "required", where, True),
+        # No evidence says a flow read a file, so only a provider can make
+        # a file placement exercised: it is not required unless asked.
+        required=_bool(t, "required", where, not is_file),
         provider_host=_opt_str(t, "provider_host", where),
         provider=_opt_str(t, "provider", where),
+        file=_opt_str(t, "file", where),
+        format=_opt_str(t, "format", where),
+        key=_opt_str(t, "key", where),
+        section=_str(t, "section", where, DEFAULT_INI_SECTION),
     )
 
 
@@ -172,6 +206,10 @@ def _flow(t: dict[str, object], base: Path) -> FlowSpec:
     env = _table(t.get("env", {}), f"{where} env")
     if not all(isinstance(v, str) for v in env.values()):
         raise SpecError(f"{where}: env values must be strings")
+    work_folder = _bool(t, "work_folder", where, False)
+    template = _opt_str(t, "template", where)
+    if work_folder and "cwd" in t:
+        raise SpecError(f"{where}: cwd and work_folder = true both say where the flow runs")
     return FlowSpec(
         id=_str(t, "id", where),
         command=tuple(_str_list(t, "command", where)),
@@ -181,6 +219,8 @@ def _flow(t: dict[str, object], base: Path) -> FlowSpec:
         skip=_opt_str(t, "skip", where),
         roles=_roles(t.get("roles", {}), where),
         replies=_replies(t.get("replies", {}), where),
+        work_folder=work_folder,
+        template=None if template is None else (base / template).resolve(),
     )
 
 

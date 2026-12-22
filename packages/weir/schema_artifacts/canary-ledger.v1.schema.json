@@ -158,6 +158,7 @@
           "enum": [
             "code",
             "env",
+            "file",
             "mock-oauth"
           ]
         },

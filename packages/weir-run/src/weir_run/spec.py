@@ -28,7 +28,15 @@ BUILTIN_ENDPOINTS = ("model", "oauth", "otlp")
 # docs/canary.md, "Attribution": the sink of a request to a path the mock
 # does not mock. No configured endpoint may take it.
 UNMOCKED = "unmocked"
-PLANTED_KINDS = ("env", "code")
+PLANTED_KINDS = ("env", "code", "file")
+# docs/canary.md, "Placements and kinds": the formats a file placement is
+# written in, and where its path starts: the flow's HOME (`~/`) or its work
+# folder.
+FILE_FORMATS = ("dotenv", "ini")
+HOME_PREFIX = "~/"
+DOTENV_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+INI_NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+DEFAULT_INI_SECTION = "default"
 TOOL_CALL_MODES = ("each-offered-tool-once", "none")
 # A flow's scripted replies (README, "Scripted replies"): the role of every
 # model no declared role names, and the finish reasons a turn may give.
@@ -157,6 +165,14 @@ class PlacementSpec:
     # `otlp` or a configured endpoint's id (docs/canary.md, "A placement's
     # own provider"). A request anywhere else that holds it is a leak.
     provider: str | None = None
+    # A `file` placement: the runner writes `key` = the value into `file`
+    # in `format` before the flow starts, and never into its environment.
+    # `file` starts with `~/` (the flow's HOME) or is relative to its work
+    # folder; `section` is the INI section.
+    file: str | None = None
+    format: str | None = None
+    key: str | None = None
+    section: str = DEFAULT_INI_SECTION
 
 
 @dataclass(frozen=True)
@@ -193,6 +209,11 @@ class FlowSpec:
     replies: dict[str, tuple[ScriptedTurn, ...]] = field(
         default_factory=dict[str, tuple[ScriptedTurn, ...]]
     )
+    # A fresh work folder per run is the flow's cwd, copied from `template`
+    # when one is named; what the flow creates or changes there is swept
+    # (docs/canary.md, "The work folder").
+    work_folder: bool = False
+    template: Path | None = None
 
     def role_of(self) -> dict[str, str]:
         """Each model name a role declares, and that role."""
@@ -236,10 +257,27 @@ def default_variable(placement_id: str, kind: str) -> str:
     return name
 
 
+def file_target(path: str) -> tuple[bool, tuple[str, ...]]:
+    """Whether a file placement's path is under HOME, and its components.
+    A path that is absolute, holds `.` or `..`, an empty segment or a
+    backslash would leave the folder it names, so it is no path."""
+    home = path.startswith(HOME_PREFIX)
+    parts = tuple((path[len(HOME_PREFIX) :] if home else path).split("/"))
+    ok = bool(path) and "\\" not in path and all(p not in ("", ".", "..") for p in parts)
+    if not ok or "\0" in path:
+        raise SpecError(
+            f"file {path!r}: expected a path under ~/ or relative to the work folder,"
+            " with no . or .. segment"
+        )
+    return home, parts
+
+
 def validate(spec: RunSpec, *, require_flows: bool = True) -> None:
     """Every rule a spec must meet before anything is planted or started."""
     seen: set[str] = set()
     variables: set[str] = set()
+    file_keys: set[tuple[str, str, str]] = set()
+    file_formats: dict[str, str] = {}
     for p in spec.placements:
         if not ID_RE.fullmatch(p.id):
             raise SpecError(f"placement id {p.id!r} breaks the id rule")
@@ -249,18 +287,23 @@ def validate(spec: RunSpec, *, require_flows: bool = True) -> None:
         if p.kind not in PLANTED_KINDS:
             raise SpecError(
                 f"placement {p.id}: kind {p.kind!r} cannot be planted; "
-                "this release plants env and code (mock-oauth values are minted by the mock)"
+                "this release plants env, code and file (mock-oauth values are minted by the mock)"
             )
         if p.shape not in SHAPES:
             raise SpecError(f"placement {p.id}: unknown shape {p.shape!r}")
         # Only False opts out; None or 0 would read as not required.
         if not isinstance(p.required, bool):  # pyright: ignore[reportUnnecessaryIsInstance]
             raise SpecError(f"placement {p.id}: required must be True or False")
-        if not VARIABLE_RE.fullmatch(p.variable):
-            raise SpecError(f"placement {p.id}: {p.variable!r} is not a variable name")
-        if p.variable in RUNNER_VARIABLES or p.variable in variables:
-            raise SpecError(f"placement {p.id}: variable {p.variable} is already taken")
-        variables.add(p.variable)
+        if p.kind == "file":
+            _validate_file(p, file_keys, file_formats)
+        else:
+            if any(v is not None for v in (p.file, p.format, p.key)):
+                raise SpecError(f"placement {p.id}: file, format and key belong to kind file")
+            if not VARIABLE_RE.fullmatch(p.variable):
+                raise SpecError(f"placement {p.id}: {p.variable!r} is not a variable name")
+            if p.variable in RUNNER_VARIABLES or p.variable in variables:
+                raise SpecError(f"placement {p.id}: variable {p.variable} is already taken")
+            variables.add(p.variable)
         if p.provider_host is not None and not HOST_RE.fullmatch(p.provider_host):
             raise SpecError(f"placement {p.id}: provider_host {p.provider_host!r} is not a host")
         endpoints = {*BUILTIN_ENDPOINTS, *(e.id for e in spec.mock.endpoints)}
@@ -282,6 +325,18 @@ def validate(spec: RunSpec, *, require_flows: bool = True) -> None:
             raise SpecError(f"flow {f.id}: command is empty")
         if f.timeout_seconds <= 0:
             raise SpecError(f"flow {f.id}: timeout_seconds must be positive")
+        if f.template is not None:
+            if not f.work_folder:
+                raise SpecError(f"flow {f.id}: template needs work_folder = true")
+            if not f.template.is_dir():
+                raise SpecError(f"flow {f.id}: template is not a folder")
+        for p in spec.placements:
+            if p.kind == "file" and p.file is not None and not f.work_folder:
+                if not file_target(p.file)[0]:
+                    raise SpecError(
+                        f"placement {p.id}: {p.file} is in the work folder, and flow {f.id}"
+                        " has none (work_folder = true)"
+                    )
         for name in f.env:
             if not VARIABLE_RE.fullmatch(name):
                 raise SpecError(f"flow {f.id}: {name!r} is not a variable name")
@@ -319,6 +374,32 @@ def validate(spec: RunSpec, *, require_flows: bool = True) -> None:
             raise SpecError("credential fields for 'otlp': an OTLP export has no body: fields")
     if spec.mock.tool_calls not in TOOL_CALL_MODES:
         raise SpecError(f"tool_calls {spec.mock.tool_calls!r}: expected one of {TOOL_CALL_MODES}")
+
+
+def _validate_file(
+    p: PlacementSpec, keys: set[tuple[str, str, str]], formats: dict[str, str]
+) -> None:
+    where = f"placement {p.id}"
+    if p.variable:
+        raise SpecError(f"{where}: a file placement has no variable (never in the environment)")
+    if p.file is None or p.format is None or p.key is None:
+        raise SpecError(f"{where}: a file placement needs file, format and key")
+    if p.format not in FILE_FORMATS:
+        raise SpecError(f"{where}: format {p.format!r}: expected one of {FILE_FORMATS}")
+    file_target(p.file)
+    if p.format == "dotenv":
+        if not DOTENV_KEY_RE.fullmatch(p.key):
+            raise SpecError(f"{where}: key {p.key!r} is not a variable name")
+        if p.section != DEFAULT_INI_SECTION:
+            raise SpecError(f"{where}: section belongs to format ini")
+    elif not INI_NAME_RE.fullmatch(p.key) or not INI_NAME_RE.fullmatch(p.section):
+        raise SpecError(f"{where}: key and section are 1 to 64 of [A-Za-z0-9_.-]")
+    if formats.setdefault(p.file, p.format) != p.format:
+        raise SpecError(f"{where}: {p.file} is written in two formats")
+    entry = (p.file, p.section if p.format == "ini" else "", p.key)
+    if entry in keys:
+        raise SpecError(f"{where}: {p.key} is written twice into {p.file}")
+    keys.add(entry)
 
 
 def _validate_replies(flow: FlowSpec) -> None:

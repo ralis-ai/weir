@@ -38,7 +38,7 @@ Id = Annotated[str, msgspec.Meta(min_length=1, max_length=128, pattern=ID_PATTER
 EndpointId = Annotated[str, msgspec.Meta(min_length=1, max_length=40, pattern=ENDPOINT_PATTERN)]
 Host = Annotated[str, msgspec.Meta(min_length=1, max_length=253, pattern=HOST_PATTERN)]
 
-Kind = Literal["env", "code", "mock-oauth"]
+Kind = Literal["env", "code", "mock-oauth", "file"]
 Evidence = Literal["request", "minted", "egress"]
 FlowStatus = Literal["ok", "failed", "timeout", "skipped"]
 DirectProtocol = Literal["tcp", "udp", "dns"]

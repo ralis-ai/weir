@@ -3,6 +3,25 @@
 ## [Unreleased]
 
 ### Added
+- **Plant a fake key in a file, and sweep what a flow writes in its work
+  folder** (`weir-scan`, `weir-run`). A new `file` placement kind: before a
+  flow starts, the runner writes the value into a file under the flow's
+  fresh work folder or its HOME, as a dotenv line (`.env`) or as an INI
+  file such as `~/.aws/credentials` (a key id and a secret are two
+  placements), and never also puts it in the environment. A flow with
+  `work_folder = true` runs in a fresh private folder, copied from a
+  `template` folder when the config names one; after the flow, every file
+  it created or changed there (by content hash against a snapshot taken
+  before it ran) is swept as a capture file named by its path, so a planted
+  value written into a repository file is a leak placed by file and line.
+  HOME is not swept, and a link or unreadable file in the folder makes the
+  run incomplete. A `file` placement is not required unless the config
+  asks, since nothing says a flow read a file. `weir-scan`'s ledger and
+  judge know the kind (`settings-file`, which the contract reserved, is
+  this kind), and `weir-run` stops before any flow runs when its judge does
+  not, as it does for `telemetry = "none"`. The pytest plugin plants `env`
+  and `code` only. See [docs/canary.md](docs/canary.md) ("Files" and "The
+  work folder") and the `weir-run` README.
 - **Onboarding skills for your coding agent** (`skills/`). Three folders
   in the Agent Skills format, copied side by side into the folder your
   coding agent loads skills from. `onboard-core` reads the agent's

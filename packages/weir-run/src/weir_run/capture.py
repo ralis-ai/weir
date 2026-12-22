@@ -5,7 +5,10 @@
     capture/requests.jsonl        the request capture (--requests): every
                                   request the mock received, one per line
     capture/swept/...             swept files: every other telemetry body and
-                                  each flow's stdout and stderr, one file each
+                                  each flow's stdout and stderr, one file each,
+                                  and under work-<n>-<flow>/ every file the
+                                  flow created or changed in its work folder,
+                                  by its path there
 
 The roles are fixed by path, never guessed from content. For the capture
 export (docs/canary.md, "The capture export"), a capture made with keep
@@ -85,6 +88,10 @@ class Capture:
             name = f"{safe}-{n}{suffix}"
             (self.swept / name).write_bytes(data)
         return name
+
+    def work_dir(self, index: int, flow_id: str) -> Path:
+        """Where a flow's swept work-folder files go, by their own paths."""
+        return self.swept / f"work-{index:02d}-{safe_name(flow_id)}"
 
     def flow_streams(self, index: int, flow_id: str) -> tuple[Path, Path]:
         stem = f"flow-{index:02d}-{safe_name(flow_id)}"

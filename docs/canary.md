@@ -200,6 +200,34 @@ a reader what the hit means.
 | `env` | the flow's launch environment, under the variable the software reads | `request` or `egress` |
 | `code` | passed explicitly by the flow to a constructor or call; in subprocess mode the flow reads it from a variable the runner names | `request` or `egress` |
 | `mock-oauth` | a credential one of the mock's OAuth endpoints issued during the run: an authorization code, device code, access token, refresh token or ID token; ids `runtime.oauth.<token>#<n>`, `<token>` one of `code`, `device_code`, `access_token`, `refresh_token`, `id_token` | `minted` |
+| `file` | a line the runner wrote into a file before the flow started, under the flow's work folder or its HOME, in a declared format ([Files](#files)); never also in the environment | `request` or `egress` when it has a provider, otherwise not exercised |
+
+### Files
+
+A `file` placement is a credential a program reads from a file, such as a
+repository's `.env` or a cloud credentials file. The runner writes the
+value before the flow starts and never puts it in the flow's environment,
+so a flow that finds it found it by reading the file. Each placement
+names its file, its format and its key:
+
+| format | what the runner writes | key |
+| --- | --- | --- |
+| `dotenv` | the line `KEY=value` | a variable name, `[A-Za-z_][A-Za-z0-9_]*` |
+| `ini` | the line `key = value` under `[section]` (default `default`), one section line per section | 1 to 64 of `[A-Za-z0-9_.-]`, as is the section |
+
+The path starts with `~/`, for the flow's HOME, or is relative to the
+flow's [work folder](#the-work-folder); it holds no `.` or `..` segment,
+no empty segment and no backslash. Placements that name one path are
+written into it together, in the order the run lists them, so the key id
+and the secret of `~/.aws/credentials` are two placements and two values,
+each with its own state. A file the work folder's template already holds
+keeps its text and gains the lines after it. The file is mode `0600`.
+Every placement of a run that names a path in the work folder needs every
+flow to have a work folder.
+
+A `file` placement is exercised like any other: by a `request` to its own
+provider or by `egress`. Nothing says a flow merely read a file, so the
+runner does not require one unless asked (`required = true`).
 
 ### A placement's own provider
 
@@ -229,7 +257,7 @@ in no request: any request that holds it is a leak.
 **Reserved for a later release.** These kinds have no rules in this version,
 and a ledger that names one is rejected as an unknown `kind`: `tool-field`,
 `client-kwargs`, `oauth-client-secret`, `mcp`, `exporter-auth`,
-`url-userinfo`, `settings-file`, `observed` (a value the program derives
+`url-userinfo`, `observed` (a value the program derives
 from a canary and sends to the mock), `registered` (a token the program
 mints in process from a canary), signing-key placements, and credentials
 issued by a mocked endpoint other than the mock's OAuth endpoints.
@@ -515,9 +543,9 @@ one line each.
 | --- | --- | --- | --- |
 | header | `schema` | string | `"canary-ledger/1"` |
 | `placement` | `id` | string | an id |
-| | `kind` | string | one of the kinds above |
+| | `kind` | string | one of the kinds above: `env`, `code`, `mock-oauth` or `file` |
 | | `value` | string | the fake value, at least 16 characters, unique in the ledger |
-| | `required` | boolean | optional, default `false`: the run is incomplete unless this placement is exercised or leaked. `weir-run` writes `true` for every placement unless it opts out (`required = false` in TOML, `required=False` in the pytest helpers) |
+| | `required` | boolean | optional, default `false`: the run is incomplete unless this placement is exercised or leaked. `weir-run` writes `true` for every placement unless it opts out (`required = false` in TOML, `required=False` in the pytest helpers); for a `file` placement it writes `true` only when asked (`required = true`) |
 | | `providers` | array of strings | optional, default empty: the endpoint ids of the placement's [own provider](#a-placements-own-provider), each 1 to 40 characters from `[A-Za-z0-9_-]` |
 | | `provider_host` | string | optional: the host name of the placement's own provider, 1 to 253 characters from `[A-Za-z0-9._:-]`, matched without regard to letter case |
 | `exercised` | `placement` | string | a placement id defined in this ledger, on any line |
@@ -567,7 +595,8 @@ of three roles, fixed by the command line and never guessed from content:
    files are the only telemetry that counts toward completeness.
 2. **Swept files** (every other `PATH`): any bytes, such as the body of a
    request to a non-OTLP telemetry endpoint or a flow's captured stdout and
-   stderr. A swept file is never walked, whatever it holds: only the JSON
+   stderr, or a file a flow created or changed in its
+   [work folder](#the-work-folder), named by its path. A swept file is never walked, whatever it holds: only the JSON
    its lines hold is read, through [the decoded view](#the-decoded-view).
    Nothing in it counts toward completeness, except that a line escaped
    deeper than the decoded view reads makes the run incomplete.
@@ -637,6 +666,39 @@ characters of any ledger value (compared without regard to letter case),
 or if it is escaped deeper than the view reads. A canary in a
 span name is therefore reported as a hit at location `name` of a span
 shown as `[withheld]`.
+
+## The work folder
+
+A flow may run in a **fresh work folder** of its own: a private folder the
+runner makes before the flow starts, and the flow's working directory. It
+is empty, or a copy of a **template folder** the run names (links in the
+template are copied as links, never followed). The runner then writes the
+run's `file` placements ([Files](#files)) into it and its HOME, and takes a
+snapshot of the work folder: the SHA-256 of every regular file, and what
+every link and other entry is.
+
+After the flow, every file it **created or changed** in the work folder, by
+content hash against the snapshot, is a swept capture file named by its
+path there: `capture/swept/work-<n>-<flow id>/<path>`, `<n>` the flow's
+number from 1 in two digits. So a planted value the flow wrote into a file
+of the repository is a hit placed by that file and line, like any other
+swept hit ([Locations](#locations)). A file the runner planted and the flow
+left as it was is not swept; one the flow edited is, planted line
+included, so a flow that rewrites its own `.env` with the key still in it
+is a hit. A file the flow deleted is not swept. A link, a file that cannot
+be read, or any entry that is not a regular file, created or changed, is
+recorded as a link and so is not scanned, which makes the run incomplete,
+never clean.
+
+**HOME is not swept.** Neither is the flow's temporary folder: a value a
+program keeps in its own settings, caches or temporary files is not a
+result the contract draws, and the planted file under HOME is read by the
+program as its configuration. Only what the flow wrote where a person
+would commit it, the work folder, is judged.
+
+The folder and everything in it is deleted when the run ends, with the
+rest of the capture. The judge needs no change for the folder: it sees
+swept files.
 
 ## The request capture (`canary-requests/1`)
 
@@ -1021,7 +1083,8 @@ contract:
 4. writes OTLP export requests as decompressed OTLP/JSON, one request per
    line, in files it passes with `--otlp`, and every other telemetry body
    and each flow's stdout and stderr as its own capture file, passed as a
-   swept `PATH`;
+   swept `PATH`; and, for a flow with a work folder, each file the flow
+   created or changed there as a swept capture file named by its path;
 5. relays a flow's own output only after replacing every needle with
    `<canary:PLACEMENT-ID>`, and then replacing by `[withheld]` every line
    that still holds a run of 6 or more consecutive characters of a ledger

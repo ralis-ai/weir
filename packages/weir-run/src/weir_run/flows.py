@@ -81,16 +81,22 @@ def run(
     stderr: Path,
     python: str,
     jail: Jail | None = None,
+    cwd: Path | None = None,
 ) -> str:
-    """Run a flow to completion, inside jail when there is one; return its
-    ledger status."""
+    """Run a flow to completion, inside jail when there is one, in cwd (its
+    configured folder when none is given); return its ledger status."""
     if flow.skip is not None:
         return "skipped"
     command = command_line(flow, python)
     with stdout.open("wb") as out, stderr.open("wb") as err:
         # Its own process group, so a timeout or the end of the flow can
         # stop everything it started.
-        options: dict[str, Any] = {"cwd": flow.cwd, "env": dict(env), "stdout": out, "stderr": err}
+        options: dict[str, Any] = {
+            "cwd": flow.cwd if cwd is None else cwd,
+            "env": dict(env),
+            "stdout": out,
+            "stderr": err,
+        }
         if sys.platform == "win32":
             options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
         else:

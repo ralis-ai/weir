@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import TextIO
 
 from weir_run import export as capture_export
-from weir_run import flows, isolation, verdict
+from weir_run import flows, isolation, verdict, workfolder
 from weir_run import judge as judge_cli
 from weir_run.capture import Capture
 from weir_run.ledger import WITHHELD as WITHHELD
@@ -100,6 +100,8 @@ class CheckRun:
                 self.ledger.telemetry_none()
             self.capture = Capture(self.run_dir / "capture", keep=export)
             self.planted: dict[str, str] = {}
+            # `file` placements go to a file, never to the environment.
+            self.files: list[workfolder.FilePlacement] = []
             for p in spec.placements:
                 made = shaped(self.source, p.shape)
                 providers = () if p.provider is None else (p.provider,)
@@ -112,7 +114,10 @@ class CheckRun:
                     p.provider_host,
                     parts=SHAPES[p.shape].parts,
                 )
-                self.planted[p.variable] = placement.value
+                if p.kind == "file":
+                    self.files.append(workfolder.FilePlacement(p, placement.value))
+                else:
+                    self.planted[p.variable] = placement.value
             self.mock = Mock(spec.mock, self.ledger, self.capture, self.source)
             self.mock.start(None if self.jail is None else self.jail.listener)
         except BaseException:
@@ -138,12 +143,23 @@ class CheckRun:
         home.mkdir(parents=True)
         tmp.mkdir()
         env = flows.flow_environment(self.mock_url, self.planted, flow.env, home, tmp)
+        work: Path | None = None
+        before: workfolder.Snapshot = {}
+        if flow.work_folder and flow.skip is None:
+            work = self._flow_dirs / f"{index:02d}" / "work"
+            workfolder.make(work, flow.template)
+        if flow.skip is None:
+            workfolder.plant(self.files, home, work)
+        if work is not None:
+            before = workfolder.snapshot(work)
         stdout, stderr = self.capture.flow_streams(index, flow.id)
         self.mock.tools.start_flow()
         self.capture.flow = flow.id
         self._unmediated_at.append((flow.id, Counter(dict(self.mock.tools.unmediated()))))
         self.mock.model.start_flow(flow, self.mock_url)
-        status = flows.run(flow, env, stdout, stderr, self.python, self.jail)
+        status = flows.run(flow, env, stdout, stderr, self.python, self.jail, work)
+        if work is not None:
+            workfolder.sweep(work, before, self.capture.work_dir(index, flow.id))
         self.ledger.flow(flow.id, status)
         self._observe(flow.id)
         outcome = FlowOutcome(flow.id, status, stdout, stderr)
