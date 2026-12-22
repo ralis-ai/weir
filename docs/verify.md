@@ -137,7 +137,9 @@ weir-run run --config canary.toml --require-isolation \
 ```
 
 `--evidence` writes the run's evidence record and `--image-digest` names the
-image it is for, as for verify. The run, its output and its exit code are
+image it is for, as for verify. The digest is the one the CI passes in;
+weir-run keeps it as given and does not check the image. The run, its output
+and its exit code are
 unchanged ([canary.md](canary.md#exit-codes)). The record is made from the
 run's own JSON report (`canary-report/2`): when the report's result is not
 what its fields or the run's exit code support, weir-run writes no record
