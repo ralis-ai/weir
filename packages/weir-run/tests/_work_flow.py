@@ -20,7 +20,8 @@ the key is exercised by a request. MODE then does one more thing:
 - `append-env`: appends a comment line to `.env`;
 - `clean-write`: writes `notes/todo.txt` with no key in it;
 - `link`: makes a symbolic link in the work folder;
-- `delete-env`: removes `.env`.
+- `delete-env`: removes `.env`;
+- `locked-dir`: makes a folder it then makes unsearchable (mode 000).
 """
 
 from __future__ import annotations
@@ -70,6 +71,10 @@ def main() -> None:
         os.symlink("/", "root-link")
     elif mode == "delete-env":
         env_file.unlink()
+    elif mode == "locked-dir":
+        Path("locked").mkdir()
+        Path("locked/a.txt").write_text("hidden\n")
+        os.chmod("locked", 0)
     print("flow done")
 
 

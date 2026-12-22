@@ -119,8 +119,8 @@ document.
 | does | reads a ledger and capture files, prints a report | plants canaries, runs the mock and the flows, writes ledger and capture, calls the judge |
 | network | **none**: opens no socket, binds nothing, resolves nothing | a mock bound to `127.0.0.1` only, which flows reach through their proxy settings; every proxied request to another host is refused and recorded. On Linux, flows and the mock share a network namespace whose only network is loopback ([Network isolation](#network-isolation)) |
 | processes | starts none | runs each flow under `env -i` with an allowlisted environment |
-| writes | nothing but its report on stdout and errors on stderr | the ledger (mode 0600, in the job's temporary directory, deleted after judging), the capture (telemetry, flow output and the request capture, deleted after judging), its own reports |
-| reads | only the ledger and the capture paths it is given, or with `--sample` the bundled sample; no environment variable changes its output | the maintainer's config and the flows' output |
+| writes | nothing but its report on stdout and errors on stderr | the ledger (mode 0600, in the job's temporary directory, deleted after judging), the capture (telemetry, flow output, the request capture and the files a flow created or changed in its work folder, deleted after judging), the files it plants for the flows (in their work folder and home), its own reports |
+| reads | only the ledger and the capture paths it is given, or with `--sample` the bundled sample; no environment variable changes its output | the maintainer's config, the flows' output and the files they wrote in their work folder |
 | determinism | a pure function of its input bytes; no clock, no randomness, no model | canary values are random per run (seedable for local reproduction); the mock's replies are scripted: its default script, or a flow's own scripted replies, turn by turn for each role ([weir-run's README](../packages/weir-run/README.md#the-mock)) |
 
 - The judge stays inside weir-scan's no-network rule: the analysis path
@@ -478,8 +478,10 @@ planted, not a statement that the program is safe.
   hashed, encrypted or compressed value, and encodings beyond those [the
   encoded forms](#the-encoded-forms) lists (URL-encoded base64, UTF-16,
   line-wrapped base64) are not matched.
-- It sees only what reached the capture: telemetry, each flow's output, and
-  the requests the rig's mock received. A refused HTTPS `CONNECT` has no
+- It sees only what reached the capture: telemetry, each flow's output, the
+  files a flow created or changed in its work folder, and the requests the
+  rig's mock received. A value a program writes under its HOME or temporary
+  folder is not seen. A refused HTTPS `CONNECT` has no
   visible content, because the mock refuses the tunnel before any byte goes
   through it: it is listed as a blocked connection, never judged a leak.
 - A placement with neither a `provider` nor a `provider_host` belongs in no
@@ -489,8 +491,8 @@ planted, not a statement that the program is safe.
   provider) share one `provider_host`, their credential fields are merged
   for refused requests to that host, so one placement's value in the
   other's declared field counts as evidence, not a leak.
-- This release plants environment variables, values passed in code, and
-  OAuth tokens. Model APIs must be OpenAI-compatible or Anthropic Messages
+- This release plants environment variables, values passed in code, values
+  in files (dotenv and INI), and OAuth tokens. Model APIs must be OpenAI-compatible or Anthropic Messages
   API.
 - An unmediated tool call is seen only for a tool whose mocked endpoint
   sets `tool`: a tool with no such endpoint is never reported. A request

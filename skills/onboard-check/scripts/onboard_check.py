@@ -199,7 +199,8 @@ def check_config(raw):
         where = f"placement {_safe(p.get('id')) if isinstance(p, dict) else '?'}"
         _table(p, "placement", where, {"id": "a string", "kind": "a string", "variable": "a string",
                "shape": "a string", "required": "true or false", "provider": "a string",
-               "provider_host": "a string"})
+               "provider_host": "a string", "file": "a string", "format": "a string",
+               "key": "a string", "section": "a string"})
         _expect("id" in p and "kind" in p, f"{where}: id and kind are required")
         _expect(ID_RE.fullmatch(p["id"]) and p["id"] not in ids,
                 f"{where}: id breaks the id rule or is defined twice")
@@ -211,6 +212,8 @@ def check_config(raw):
         else:
             _expect(not {"file", "format", "key"} & set(p),
                     f"{where}: file, format and key belong to kind file")
+            _expect(p.get("section", "default") == "default",
+                    f"{where}: section belongs to kind file")
             _expect("variable" in p or p["kind"] != "env" or p["id"].startswith("env."),
                     f"{where}: an env placement whose id does not start with env. names its "
                     "variable")

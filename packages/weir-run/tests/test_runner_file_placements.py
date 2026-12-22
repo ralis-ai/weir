@@ -11,15 +11,18 @@ folder swept for it.
 
 from __future__ import annotations
 
+import configparser
 import json
+import os
 import stat
+import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 from click.testing import CliRunner
 
-from weir_run import cli, config
+from weir_run import cli, config, workfolder
 from weir_run import judge as judge_cli
 from weir_run.check import CheckRun
 from weir_run.spec import SpecError
@@ -164,6 +167,7 @@ def test_a_flow_that_writes_a_file_with_no_key_in_it_stays_clean(
     assert run.exit_code == 0, run.text
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a link needs a privilege there")
 def test_a_link_in_the_work_folder_is_not_scanned_and_the_run_is_incomplete(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
 ) -> None:
@@ -225,8 +229,6 @@ def test_the_planted_files_hold_the_formats_the_config_names(
     run = CheckRun(spec, judge)
     try:
         by_id = {f.spec.id: f.value for f in run.files}
-        from weir_run import workfolder
-
         home, work = tmp_path / "home", tmp_path / "work"
         home.mkdir()
         workfolder.make(work, None)
@@ -237,11 +239,13 @@ def test_the_planted_files_hold_the_formats_the_config_names(
             f"aws_access_key_id = {by_id['file.aws.key_id']}\n"
             f"aws_secret_access_key = {by_id['file.aws.secret']}\n"
         )
-        assert stat.S_IMODE((work / ".env").stat().st_mode) == 0o600
+        if os.name == "posix":
+            assert stat.S_IMODE((work / ".env").stat().st_mode) == 0o600
     finally:
         run.cleanup()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a shell shim")
 def test_a_judge_that_does_not_know_the_file_kind_is_refused_before_any_flow(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -263,22 +267,97 @@ def test_a_judge_that_does_not_know_the_file_kind_is_refused_before_any_flow(
     assert "flow main" not in result.output, "a flow ran"
 
 
+_FILE = 'kind = "file"\nfile = ".env"\nformat = "dotenv"\nkey = "SEARCH_API_KEY"'
+_EXPECTED_PATH = "expected a path under"
+
+
 @pytest.mark.parametrize(
-    ("edit", "message"),
+    ("edits", "message"),
     [
-        ('file = ".env"', 'file = "../.env"'),
-        ('file = ".env"', 'file = "/etc/passwd"'),
-        ('format = "dotenv"', 'format = "yaml"'),
-        ('key = "SEARCH_API_KEY"', 'key = "bad key"'),
-        ('kind = "file"\nfile = ".env"', 'kind = "env"\nfile = ".env"'),
-        ("work_folder = true", "work_folder = false"),
+        ([('file = ".env"', 'file = "../.env"')], _EXPECTED_PATH),
+        ([('file = ".env"', 'file = "/etc/passwd"')], _EXPECTED_PATH),
+        ([('format = "dotenv"', 'format = "yaml"')], "expected one of"),
+        ([('key = "SEARCH_API_KEY"', 'key = "bad key"')], "is not a variable name"),
+        ([(_FILE, 'kind = "env"\nvariable = "X"\nfile = ".env"')], "belong to kind file"),
+        ([(_FILE, 'kind = "env"\nvariable = "X"\nsection = "s"')], "section belongs to kind file"),
+        ([("work_folder = true", "work_folder = false")], "has none"),
     ],
 )
 def test_a_file_placement_that_could_leave_its_folder_or_be_misread_is_refused(
-    tmp_path: Path, edit: str, message: str
+    tmp_path: Path, edits: list[tuple[str, str]], message: str
 ) -> None:
-    text = CONFIG.format(flow=FLOW.as_posix(), mode="", extra="").replace(edit, message, 1)
+    text = CONFIG.format(flow=FLOW.as_posix(), mode="", extra="")
+    for old, new in edits:
+        assert old in text
+        text = text.replace(old, new, 1)
     path = tmp_path / "canary.toml"
     path.write_text(text, encoding="utf-8")
-    with pytest.raises(SpecError):
+    with pytest.raises(SpecError, match=message):
         config.load(path)
+
+
+def test_planting_into_a_template_file_merges_instead_of_repeating_a_section_or_a_key(
+    judge: list[str], tmp_path: Path
+) -> None:
+    """A second [default] is an error to configparser and botocore, and a
+    dotenv key the file already defines is read first by some parsers."""
+    spec = config.load(_config(tmp_path, ""))
+    run = CheckRun(spec, judge)
+    try:
+        by_id = {f.spec.id: f.value for f in run.files}
+        home, work = tmp_path / "home", tmp_path / "work"
+        (home / ".aws").mkdir(parents=True)
+        work.mkdir()
+        (home / ".aws" / "credentials").write_text(
+            "[default]\nregion = eu\naws_access_key_id = old\n\n[other]\nk = v\n"
+        )
+        (work / ".env").write_text("SEARCH_API_KEY=old\nOTHER=1\nexport SEARCH_API_KEY=older")
+        workfolder.plant(run.files, home, work)
+
+        ini = configparser.ConfigParser()
+        ini.read(home / ".aws" / "credentials")  # raises on a repeated section
+        assert ini.sections() == ["default", "other"]
+        assert dict(ini["default"]) == {
+            "region": "eu",
+            "aws_access_key_id": by_id["file.aws.key_id"],
+            "aws_secret_access_key": by_id["file.aws.secret"],
+        }
+        assert dict(ini["other"]) == {"k": "v"}
+        assert (work / ".env").read_text().splitlines() == [
+            f"SEARCH_API_KEY={by_id[DOTENV]}",
+            "OTHER=1",
+        ]
+    finally:
+        run.cleanup()
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs a folder this user cannot search",
+)
+def test_a_folder_the_flow_made_unsearchable_makes_the_run_incomplete_not_a_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    run = _run(tmp_path, monkeypatch, judge, "locked-dir")
+    assert run.exit_code == 3, run.text
+    assert run.reasons == [("not_scanned", "capture/swept/work-01-main/locked")]
+    assert "could not delete" not in run.text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a link needs a privilege there")
+def test_where_a_link_cannot_be_marked_the_entry_is_still_not_scanned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """Windows without the symlink privilege: the marker falls back to a
+    file the judge reports as not scanned (compressed), never a crash."""
+    real = os.symlink
+
+    def refuse(src: str, dst: str, *args: Any, **kwargs: Any) -> None:
+        if str(dst).endswith("root-link") and "capture" in str(dst):
+            raise OSError(1, "Operation not permitted")
+        real(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "symlink", refuse)
+    run = _run(tmp_path, monkeypatch, judge, "link")
+    assert run.exit_code == 3, run.text
+    assert run.reasons == [("not_scanned", "capture/swept/work-01-main/root-link")]

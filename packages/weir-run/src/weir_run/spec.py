@@ -299,6 +299,8 @@ def validate(spec: RunSpec, *, require_flows: bool = True) -> None:
         else:
             if any(v is not None for v in (p.file, p.format, p.key)):
                 raise SpecError(f"placement {p.id}: file, format and key belong to kind file")
+            if p.section != DEFAULT_INI_SECTION:
+                raise SpecError(f"placement {p.id}: section belongs to kind file")
             if not VARIABLE_RE.fullmatch(p.variable):
                 raise SpecError(f"placement {p.id}: {p.variable!r} is not a variable name")
             if p.variable in RUNNER_VARIABLES or p.variable in variables:

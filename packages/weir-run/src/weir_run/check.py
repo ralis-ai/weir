@@ -310,7 +310,7 @@ class CheckRun:
         self.stop()
         failed: list[str] = []
         for directory in (self.run_dir, self._flow_dirs):
-            shutil.rmtree(directory, ignore_errors=True)
+            workfolder.remove(directory)
             if directory.exists():
                 failed.append(str(directory))
         return failed

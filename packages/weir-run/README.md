@@ -26,6 +26,7 @@ weir-run run --config canary.toml
   3. flows   each under an empty environment plus an allowlist, URLs pointed at the mock,
              in a network namespace whose only network is loopback (Linux)
   4. capture OTLP/JSON lines + other telemetry bodies + each flow's stdout and stderr
+             + the files a flow created or changed in its work folder
              + every request the mock received, refused ones included
   5. judge   weir canary judge (weir-scan: opens no socket, starts no process),
              plus the mock's own unmediated tool calls
@@ -440,7 +441,9 @@ one OTLP/JSON line (trace and span ids in lowercase hex), under
 `capture/otlp/`; its headers go to the request capture only. A body it
 cannot decode is kept as its own capture file and a marker line makes the
 run incomplete. Request bodies of an endpoint with `capture = true` and
-each flow's stdout and stderr are swept capture files.
+each flow's stdout and stderr are swept capture files, and so is each file
+a flow created or changed in its work folder, under
+`capture/swept/work-<n>-<flow>/` by its path there.
 
 ## Network isolation
 

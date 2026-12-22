@@ -115,6 +115,8 @@ CONFIG_BREAKS = (
     FILE_PLACEMENT.replace('format = "dotenv"', 'format = "yaml"'),
     FILE_PLACEMENT.replace('file = "~/.env"', 'file = ".env"'),  # no flow has a work folder
     FILE_PLACEMENT + 'variable = "K"\n',
+    FILE_PLACEMENT + 'section = 1\n',
+    '[[placement]]\nid = "env.X"\nkind = "env"\nsection = "s"\n',
     '[[flow]]\nid = "w"\ncommand = ["x"]\ncwd = "."\nwork_folder = true\n',
     '[[flow]]\nid = "w"\ncommand = ["x"]\ntemplate = "t"\n',
     '[[placement]]\nid = "env.PATH"\nkind = "env"\n',
