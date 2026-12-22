@@ -134,7 +134,7 @@ def plant(items: Iterable[FilePlacement], home: Path, work: Path | None) -> None
             raise SpecError(f"{name}: is in the work folder, and the flow has none")
         target = _inside(root, rel)
         target.parent.mkdir(parents=True, exist_ok=True)
-        existing = target.read_text(encoding="utf-8") if target.exists() else ""
+        existing = target.read_bytes().decode("utf-8") if target.exists() else ""
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
         fd = os.open(target, flags | getattr(os, "O_NOFOLLOW", 0), 0o600)
         with os.fdopen(fd, "wb") as handle:

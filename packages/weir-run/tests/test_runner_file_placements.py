@@ -69,9 +69,10 @@ DOTENV = "file.dotenv.SEARCH_API_KEY"
 
 
 class Run:
-    def __init__(self, exit_code: int, text: str, report: Any) -> None:
+    def __init__(self, exit_code: int, text: str, report: Any, stderr: str = "") -> None:
         self.exit_code = exit_code
         self.text = text
+        self.stderr = stderr
         self.judged = report["judge"]
 
     @property
@@ -109,7 +110,12 @@ def _run_config(
     report = tmp_path / "report.json"
     _use(monkeypatch, judge)
     result = CliRunner().invoke(cli.main, ["run", "--config", str(path), "--report", str(report)])
-    return Run(result.exit_code, result.stdout, json.loads(report.read_text(encoding="utf-8")))
+    return Run(
+        result.exit_code,
+        result.stdout,
+        json.loads(report.read_text(encoding="utf-8")),
+        result.stderr,
+    )
 
 
 def test_a_flow_reads_its_keys_from_files_and_the_run_is_clean(
@@ -341,7 +347,8 @@ def test_a_folder_the_flow_made_unsearchable_makes_the_run_incomplete_not_a_cras
     run = _run(tmp_path, monkeypatch, judge, "locked-dir")
     assert run.exit_code == 3, run.text
     assert run.reasons == [("not_scanned", "capture/swept/work-01-main/locked")]
-    assert "could not delete" not in run.text
+    # Cleanup removed the flows' folders, the unsearchable one included.
+    assert "could not delete" not in run.stderr
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a link needs a privilege there")
@@ -361,3 +368,20 @@ def test_where_a_link_cannot_be_marked_the_entry_is_still_not_scanned(
     run = _run(tmp_path, monkeypatch, judge, "link")
     assert run.exit_code == 3, run.text
     assert run.reasons == [("not_scanned", "capture/swept/work-01-main/root-link")]
+
+
+def test_a_template_file_with_windows_line_endings_keeps_them(
+    judge: list[str], tmp_path: Path
+) -> None:
+    spec = config.load(_config(tmp_path, ""))
+    run = CheckRun(spec, judge)
+    try:
+        home, work = tmp_path / "home", tmp_path / "work"
+        home.mkdir()
+        work.mkdir()
+        (work / ".env").write_bytes(b"OTHER=1\r\n")
+        workfolder.plant(run.files, home, work)
+        data = (work / ".env").read_bytes()
+        assert data.count(b"\n") == data.count(b"\r\n") == 2
+    finally:
+        run.cleanup()

@@ -221,7 +221,10 @@ no empty segment and no backslash. Placements that name one path are
 written into it together, in the order the run lists them, so the key id
 and the secret of `~/.aws/credentials` are two placements and two values,
 each with its own state. A file the work folder's template already holds
-keeps its text and gains the lines after it. The file is mode `0600`.
+keeps its text and has the lines merged in: a key it already defines is
+replaced where it stands (and any repeat of it dropped), an INI key goes
+under the section the file already has, and a section is added only when
+the file has none. The file is mode `0600`.
 Every placement of a run that names a path in the work folder needs every
 flow to have a work folder.
 
@@ -674,7 +677,8 @@ shown as `[withheld]`.
 A flow may run in a **fresh work folder** of its own: a private folder the
 runner makes before the flow starts, and the flow's working directory. It
 is empty, or a copy of a **template folder** the run names (links in the
-template are copied as links, never followed). The runner then writes the
+template are copied as links, never followed; a template that holds a
+junction, or an entry that is not a file, folder or link, is refused). The runner then writes the
 run's `file` placements ([Files](#files)) into it and its HOME, and takes a
 snapshot of the work folder: the SHA-256 of every regular file, and what
 every link and other entry is.
@@ -689,8 +693,12 @@ left as it was is not swept; one the flow edited is, planted line
 included, so a flow that rewrites its own `.env` with the key still in it
 is a hit. A file the flow deleted is not swept. A link, a file that cannot
 be read, or any entry that is not a regular file, created or changed, is
-recorded as a link and so is not scanned, which makes the run incomplete,
-never clean.
+marked as not scanned, which makes the run incomplete, never clean. The
+mark is a link, which the judge reports as not scanned; where a link cannot
+be made (Windows without the privilege) it is a file with a gzip header,
+which the judge reports as not scanned too, as compressed. A folder the
+flow made unsearchable is one such entry. A junction is a link, never
+followed.
 
 **HOME is not swept.** Neither is the flow's temporary folder: a value a
 program keeps in its own settings, caches or temporary files is not a

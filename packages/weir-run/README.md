@@ -226,8 +226,8 @@ template = "repo-template"         # optional: copied into it first
 
 The key id and the secret of a credentials file are two placements, so each
 has a state of its own. A path holds no `..` segment. The file is mode
-`0600`; a template's file at the same path keeps its text and gains the
-lines.
+`0600`; a template's file at the same path keeps its text, with a key it
+already defines replaced and an INI key put under its existing section.
 
 With `work_folder = true` the flow runs in a fresh private folder (an empty
 one, or a copy of `template`, relative to the config) instead of `cwd`.
