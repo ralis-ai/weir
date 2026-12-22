@@ -37,6 +37,13 @@ multi-gigabyte file exhausting memory is a capacity concern, not a
 contract violation - the no-crash contract covers malformed telemetry,
 not unbounded telemetry).
 
+## Problems in other software
+
+If you use Weir to find a problem in another product, such as an agent
+framework or a coding agent, report it to that product's maintainers
+through their own security policy, not here. This project publishes no
+per-agent results.
+
 ## Supported versions
 
 Pre-1.0: only the latest release is supported.
