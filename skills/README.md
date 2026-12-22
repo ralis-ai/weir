@@ -39,8 +39,7 @@ asks.
 
 The three folders sit side by side: `weir-onboard` runs
 `../onboard-check/scripts/onboard_check.py`, which finds
-`../onboard-core/scripts/` on its own. onboard-core is shared with a second
-half for Lockstep (private preview), which is not part of this repository.
+`../onboard-core/scripts/` on its own.
 
 ## Requirements
 

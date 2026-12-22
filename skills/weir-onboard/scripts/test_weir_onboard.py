@@ -74,6 +74,8 @@ class TempCase(unittest.TestCase):
 
     def fake_weir(self, doc):
         """A stand-in for the weir executable that prints a fixed report."""
+        if sys.platform == "win32":  # it runs through a shebang line; the skills are Linux-only
+            self.skipTest("a shebang script is not executable on Windows")
         path = self.write("bin/weir", f"#!{sys.executable}\nimport sys\n"
                                       f"sys.stdout.write({json.dumps(json.dumps(doc))})\n")
         path.chmod(0o755)
