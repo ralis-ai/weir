@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import stat
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -196,9 +197,18 @@ def test_a_judge_that_does_not_know_the_declaration_is_refused_before_any_flow(
 ) -> None:
     """An older weir-scan would reject the ledger or leave the scope out of
     its report: the run must not start with it."""
+    # What a released weir-scan prints: the real judge's sample report
+    # without the field this change added.
+    sample = subprocess.run(
+        [*judge, "canary", "judge", "--sample", "--json"], capture_output=True, check=False
+    )
+    report = json.loads(sample.stdout)
+    assert report.pop("telemetry") == "checked"
+    (tmp_path / "sample.json").write_text(json.dumps(report), encoding="utf-8")
     older = tmp_path / "weir"
     older.write_text(
-        '#!/bin/sh\nif [ "$3" = "--help" ]; then echo "--requests"; exit 0; fi\nexit 9\n',
+        '#!/bin/sh\nif [ "$3" = "--help" ]; then echo "--requests"; exit 0; fi\n'
+        f'if [ "$3" = "--sample" ]; then cat "{tmp_path / "sample.json"}"; exit 1; fi\nexit 9\n',
         encoding="utf-8",
     )
     older.chmod(older.stat().st_mode | stat.S_IXUSR)
