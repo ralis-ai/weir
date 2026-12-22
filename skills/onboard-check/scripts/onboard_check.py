@@ -66,7 +66,7 @@ FIELD_RE = re.compile(f"({'|'.join(FIELD_LOCATIONS)}):{FIELD_NAME_RE.pattern}")
 HOST_RE = re.compile(r"[A-Za-z0-9._:-]{1,253}")
 TOOL_RE = re.compile(r"[A-Za-z0-9._:/-]{1,128}")
 KEYS = {
-    "config": {"mock", "placement", "flow", "export"},
+    "config": {"mock", "placement", "flow", "export", "telemetry"},
     "mock": {"oauth", "model_reply", "tool_calls", "credential_fields", "endpoint"},
     "mock.endpoint": {"id", "credential_fields", "status", "reply", "content_type", "capture",
                       "tool"},
@@ -130,7 +130,9 @@ def variable(p):
 
 def check_config(raw):
     """weir-run's config rules; the first broken one refuses, as weir-run exits 2 at it."""
-    _table(raw, "config", CANARY, {"export": "a string"})
+    _table(raw, "config", CANARY, {"export": "a string", "telemetry": "a string"})
+    _expect(raw.get("telemetry", "none") == "none",
+            f'{CANARY}: telemetry must be "none" (leave it out when flows send telemetry)')
     mock = raw.get("mock", {})
     _table(mock, "mock", "mock",
            {"oauth": "true or false", "model_reply": "a string", "tool_calls": "a string"})

@@ -23,7 +23,6 @@
   draft: weir-run's fixed rule gives the verdict, and a person merges.
   They need weir-run 0.5.0 or later. Install and use:
   [skills/README.md](skills/README.md).
-
 - **A flow that sends no telemetry can say so and get a clean verdict**
   (`weir-scan`, `weir-run`, the GitHub Action). A canary run used to be
   incomplete (exit 3, `empty_capture`) whenever the telemetry held no span, log record or

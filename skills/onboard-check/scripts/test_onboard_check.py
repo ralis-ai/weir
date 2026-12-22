@@ -225,6 +225,9 @@ class Check(unittest.TestCase):
         with self.assertRaises(onboard_check.Refusal):
             onboard_check.check_config(tomllib.loads('export = 1\n' + CANARY))
         onboard_check.check_config(tomllib.loads('export = "capture.jsonl"\n' + CANARY))
+        onboard_check.check_config(tomllib.loads('telemetry = "none"\n' + CANARY))
+        with self.assertRaises(onboard_check.Refusal):
+            onboard_check.check_config(tomllib.loads('telemetry = "some"\n' + CANARY))
 
     def test_a_scripted_flow_is_admitted(self):
         self.write("canary.toml", CANARY + SCRIPTED)
