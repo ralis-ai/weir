@@ -9,6 +9,7 @@ variable, and none of the job's secrets need to reach it.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -79,14 +80,29 @@ def check_available(command: Sequence[str], *, declares_no_telemetry: bool = Fal
             "this weir's `weir canary judge` cannot judge outbound requests (no --requests);"
             " install a weir-scan release that ships it"
         )
-    # click re-wraps the help text, so compare it as words.
-    if declares_no_telemetry and b"declares that the flows send no telemetry" not in b" ".join(
-        done.stdout.split()
-    ):
+    if declares_no_telemetry and not _reports_telemetry_scope(command):
         raise SpecError(
             "this weir's `weir canary judge` does not know a declared no-telemetry scope"
             ' (telemetry = "none"); install a weir-scan release that ships it'
         )
+
+
+def _reports_telemetry_scope(command: Sequence[str]) -> bool:
+    """Whether the judge's JSON report has the `telemetry` field
+    (docs/canary.md, "The JSON report"), read from its bundled sample, which
+    exits 1 (a leak) and needs no input."""
+    try:
+        done = subprocess.run(
+            [*command, "canary", "judge", "--sample", "--json"],
+            env=_environment(),
+            capture_output=True,
+            timeout=JUDGE_TIMEOUT_SECONDS,
+            check=False,
+        )
+        report = json.loads(done.stdout)
+    except (OSError, ValueError):
+        return False
+    return isinstance(report, dict) and "telemetry" in report
 
 
 def judge(command: Sequence[str], run_dir: Path, *, json_report: bool = False) -> Verdict:

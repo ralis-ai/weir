@@ -3,7 +3,9 @@
 It calls the mock's model API with its canary APP_KEY as a bearer token and
 prints one clean line, then MODE changes what else it does: `no-model`
 skips the model call, `leak-console` prints the canary, `leak-request`
-puts it in the model request's query (not a credential field), `crash`
+puts it in the model request's query (not a credential field),
+`leak-unmocked` sends it in the query of a request to a path the mock has no
+endpoint for (a sink other than the model), `crash`
 exits 5, `span` exports one clean span over OTLP/JSON, `span-leak` exports
 one whose name holds the canary.
 """
@@ -13,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import urllib.error
 import urllib.request
 
 
@@ -32,6 +35,13 @@ def main() -> None:
             b"{}",
             {"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
         )
+    if mode == "leak-unmocked":
+        try:
+            urllib.request.urlopen(
+                os.environ["CANARY_MOCK_URL"] + f"/elsewhere?k={key}", timeout=10
+            )
+        except urllib.error.HTTPError as unmocked:
+            unmocked.close()
     print("agent done")
     if mode == "leak-console":
         print("debug key", key)

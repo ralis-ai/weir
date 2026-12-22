@@ -1,6 +1,5 @@
 """A flow that declares it sends no telemetry (docs/canary.md, "Declared
-scope"; WEIR-25 call 3: the verdict contract changes for it, with the scope
-printed in every report).
+scope": the scope is printed in every report).
 
 Every run is the real runner and the real `weir canary judge`, in fake
 values. Each expectation is read from the run's own artifacts: the text
@@ -18,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import weir_action
 from click.testing import CliRunner
 
 from weir_run import cli, evidence
@@ -121,6 +121,7 @@ def test_the_same_flow_without_the_declaration_is_still_incomplete(
         ("crash", 3, "incomplete", ["flow_not_ok"]),
         ("leak-console", 1, "leak", []),
         ("leak-request", 1, "leak", []),
+        ("leak-unmocked", 1, "leak", []),
     ],
 )
 def test_declaring_no_telemetry_softens_no_other_sink(
@@ -147,6 +148,15 @@ def test_declaring_no_telemetry_softens_no_other_sink(
     assert declared.record["verdict"] == result
     assert declared.record["telemetry"] == "declared_none"
     assert SCOPE_LINE in declared.text
+
+
+def test_a_leak_to_a_request_that_is_not_the_model_names_that_sink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    run = _run(tmp_path, monkeypatch, judge, "leak-unmocked", declared=True)
+    [hit] = run.judged["hits"]
+    assert hit["signal"] == "requests"
+    assert hit["sink"] not in (None, "model")
 
 
 def test_a_leak_to_the_console_is_found_in_the_console(
@@ -211,3 +221,20 @@ def test_only_none_is_a_telemetry_declaration(tmp_path: Path) -> None:
     path.write_text(text, encoding="utf-8")
     with pytest.raises(SpecError, match="telemetry must be"):
         config_module.load(path)
+
+
+def test_the_actions_comment_and_summary_keep_the_declared_scope_of_a_real_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """The action shows only the report lines it knows: a declared run's
+    scope line must be one of them, even when a long report is cut."""
+    run = _run(tmp_path, monkeypatch, judge, "", declared=True)
+    body = weir_action.render(run.exit_code, run.text, key="k", config="c", run_url=None)
+    assert SCOPE_LINE in body
+    lines = [f"LEAK env.K{i:04d} file=f:{i} signal=raw form=raw" for i in range(200)]
+    cut, _ = weir_action._shown([*lines, *run.text.splitlines()], 60000)  # pyright: ignore[reportPrivateUsage]
+    assert SCOPE_LINE in cut
+    undeclared = _run(tmp_path, monkeypatch, judge, "", declared=False)
+    assert SCOPE_LINE not in weir_action.render(
+        undeclared.exit_code, undeclared.text, key="k", config="c", run_url=None
+    )

@@ -149,8 +149,8 @@ could not be isolated can still be clean, as the judge rules.
 A run has many placements of several kinds and its own flows, where verify
 has one placement, a target and four fixed sinks, so the run record is its
 own schema, `weir-run-evidence/2`; both verify schemas are unchanged.
-`weir-run-evidence/1`, which weir-run 0.5.0 wrote, lacks only the
-`telemetry` field below; its schema is unchanged and `weir-run predicate`
+`weir-run-evidence/1`, which weir-run 0.5.0 wrote, lacks the
+`telemetry` field below and the `declared_telemetry_sent` reason; its schema is unchanged and `weir-run predicate`
 still loads it. The run record is
 as stable a contract, with the same rules: its JSON Schema is
 [`packages/weir-run/schema_artifacts/weir-run-evidence.v2.schema.json`](../packages/weir-run/schema_artifacts/weir-run-evidence.v2.schema.json),

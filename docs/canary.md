@@ -534,7 +534,7 @@ one line each.
 | | `attempts` | integer | how many times, at least 1 |
 
 A ledger has at most one `telemetry` record and at most one `network`
-record. Without one, nothing says the
+record. Without a `network` record, nothing says the
 flows were isolated, so the judge reports them as not isolated. A `direct`
 record is a connection attempt that isolation blocked, so it needs a
 `network` record that says `isolated`, and its flow, protocol and target

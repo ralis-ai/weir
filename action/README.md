@@ -344,7 +344,8 @@ else wrote is never touched, whatever it holds.
 It shows the result, then the report's own lines in a code block: each
 `LEAK` line, each `unmediated tool call` line, the not-exercised
 placements, the blocked destinations, the incomplete reasons, and the
-coverage, network and result lines. Only lines of weir-run's text report
+coverage, network, telemetry-scope (`telemetry: not checked (declared
+none)`, only when the config declares no telemetry) and result lines. Only lines of weir-run's text report
 are shown, and they name placements, locations, sinks and tools, never a
 value or a fragment of one. A long report is cut after 60
 lines, the coverage, network and result lines kept, and the job log has the

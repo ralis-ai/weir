@@ -503,7 +503,7 @@ flow runs when the one it finds does not. Details:
   its JSON Schema is
   [`schema_artifacts/weir-run-export.v1.schema.json`](schema_artifacts/weir-run-export.v1.schema.json).
 - `--evidence FILE` also writes a value-free evidence record of the run's
-  verdict (`weir-run-evidence/1`), with the image named by
+  verdict (`weir-run-evidence/2`), with the image named by
   `--image-digest`, which `weir-run predicate` and the signing workflow
   turn into a signed test result; see
   [`docs/verify.md`](https://github.com/ralis-ai/weir/blob/main/docs/verify.md#signing-a-weir-run-run-result).
