@@ -574,7 +574,8 @@ class MirrorsWeirRun(unittest.TestCase):
                              getattr(weir_spec, theirs).pattern, mine)
 
     def test_weir_run_gives_the_same_verdict(self):
-        admitted = [CANARY, CANARY + FILE_PLACEMENT + WORK_FLOW, CANARY + SCRIPTED, DEMO_CONFIG, 'export = "capture.jsonl"\n' + CANARY]
+        admitted = [CANARY, CANARY + FILE_PLACEMENT + WORK_FLOW, CANARY + SCRIPTED,
+                    DEMO_CONFIG, 'export = "capture.jsonl"\n' + CANARY]
         refused = ([CANARY + bad for bad in CONFIG_BREAKS] + [CANARY + NO_USER, "",
                    'export = 1\n' + CANARY]
                    + [CANARY + SCRIPTED.replace(old, new, 1) for old, new in SCRIPT_BREAKS])
