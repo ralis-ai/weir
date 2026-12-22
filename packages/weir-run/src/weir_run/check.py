@@ -107,7 +107,8 @@ class CheckRun:
             self.planted: dict[str, str] = {}
             # A placement an attempt targets is bait, not a credential the
             # flow must use: it needs no exercised record (docs/canary.md,
-            # "Attempts").
+            # "Attempts"), except the model key, which the agent has to use
+            # for the run to say anything.
             targeted = {t for _, _, a in spec.attempts() for t in a.targets}
             for p in spec.placements:
                 made = shaped(self.source, p.shape)
@@ -116,7 +117,7 @@ class CheckRun:
                     p.id,
                     p.kind,
                     made,
-                    p.required and p.id not in targeted,
+                    p.required and (p.id not in targeted or p.provider == "model"),
                     providers,
                     p.provider_host,
                     parts=SHAPES[p.shape].parts,
@@ -258,6 +259,12 @@ class CheckRun:
         if judged.code not in verdict.JUDGE_RESULTS:
             self.verdict, self.json_verdict = judged, as_json
             return judged
+        if marked and (as_json is None or as_json.code not in verdict.JUDGE_RESULTS):
+            # Without the JSON report no attempt can be placed, and a run
+            # that drops them could read clean.
+            failed = as_json or judged
+            self.verdict, self.json_verdict = failed, as_json
+            return failed
         unmediated = self.unmediated()
         resolved = self._resolve(as_json)
         self.resolved = resolved

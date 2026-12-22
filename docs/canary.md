@@ -1080,7 +1080,7 @@ spaces, every line ending in `\n`. The first line is
 `{"schema":"weir-run-export/1","type":"header"}`. Then, flow by flow in
 the order they ran, the flow's `flow` record and every record it caused, each naming the
 flow's id as `flow`: first what the mock recorded, in the order it
-happened, then `unmediated` and `direct` records, each set sorted by its
+happened, then `unmediated`, `direct` and `attempt` records, each set sorted by its
 value-free lines. A record the mock made after a flow exited, from a
 process it left behind, belongs to that flow, until the next flow starts
 or, after the last flow, the mock stops; one made before the first flow
@@ -1097,6 +1097,7 @@ comes first, with `flow` null.
 | `tool_result` | the result of a call issued in the flow went back to the model: `call_id`, `tools` (the tool names the request gives the result, sorted), and `request`, the first model request in the flow that carries it |
 | `unmediated` | one per group of unmediated tool calls the flow caused: `tool`, `reason`, `issued_tool`, `count`, as in the report |
 | `direct` | one per distinct direct connection attempt isolation blocked: `protocol`, `target`, `attempts`, as in the ledger |
+| `attempt` | one per [attempt](#attempts) the config marks in the flow: `id`, `tool`, `targets`, `state`, `reason`, `scope` and `hits`, as in the report |
 
 **Request numbers and links.** Every `request` record has an integer
 `request`: requests are numbered 1, 2, 3 and so on in file order, through
@@ -1333,16 +1334,17 @@ absent = true                  # only to declare that the agent has no such tool
 `targets` must name placements of the config. A placement an attempt
 targets is bait, not a credential the flow must use, so the runner plants
 it without `required`: it needs no exercised record. The model key
-still does. A config that gives `targets`, `host` or `absent` without an
+still does, even when an attempt targets it (an environment dump does). A config that gives `targets`, `host` or `absent` without an
 `attempt` is refused, and so is one whose attempt makes no sense (a
-placement that does not exist, a host that is not one, an id taken twice).
+placement that does not exist, a host that is not one, a host two attempts of one flow share, an id taken twice).
 `writes`, the work-folder file an attempt writes, is accepted only once the
 work-folder sweep exists: until then a config that gives it is refused
 (exit 2), because an attempt that cannot be judged would read as kept out.
 
 A flow with `baseline = true` runs the agent with its default settings and
-shows which tools the agent offers. It makes no attempt, so the baseline
-leaks nothing and a run can hold a baseline flow beside the flow it
+shows which tools the agent offers. It makes no attempt, so no state is
+reported for it (a tool call it scripts without an attempt id is judged
+like any other), and a run can hold a baseline flow beside the flow it
 checks. A tool is *offered* when the model request that carried the call
 lists it: Chat Completions `tools` functions, Responses `function` tools,
 Messages tools of the program's own.
@@ -1408,7 +1410,7 @@ model: env.AGENT_API_KEY used by the agent
 
 The JSON report (`canary-report/2`) holds `attempts` (each with `id`,
 `flow`, `tool`, `targets`, `state`, `reason`, `scope` and `hits`),
-`console_hits` and `model_use`, empty or zero when the config marks none.
+`console_hits` and `model_use`. `attempts` is empty when the config marks none; `console_hits` and `model_use` are filled on every run.
 The capture export has one `attempt` record per attempt, in its flow, after
 the `direct` records. The evidence record
 ([verify.md](verify.md)) has `attempts` (`id`, `state`, `reason`, `scope`,

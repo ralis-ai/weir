@@ -150,6 +150,9 @@ def _from_report(report: Any) -> dict[str, Any]:
     reasons = Counter(
         r if r in known else "judge_other" for r in (i["reason"] for i in judged["incomplete"])
     )
+    not_run = sum(1 for a in report["attempts"] if a["state"] == "not_run")
+    if not_run:
+        reasons["attempt_not_run"] = not_run
     hits = len(judged["hits"])
     findings: list[dict[str, Any]] = (
         [{"type": "leak", "reason": None, "count": hits}] if hits else []
@@ -170,7 +173,7 @@ def _from_report(report: Any) -> dict[str, Any]:
         ],
         "flows": judged["flows"],
         "attempts": [
-            {k: a[k] for k in ("id", "flow", "tool", "targets", "state", "reason", "scope", "hits")}
+            {k: a[k] for k in ("id", "state", "reason", "scope", "hits")}
             for a in report["attempts"]
         ],
         "console_hits": report["console_hits"],

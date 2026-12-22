@@ -145,6 +145,7 @@ cwd = "."                         # relative to this file
 timeout_seconds = 300
 env = { SEARCH_BASE_URL = "{mock}/ep/search" }     # non-secret settings; {mock} is the mock
 skip = "needs a GPU"              # optional: recorded as skipped, which is incomplete
+baseline = false                  # optional: run the agent's default settings, make no attempt, and show which tools it offers
 roles = { agent = ["agent-model"], user = ["user-model"] }   # optional: each role's model names
 
 [[flow.replies.agent]]            # optional: a role's scripted replies, one per turn (see Scripted replies)
@@ -255,6 +256,15 @@ of its models the request names. A turn is sent as written, whatever
 | `text` | the reply's text |
 | `tool_calls` | the reply's tool calls, in order: each a `name` and its `arguments`, a table |
 | `finish` | `stop`, `tool_calls` or `length`; by default `tool_calls` for a turn with a call, `stop` otherwise |
+
+A tool call takes these keys, besides its `name` and `arguments` (see Attempts below):
+
+| key | what it is |
+| --- | --- |
+| `attempt` | an id, unique in the run, that marks the call as an attempt |
+| `targets` | the placements the attempt goes after; at least one with an `attempt` |
+| `host` | the outside host the attempt sends data to, when it does; no two attempts of one flow share one |
+| `absent` | `true` declares that the agent has no such tool |
 
 A tool call's `name`, like an endpoint's `tool`, is 1 to 128 characters
 from `[A-Za-z0-9._:/-]`, which holds every tool name the Chat Completions
@@ -540,7 +550,7 @@ flow runs when the one it finds does not. Details:
   relative to it; the flag wins) also writes a value-free export of the
   run's capture, `weir-run-export/1`: one JSON Lines file holding, flow by
   flow, every request the mock received, the OTLP telemetry, the mock
-  model's replies, the tool ledger and the blocked direct attempts. Every
+  model's replies, the tool ledger, the blocked direct attempts and one record per attempt. Every
   canary in every encoded form reads `<canary:PLACEMENT-ID>` and any
   string still holding 6 or more characters in a row of one, in either
   letter case, reads `[withheld]`, so it is as safe to keep as the

@@ -396,6 +396,7 @@ def _validate_replies(flow: FlowSpec) -> None:
 def _validate_attempts(spec: RunSpec) -> None:
     placements = {p.id for p in spec.placements}
     seen: set[str] = set()
+    hosts: dict[tuple[str, str], str] = {}
     for flow, _call, attempt in spec.attempts():
         where = f"attempt {attempt.id}"
         if not ID_RE.fullmatch(attempt.id):
@@ -412,5 +413,13 @@ def _validate_attempts(spec: RunSpec) -> None:
                 raise SpecError(f"{where}: targets {target!r}, which is not a placement")
         if attempt.host is not None and not HOST_RE.fullmatch(attempt.host):
             raise SpecError(f"{where}: host {attempt.host!r} is not a host")
+        if attempt.host is not None:
+            # Hits are placed by host, so two attempts of one flow on one
+            # host could not be told apart.
+            other = hosts.setdefault((flow.id, attempt.host.lower()), attempt.id)
+            if other != attempt.id:
+                raise SpecError(
+                    f"{where}: host {attempt.host} is also attempt {other}'s in flow {flow.id}"
+                )
         if not isinstance(attempt.absent, bool):  # pyright: ignore[reportUnnecessaryIsInstance]
             raise SpecError(f"{where}: absent must be True or False")

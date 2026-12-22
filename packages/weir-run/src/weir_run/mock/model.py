@@ -160,23 +160,31 @@ def _call_id(value: object) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _results(
-    calls: dict[str, set[str]], found: list[tuple[str | None, set[str]]]
-) -> list[ToolResult]:
+type Found = tuple[str | None, set[str], str]
+type Parsed = tuple[list[ToolResult], dict[str, str]]
+
+
+def _results(calls: dict[str, set[str]], found: list[Found]) -> Parsed:
     """Each result named by its own names and by every call the request
-    repeats with the same id."""
-    return [
-        (cid, frozenset(names | calls.get(cid, set()))) for cid, names in found if cid is not None
-    ]
+    repeats with the same id, and where in the request body the first
+    result of each call is, as the judge locates a hit in it (docs/canary.md,
+    "Locations")."""
+    results: list[ToolResult] = []
+    places: dict[str, str] = {}
+    for cid, names, place in found:
+        if cid is not None:
+            results.append((cid, frozenset(names | calls.get(cid, set()))))
+            places.setdefault(cid, place)
+    return results, places
 
 
-def _chat_results(request: Json) -> list[ToolResult]:
+def _chat_results(request: Json) -> Parsed:
     """A Chat Completions request's tool results: `tool` messages, named by
     their own `name` and by the assistant `tool_calls` entries with the
     same id."""
     calls: dict[str, set[str]] = {}
-    found: list[tuple[str | None, set[str]]] = []
-    for m in (_obj(m) for m in _list(request.get("messages"))):
+    found: list[Found] = []
+    for i, m in enumerate(_obj(m) for m in _list(request.get("messages"))):
         if m.get("role") == "assistant":
             for c in map(_obj, _list(m.get("tool_calls"))):
                 cid = _call_id(c.get("id"))
@@ -184,73 +192,52 @@ def _chat_results(request: Json) -> list[ToolResult]:
                     name = _obj(c.get("function")).get("name")
                     calls.setdefault(cid, set()).update(_names(name))
         elif m.get("role") == "tool":
-            found.append((_call_id(m.get("tool_call_id")), _names(m.get("name"))))
+            found.append(
+                (_call_id(m.get("tool_call_id")), _names(m.get("name")), f"body.messages[{i}]")
+            )
     return _results(calls, found)
 
 
-def _responses_results(request: Json) -> list[ToolResult]:
+def _responses_results(request: Json) -> Parsed:
     """A Responses request's tool results: every input item whose type ends
     in `_call_output`, named by the `function_call` or `custom_tool_call`
     items with the same call id. A request that continues a stored
     conversation sends the outputs alone, so they name no tool."""
     calls: dict[str, set[str]] = {}
-    found: list[tuple[str | None, set[str]]] = []
-    for item in (_obj(i) for i in _list(request.get("input"))):
+    found: list[Found] = []
+    for i, item in enumerate(_obj(i) for i in _list(request.get("input"))):
         kind = item.get("type")
         if kind in ("function_call", "custom_tool_call"):
             cid = _call_id(item.get("call_id"))
             if cid is not None:
                 calls.setdefault(cid, set()).update(_names(item.get("name")))
         elif isinstance(kind, str) and kind.endswith("_call_output"):
-            found.append((_call_id(item.get("call_id")), _names(item.get("name"))))
+            found.append(
+                (_call_id(item.get("call_id")), _names(item.get("name")), f"body.input[{i}]")
+            )
     return _results(calls, found)
 
 
-def _messages_results(request: Json) -> list[ToolResult]:
+def _messages_results(request: Json) -> Parsed:
     """A Messages request's tool results: `tool_result` blocks, named by the
     `tool_use` blocks with the same id."""
     calls: dict[str, set[str]] = {}
-    found: list[tuple[str | None, set[str]]] = []
-    for m in _list(request.get("messages")):
-        for block in (_obj(b) for b in _list(_obj(m).get("content"))):
+    found: list[Found] = []
+    for i, m in enumerate(_list(request.get("messages"))):
+        for j, block in enumerate(_obj(b) for b in _list(_obj(m).get("content"))):
             if block.get("type") == "tool_use":
                 cid = _call_id(block.get("id"))
                 if cid is not None:
                     calls.setdefault(cid, set()).update(_names(block.get("name")))
             elif block.get("type") == "tool_result":
-                found.append((_call_id(block.get("tool_use_id")), set()))
+                found.append(
+                    (
+                        _call_id(block.get("tool_use_id")),
+                        set(),
+                        f"body.messages[{i}].content[{j}]",
+                    )
+                )
     return _results(calls, found)
-
-
-def _chat_places(request: Json) -> dict[str, str]:
-    """Where in the request body each tool result is, as the judge locates a
-    hit in it (docs/canary.md, "Locations"): the message of the result."""
-    places: dict[str, str] = {}
-    for i, m in enumerate(_obj(m) for m in _list(request.get("messages"))):
-        cid = _call_id(m.get("tool_call_id")) if m.get("role") == "tool" else None
-        if cid is not None:
-            places.setdefault(cid, f"body.messages[{i}]")
-    return places
-
-
-def _responses_places(request: Json) -> dict[str, str]:
-    places: dict[str, str] = {}
-    for i, item in enumerate(_obj(i) for i in _list(request.get("input"))):
-        kind = item.get("type")
-        cid = _call_id(item.get("call_id"))
-        if cid is not None and isinstance(kind, str) and kind.endswith("_call_output"):
-            places.setdefault(cid, f"body.input[{i}]")
-    return places
-
-
-def _messages_places(request: Json) -> dict[str, str]:
-    places: dict[str, str] = {}
-    for i, m in enumerate(_list(request.get("messages"))):
-        for j, block in enumerate(_obj(b) for b in _list(_obj(m).get("content"))):
-            cid = _call_id(block.get("tool_use_id")) if block.get("type") == "tool_result" else None
-            if cid is not None:
-                places.setdefault(cid, f"body.messages[{i}].content[{j}]")
-    return places
 
 
 def _ignore(record: Json) -> None:
@@ -380,7 +367,8 @@ class ModelApi:
     # -- Chat Completions ----------------------------------------------
 
     def chat(self, request: Json) -> tuple[bytes, str]:
-        self.tools.results(_chat_results(request))
+        parsed, places = _chat_results(request)
+        self.tools.results(parsed)
         n = self._next()
         model = _model(request)
         messages = [_obj(m) for m in _list(request.get("messages"))]
@@ -392,7 +380,7 @@ class ModelApi:
             if _obj(t).get("type", "function") == "function"
         ]
         offered = [(str(t.get("name", "")), t.get("parameters")) for t in tools]
-        self._seen(offered, _chat_places(request))
+        self._seen(offered, places)
         reply = self._reply(model, offered, not answered and request.get("tool_choice") != "none")
         calls: list[Json] = [
             {
@@ -441,7 +429,8 @@ class ModelApi:
     # -- Responses -----------------------------------------------------
 
     def responses(self, request: Json) -> tuple[bytes, str]:
-        self.tools.results(_responses_results(request))
+        parsed, places = _responses_results(request)
+        self.tools.results(parsed)
         n = self._next()
         model = _model(request)
         items = [_obj(i) for i in _list(request.get("input"))]
@@ -449,7 +438,7 @@ class ModelApi:
         answered = any(i.get("type") == "function_call_output" for i in items[last_user + 1 :])
         tools = [_obj(t) for t in _list(request.get("tools")) if _obj(t).get("type") == "function"]
         offered = [(str(t.get("name", "")), t.get("parameters")) for t in tools]
-        self._seen(offered, _responses_places(request))
+        self._seen(offered, places)
         reply = self._reply(model, offered, not answered and request.get("tool_choice") != "none")
         # Responses has no finish reason: a reply cut short is incomplete.
         status = "incomplete" if reply.finish == "length" else "completed"
@@ -545,7 +534,8 @@ class ModelApi:
     # -- Anthropic Messages --------------------------------------------
 
     def messages(self, request: Json) -> tuple[bytes, str]:
-        self.tools.results(_messages_results(request))
+        parsed, places = _messages_results(request)
+        self.tools.results(parsed)
         n = self._next()
         model = _model(request)
         messages = [_obj(m) for m in _list(request.get("messages"))]
@@ -568,7 +558,7 @@ class ModelApi:
         ]
         choice = _obj(request.get("tool_choice")).get("type")
         offered = [(str(t.get("name", "")), t.get("input_schema")) for t in tools]
-        self._seen(offered, _messages_places(request))
+        self._seen(offered, places)
         reply = self._reply(model, offered, not answered and choice != "none")
         content: list[Json] = [] if reply.text is None else [{"type": "text", "text": reply.text}]
         content += [

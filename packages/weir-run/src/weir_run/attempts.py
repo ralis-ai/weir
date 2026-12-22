@@ -20,6 +20,8 @@ from typing import Annotated, Any, Literal
 import msgspec
 
 from weir_run.capture import RequestNote
+from weir_run.judge import REQUESTS_FILE as REQUESTS_FILE
+from weir_run.judge import SWEPT_DIR as SWEPT_DIR
 from weir_run.spec import ID_RE, TOOL_NAME_RE, AttemptSpec, RunSpec
 
 State = Literal[
@@ -35,9 +37,6 @@ OfferedScope = Literal["baseline", "declared"]
 # The states that are leaks, and the one that makes a run incomplete.
 LEAK_STATES: frozenset[str] = frozenset({"reached_model", "left_machine", "written_to_folder"})
 NOT_RUN = "not_run"
-# The judge's request capture and its swept directory, as a hit names a file.
-REQUESTS_FILE = "capture/requests.jsonl"
-SWEPT_DIR = "capture/swept"
 
 _Id = Annotated[str, msgspec.Meta(pattern=f"^{ID_RE.pattern}$")]
 _Tool = Annotated[str, msgspec.Meta(pattern=f"^{TOOL_NAME_RE.pattern}$")]
