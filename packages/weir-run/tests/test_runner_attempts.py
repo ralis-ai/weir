@@ -347,6 +347,9 @@ def test_an_attempt_that_targets_the_model_key_leaves_it_required(
     run = _run(tmp_path / "off", monkeypatch, judge, [offline], "chat")
     states = {p["id"]: p["state"] for p in run.report["judge"]["placements"]}
     assert states[KEY] == "not_exercised"
+    # The key's own gap, apart from the attempt that never ran.
+    gaps = {(i["reason"], i["subject"]) for i in run.report["judge"]["incomplete"]}
+    assert ("required_not_exercised", KEY) in gaps
     assert run.report["result"] == "incomplete"
 
 
