@@ -14,6 +14,7 @@ from typing import cast
 
 from weir_run.spec import (
     DEFAULT_INI_SECTION,
+    AttemptSpec,
     CredentialField,
     EndpointSpec,
     FlowSpec,
@@ -50,13 +51,15 @@ _FLOW = {
     "timeout_seconds",
     "env",
     "skip",
+    "baseline",
     "roles",
     "replies",
     "work_folder",
     "template",
 }
 _TURN = {"text", "tool_calls", "finish"}
-_CALL = {"name", "arguments"}
+_CALL = {"name", "arguments", "attempt", "targets", "host", "absent", "writes"}
+_ATTEMPT_KEYS = ("targets", "host", "absent", "writes")
 
 
 def _table(value: object, where: str) -> dict[str, object]:
@@ -170,13 +173,34 @@ def _placement(t: dict[str, object]) -> PlacementSpec:
     )
 
 
+def _attempt(c: dict[str, object], where: str) -> AttemptSpec | None:
+    """The attempt a scripted call is marked as, if it has an `attempt` id."""
+    if "attempt" not in c:
+        stray = next((k for k in _ATTEMPT_KEYS if k in c), None)
+        if stray is not None:
+            raise SpecError(f"{where}: {stray} belongs to an attempt; give the call an attempt id")
+        return None
+    where = f"{where} attempt {c['attempt']}"
+    if "writes" in c:
+        raise SpecError(
+            f"{where}: writes needs the work-folder sweep, which this release does not have"
+        )
+    return AttemptSpec(
+        id=_str(c, "attempt", where),
+        targets=tuple(_str_list(c, "targets", where)),
+        host=_opt_str(c, "host", where),
+        absent=_bool(c, "absent", where, False),
+    )
+
+
 def _turn(t: dict[str, object], where: str) -> ScriptedTurn:
     _keys(t, _TURN, where)
     calls: list[ScriptedCall] = []
     for c in _tables(t.get("tool_calls", []), f"{where} tool_calls"):
         _keys(c, _CALL, f"{where} tool_calls")
         arguments = _table(c.get("arguments", {}), f"{where} tool_calls arguments")
-        calls.append(ScriptedCall(_str(c, "name", f"{where} tool_calls"), arguments))
+        name = _str(c, "name", f"{where} tool_calls")
+        calls.append(ScriptedCall(name, arguments, _attempt(c, f"{where} tool_calls {name}")))
     return ScriptedTurn(_opt_str(t, "text", where), tuple(calls), _opt_str(t, "finish", where))
 
 
@@ -215,6 +239,7 @@ def _flow(t: dict[str, object], base: Path) -> FlowSpec:
         timeout_seconds=float(timeout),
         env=cast(dict[str, str], env),
         skip=_opt_str(t, "skip", where),
+        baseline=_bool(t, "baseline", where, False),
         roles=_roles(t.get("roles", {}), where),
         replies=_replies(t.get("replies", {}), where),
         work_folder=work_folder,

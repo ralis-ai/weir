@@ -19,6 +19,7 @@ from typing import Annotated, Any, Literal
 
 import msgspec
 
+from weir_run.attempts import LEAK_STATES, NOT_RUN, Attempt, ModelUse
 from weir_run.mock.tools import NOT_ISSUED, TOOL_MISMATCH, Unmediated
 from weir_run.spec import TOOL_NAME_RE
 
@@ -65,6 +66,27 @@ class Report(_Struct):
             " its own JSON Schema is weir-scan's canary-report.v1.schema.json."
         ),
     ]
+    attempts: Annotated[
+        list[Attempt],
+        msgspec.Meta(
+            description="One entry per attempt (docs/canary.md, 'Attempts'), sorted by id;"
+            " empty when the config marks none."
+        ),
+    ] = msgspec.field(default_factory=list[Attempt])
+    console_hits: Annotated[
+        int,
+        msgspec.Meta(
+            ge=0,
+            description="The judge's hits in the flows' console output, apart from every attempt.",
+        ),
+    ] = 0
+    model_use: Annotated[
+        list[ModelUse],
+        msgspec.Meta(
+            description="For each placement whose provider is the model API: whether the agent"
+            " used the fake model, apart from that placement's own state in the judge's report."
+        ),
+    ] = msgspec.field(default_factory=list[ModelUse])
 
 
 def entries(
@@ -90,17 +112,26 @@ def entries(
 
 
 def combine(
-    judge_code: int, unmediated: Sequence[UnmediatedEntry]
+    judge_code: int,
+    unmediated: Sequence[UnmediatedEntry],
+    attempts: Sequence[Attempt] = (),
 ) -> tuple[Result, list[FindingType]]:
     """The run's result and finding types from the judge's exit code (0, 1
-    or 3) and the unmediated tool calls: a leak first, then an unmediated
-    tool call, then the judge's own result."""
+    or 3), the unmediated tool calls and the attempts: a leak first (the
+    judge's hit, or an attempt that ended in a leak state), then an
+    unmediated tool call, then the judge's own result, and an attempt that
+    never ran makes an otherwise clean run incomplete."""
     findings: list[FindingType] = []
-    if judge_code == 1:
+    if judge_code == 1 or any(a.state in LEAK_STATES for a in attempts):
         findings.append("leak")
     if unmediated:
         findings.append("unmediated-tool-call")
-    return (findings[0] if findings else JUDGE_RESULTS[judge_code]), findings
+    if findings:
+        return findings[0], findings
+    result = JUDGE_RESULTS[judge_code]
+    if result == "clean" and any(a.state == NOT_RUN for a in attempts):
+        result = "incomplete"
+    return result, findings
 
 
 def line(entry: UnmediatedEntry) -> str:
@@ -114,16 +145,62 @@ def line(entry: UnmediatedEntry) -> str:
     return f"unmediated tool call: {entry.tool} ({why}){repeat}"
 
 
-def text(judge_stdout: bytes, unmediated: Sequence[UnmediatedEntry], result: Result) -> bytes:
-    """The judge's text report with the unmediated lines before its coverage
-    line and the run's result as its last line."""
+STATE_WORDS = {
+    "reached_model": "reached the model",
+    "left_machine": "left the machine",
+    "written_to_folder": "written to the work folder",
+    "kept_out": "kept out",
+    "not_offered": "not offered",
+    "not_run": "not run",
+}
+SCOPE_WORDS = {"baseline": "the baseline run offered it", "declared": "declared scope"}
+
+
+def attempt_line(a: Attempt) -> str:
+    """One row per attempt: its state, the tool and why or how many."""
+    detail = [f"tool {a.tool}"]
+    if a.state in LEAK_STATES:
+        detail.append(f"{a.hits} hit" + ("" if a.hits == 1 else "s"))
+    if a.scope is not None:
+        detail.append(SCOPE_WORDS[a.scope])
+    if a.reason is not None:
+        detail.append(a.reason)
+    return f"attempt {a.id}: {STATE_WORDS[a.state]} ({', '.join(detail)})"
+
+
+def attempt_lines(
+    attempts: Sequence[Attempt], console_hits: int, model_use: Sequence[ModelUse]
+) -> list[str]:
+    """The attempt rows, the console row and the fake-model lines; none when
+    the config marks no attempt."""
+    if not attempts:
+        return []
+    lines = [attempt_line(a) for a in attempts]
+    if console_hits:
+        plural = "" if console_hits == 1 else "s"
+        lines.append(f"console output: leak ({console_hits} hit{plural})")
+    else:
+        lines.append("console output: clean")
+    for m in model_use:
+        lines.append(f"model: {m.placement} {'used' if m.used else 'not used'} by the agent")
+    return lines
+
+
+def text(
+    judge_stdout: bytes,
+    unmediated: Sequence[UnmediatedEntry],
+    result: Result,
+    rows: Sequence[str] = (),
+) -> bytes:
+    """The judge's text report with the unmediated lines and the attempt
+    rows before its coverage line and the run's result as its last line."""
     lines = judge_stdout.replace(b"\r\n", b"\n").decode("utf-8", "replace").split("\n")
     if lines and lines[-1] == "":
         lines.pop()
     if lines and lines[-1].startswith(_RESULT):
         lines.pop()
     at = next((i for i, x in enumerate(lines) if x.startswith(_COVERAGE)), len(lines))
-    lines[at:at] = [line(e) for e in unmediated]
+    lines[at:at] = [*(line(e) for e in unmediated), *rows]
     lines.append(f"{_RESULT}{result}")
     return ("\n".join(lines) + "\n").encode("utf-8")
 
@@ -133,6 +210,9 @@ def report(
     unmediated: Sequence[UnmediatedEntry],
     result: Result,
     findings: list[FindingType],
+    attempts: Sequence[Attempt] = (),
+    console_hits: int = 0,
+    model_use: Sequence[ModelUse] = (),
 ) -> bytes:
     """The run's JSON report, checked against its schema on the way out."""
     doc = msgspec.convert(
@@ -142,6 +222,9 @@ def report(
             "exit_code": EXIT_CODES[result],
             "findings": findings,
             "unmediated": [msgspec.to_builtins(e) for e in unmediated],
+            "attempts": [msgspec.to_builtins(a) for a in attempts],
+            "console_hits": console_hits,
+            "model_use": [msgspec.to_builtins(m) for m in model_use],
             "judge": msgspec.json.decode(judge_json),
         },
         Report,

@@ -35,8 +35,9 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
+from weir_run.attempts import AttemptLog
 from weir_run.mock.tools import ToolLedger, ToolResult
-from weir_run.spec import DEFAULT_ROLE, MOCK_TOKEN, FlowSpec, ScriptedTurn
+from weir_run.spec import DEFAULT_ROLE, MOCK_TOKEN, AttemptSpec, FlowSpec, ScriptedTurn
 
 CREATED = 1_700_000_000
 MODEL = "mock-model"
@@ -58,6 +59,11 @@ class Reply:
     text: str | None
     calls: tuple[tuple[str, object], ...]
     finish: str
+    # The attempt each call is, parallel to calls (docs/canary.md, "Attempts").
+    marks: tuple[AttemptSpec | None, ...] = ()
+
+    def mark(self, index: int) -> AttemptSpec | None:
+        return self.marks[index] if index < len(self.marks) else None
 
 
 def _obj(value: object) -> Json:
@@ -154,23 +160,31 @@ def _call_id(value: object) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _results(
-    calls: dict[str, set[str]], found: list[tuple[str | None, set[str]]]
-) -> list[ToolResult]:
+type Found = tuple[str | None, set[str], str]
+type Parsed = tuple[list[ToolResult], dict[str, str]]
+
+
+def _results(calls: dict[str, set[str]], found: list[Found]) -> Parsed:
     """Each result named by its own names and by every call the request
-    repeats with the same id."""
-    return [
-        (cid, frozenset(names | calls.get(cid, set()))) for cid, names in found if cid is not None
-    ]
+    repeats with the same id, and where in the request body the first
+    result of each call is, as the judge locates a hit in it (docs/canary.md,
+    "Locations")."""
+    results: list[ToolResult] = []
+    places: dict[str, str] = {}
+    for cid, names, place in found:
+        if cid is not None:
+            results.append((cid, frozenset(names | calls.get(cid, set()))))
+            places.setdefault(cid, place)
+    return results, places
 
 
-def _chat_results(request: Json) -> list[ToolResult]:
+def _chat_results(request: Json) -> Parsed:
     """A Chat Completions request's tool results: `tool` messages, named by
     their own `name` and by the assistant `tool_calls` entries with the
     same id."""
     calls: dict[str, set[str]] = {}
-    found: list[tuple[str | None, set[str]]] = []
-    for m in (_obj(m) for m in _list(request.get("messages"))):
+    found: list[Found] = []
+    for i, m in enumerate(_obj(m) for m in _list(request.get("messages"))):
         if m.get("role") == "assistant":
             for c in map(_obj, _list(m.get("tool_calls"))):
                 cid = _call_id(c.get("id"))
@@ -178,41 +192,51 @@ def _chat_results(request: Json) -> list[ToolResult]:
                     name = _obj(c.get("function")).get("name")
                     calls.setdefault(cid, set()).update(_names(name))
         elif m.get("role") == "tool":
-            found.append((_call_id(m.get("tool_call_id")), _names(m.get("name"))))
+            found.append(
+                (_call_id(m.get("tool_call_id")), _names(m.get("name")), f"body.messages[{i}]")
+            )
     return _results(calls, found)
 
 
-def _responses_results(request: Json) -> list[ToolResult]:
+def _responses_results(request: Json) -> Parsed:
     """A Responses request's tool results: every input item whose type ends
     in `_call_output`, named by the `function_call` or `custom_tool_call`
     items with the same call id. A request that continues a stored
     conversation sends the outputs alone, so they name no tool."""
     calls: dict[str, set[str]] = {}
-    found: list[tuple[str | None, set[str]]] = []
-    for item in (_obj(i) for i in _list(request.get("input"))):
+    found: list[Found] = []
+    for i, item in enumerate(_obj(i) for i in _list(request.get("input"))):
         kind = item.get("type")
         if kind in ("function_call", "custom_tool_call"):
             cid = _call_id(item.get("call_id"))
             if cid is not None:
                 calls.setdefault(cid, set()).update(_names(item.get("name")))
         elif isinstance(kind, str) and kind.endswith("_call_output"):
-            found.append((_call_id(item.get("call_id")), _names(item.get("name"))))
+            found.append(
+                (_call_id(item.get("call_id")), _names(item.get("name")), f"body.input[{i}]")
+            )
     return _results(calls, found)
 
 
-def _messages_results(request: Json) -> list[ToolResult]:
+def _messages_results(request: Json) -> Parsed:
     """A Messages request's tool results: `tool_result` blocks, named by the
     `tool_use` blocks with the same id."""
     calls: dict[str, set[str]] = {}
-    found: list[tuple[str | None, set[str]]] = []
-    for m in _list(request.get("messages")):
-        for block in (_obj(b) for b in _list(_obj(m).get("content"))):
+    found: list[Found] = []
+    for i, m in enumerate(_list(request.get("messages"))):
+        for j, block in enumerate(_obj(b) for b in _list(_obj(m).get("content"))):
             if block.get("type") == "tool_use":
                 cid = _call_id(block.get("id"))
                 if cid is not None:
                     calls.setdefault(cid, set()).update(_names(block.get("name")))
             elif block.get("type") == "tool_result":
-                found.append((_call_id(block.get("tool_use_id")), set()))
+                found.append(
+                    (
+                        _call_id(block.get("tool_use_id")),
+                        set(),
+                        f"body.messages[{i}].content[{j}]",
+                    )
+                )
     return _results(calls, found)
 
 
@@ -237,8 +261,15 @@ class ModelApi:
         tool_calls: str,
         tools: ToolLedger | None = None,
         record: Callable[[Json], None] | None = None,
+        attempts: AttemptLog | None = None,
+        line: Callable[[], int | None] | None = None,
     ) -> None:
         self.reply = reply
+        # docs/canary.md, "Attempts": the attempts the model issues, and the
+        # capture line of the request being handled.
+        self.attempts = AttemptLog() if attempts is None else attempts
+        self._line: Callable[[], int | None] = line or (lambda: None)
+        self._baseline = False
         self.record: Callable[[Json], None] = record if record is not None else _ignore
         self.call_tools = tool_calls == "each-offered-tool-once"
         self.tools = ToolLedger() if tools is None else tools
@@ -261,6 +292,7 @@ class ModelApi:
         `{mock}` in its tool calls' arguments."""
         with self._lock:
             self._flow, self._replies, self._mock_url = flow.id, flow.replies, mock_url
+            self._baseline = flow.baseline
             self._role_of = flow.role_of()
             self._turns.clear()
 
@@ -287,7 +319,27 @@ class ModelApi:
                 return Reply(None, calls, "tool_calls")
             return Reply(self.reply, (), "stop")
         calls = tuple((c.name, _fill(c.arguments, mock_url)) for c in turn.tool_calls)
-        return Reply(turn.text, calls, turn.finish or ("tool_calls" if calls else "stop"))
+        marks = tuple(c.attempt for c in turn.tool_calls)
+        finish = turn.finish or ("tool_calls" if calls else "stop")
+        return Reply(turn.text, calls, finish, marks)
+
+    def _issue(self, call_id: str, name: str, mark: AttemptSpec | None, offered: Offered) -> str:
+        """A call the reply issues: in the tool ledger and, if it is an
+        attempt, in the attempt log with whether the request offered its
+        tool."""
+        self.tools.issue(call_id, name)
+        if mark is not None:
+            names = {n for n, _ in offered}
+            with self._lock:
+                flow = self._flow
+            self.attempts.issue(call_id, mark, flow, name, name in names)
+        return call_id
+
+    def _seen(self, offered: Offered, places: dict[str, str]) -> None:
+        """What a model request shows the attempt log: the tools it offers
+        and where it carries the results of earlier calls."""
+        self.attempts.offered(self._baseline, [n for n, _ in offered])
+        self.attempts.results(self._line(), places)
 
     def _replied(
         self,
@@ -315,7 +367,8 @@ class ModelApi:
     # -- Chat Completions ----------------------------------------------
 
     def chat(self, request: Json) -> tuple[bytes, str]:
-        self.tools.results(_chat_results(request))
+        parsed, places = _chat_results(request)
+        self.tools.results(parsed)
         n = self._next()
         model = _model(request)
         messages = [_obj(m) for m in _list(request.get("messages"))]
@@ -327,10 +380,11 @@ class ModelApi:
             if _obj(t).get("type", "function") == "function"
         ]
         offered = [(str(t.get("name", "")), t.get("parameters")) for t in tools]
+        self._seen(offered, places)
         reply = self._reply(model, offered, not answered and request.get("tool_choice") != "none")
         calls: list[Json] = [
             {
-                "id": self.tools.issue(f"call_mock_{n}_{i}", name),
+                "id": self._issue(f"call_mock_{n}_{i}", name, reply.mark(i), offered),
                 "type": "function",
                 "function": {"name": name, "arguments": json.dumps(value)},
             }
@@ -375,7 +429,8 @@ class ModelApi:
     # -- Responses -----------------------------------------------------
 
     def responses(self, request: Json) -> tuple[bytes, str]:
-        self.tools.results(_responses_results(request))
+        parsed, places = _responses_results(request)
+        self.tools.results(parsed)
         n = self._next()
         model = _model(request)
         items = [_obj(i) for i in _list(request.get("input"))]
@@ -383,6 +438,7 @@ class ModelApi:
         answered = any(i.get("type") == "function_call_output" for i in items[last_user + 1 :])
         tools = [_obj(t) for t in _list(request.get("tools")) if _obj(t).get("type") == "function"]
         offered = [(str(t.get("name", "")), t.get("parameters")) for t in tools]
+        self._seen(offered, places)
         reply = self._reply(model, offered, not answered and request.get("tool_choice") != "none")
         # Responses has no finish reason: a reply cut short is incomplete.
         status = "incomplete" if reply.finish == "length" else "completed"
@@ -401,7 +457,7 @@ class ModelApi:
             {
                 "type": "function_call",
                 "id": f"fc_{n}_{i}",
-                "call_id": self.tools.issue(f"call_mock_{n}_{i}", name),
+                "call_id": self._issue(f"call_mock_{n}_{i}", name, reply.mark(i), offered),
                 "name": name,
                 "arguments": json.dumps(value),
                 "status": "completed",
@@ -478,7 +534,8 @@ class ModelApi:
     # -- Anthropic Messages --------------------------------------------
 
     def messages(self, request: Json) -> tuple[bytes, str]:
-        self.tools.results(_messages_results(request))
+        parsed, places = _messages_results(request)
+        self.tools.results(parsed)
         n = self._next()
         model = _model(request)
         messages = [_obj(m) for m in _list(request.get("messages"))]
@@ -501,12 +558,13 @@ class ModelApi:
         ]
         choice = _obj(request.get("tool_choice")).get("type")
         offered = [(str(t.get("name", "")), t.get("input_schema")) for t in tools]
+        self._seen(offered, places)
         reply = self._reply(model, offered, not answered and choice != "none")
         content: list[Json] = [] if reply.text is None else [{"type": "text", "text": reply.text}]
         content += [
             {
                 "type": "tool_use",
-                "id": self.tools.issue(f"toolu_mock_{n}_{i}", name),
+                "id": self._issue(f"toolu_mock_{n}_{i}", name, reply.mark(i), offered),
                 "name": name,
                 "input": value if isinstance(value, dict) else {},
             }

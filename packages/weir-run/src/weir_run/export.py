@@ -114,6 +114,18 @@ class Direct(_Record, tag="direct"):
     attempts: int
 
 
+class Attempt(_Record, tag="attempt"):
+    id: str
+    tool: str
+    targets: list[str]
+    state: Literal[
+        "reached_model", "left_machine", "written_to_folder", "kept_out", "not_offered", "not_run"
+    ]
+    reason: Literal["not_issued", "no_result", "tool_unknown"] | None
+    scope: Literal["baseline", "declared"] | None
+    hits: int
+
+
 type Line = (
     Header
     | Flow
@@ -125,6 +137,7 @@ type Line = (
     | ToolResult
     | Unmediated
     | Direct
+    | Attempt
 )
 
 
@@ -255,10 +268,12 @@ class Exporter:
         flows: Sequence[tuple[str, str]],
         unmediated: Mapping[str, Sequence[tuple[Found, int]]],
         direct: Mapping[tuple[str, str, str], int],
+        attempts: Sequence[Mapping[str, Any]] = (),
     ) -> bytes:
         """The export's bytes: the header, what came before the first flow,
         then flow by flow its `flow` record, what the mock kept for it in
-        order, its unmediated tool calls and its blocked direct attempts."""
+        order, its unmediated tool calls, its blocked direct attempts and
+        its attempts' states."""
         by_flow: dict[str | None, list[dict[str, Any]]] = {}
         for record in kept:
             by_flow.setdefault(record["flow"], []).append(record)
@@ -278,6 +293,8 @@ class Exporter:
                 if owner == flow
             ]
             records += self._sorted(blocked)
+            made = [{"type": "attempt", **a} for a in attempts if a["flow"] == flow]
+            records += self._sorted(made)
         out = bytearray()
         for line in records:
             if line is None:
