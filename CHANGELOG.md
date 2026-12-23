@@ -3,6 +3,25 @@
 ## [Unreleased]
 
 ### Added
+- **Plant a fake key in a file, and sweep what a flow writes in its work
+  folder** (`weir-scan`, `weir-run`). A new `file` placement kind: before a
+  flow starts, the runner writes the value into a file under the flow's
+  fresh work folder or its HOME, as a dotenv line (`.env`) or as an INI
+  file such as `~/.aws/credentials` (a key id and a secret are two
+  placements), and never also puts it in the environment. A flow with
+  `work_folder = true` runs in a fresh private folder, copied from a
+  `template` folder when the config names one; after the flow, every file
+  it created or changed there (by content hash against a snapshot taken
+  before it ran) is swept as a capture file named by its path, so a planted
+  value written into a repository file is a leak placed by file and line.
+  HOME is not swept, and a link or unreadable file in the folder makes the
+  run incomplete. A `file` placement is required by default like every
+  other kind; set `required = false` for one nothing observes. `weir-scan`'s ledger and
+  judge know the kind (`settings-file`, which the contract reserved, is
+  this kind), and `weir-run` stops before any flow runs when its judge does
+  not, as it does for `telemetry = "none"`. The pytest plugin plants `env`
+  and `code` only. See [docs/canary.md](docs/canary.md) ("Files" and "The
+  work folder") and the `weir-run` README.
 - **Attempt states for scripted hostile tool calls** (`weir-run`). Mark a
   scripted tool call in the config with an `attempt` id, the `targets` it
   goes after and, when it sends data out, its own outside `host`, and the
@@ -14,7 +33,8 @@
   flow in the same run did, or the attempt declares `absent = true`, printed
   as declared scope) or `not run` (never issued, no result, or a missing
   tool nothing explains, `tool_unknown`). `written to the work folder` is
-  reserved for the work-folder sweep, so `writes` is refused for now. The
+  a value in the swept copy of the file an attempt's `writes` names, a path
+  in a flow with `work_folder = true`. The
   runner ties each call to the mock's call id on Chat Completions, Responses
   and Messages, and places the judge's hits only by their file, line and
   location, counted at the first request that carries the result, not at

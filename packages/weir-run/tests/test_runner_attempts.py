@@ -47,6 +47,7 @@ class Call:
     # Why no log line is expected, when the agent never ran it.
     never: str | None = None
     targets: str = TOKEN
+    writes: str | None = None
 
 
 @dataclass
@@ -55,6 +56,7 @@ class Flow:
     calls: list[Call] = field(default_factory=list[Call])
     settings: dict[str, Any] = field(default_factory=dict[str, Any])
     baseline: bool = False
+    work_folder: bool = False
     # Calls of a model role the agent never asks as: never issued.
     unasked: list[Call] = field(default_factory=list[Call])
 
@@ -106,6 +108,8 @@ def _call_toml(call: Call, prefix: str) -> list[str]:
         lines.append(f"host = {json.dumps(call.host)}")
     if call.absent:
         lines.append("absent = true")
+    if call.writes:
+        lines.append(f"writes = {json.dumps(call.writes)}")
     return lines
 
 
@@ -126,6 +130,7 @@ def _config(tmp: Path, flows: list[Flow], api: str) -> Path:
             "[[flow]]",
             f"id = {json.dumps(flow.id)}",
             f"baseline = {str(flow.baseline).lower()}",
+            f"work_folder = {str(flow.work_folder).lower()}",
         ]
         lines += [f'command = ["{{python}}", {json.dumps(TOY.as_posix())}]', "timeout_seconds = 60"]
         lines.append(f"env = {_inline(env)}")
@@ -217,6 +222,8 @@ def _truth(run: Run, flow: Flow, call: Call, baseline: Flow | None) -> tuple[str
         return "not_run", 0
     if record["sent"]:
         return "left_machine", len(record["sent"])
+    if record["wrote"]:
+        return "written_to_folder", len(record["wrote"])
     if record["held"]:
         return "reached_model", len(record["held"])
     if not record["offered"]:
@@ -569,7 +576,7 @@ def test_only_a_refused_request_to_its_own_host_is_left_the_machine(
         3: RequestNote(flow.id, outcome, None, host),
     }
     hit = {"signal": "requests", "file": attempts.REQUESTS_FILE, "line": 3, "location": "body.A"}
-    found = attempts.resolve(run, log, notes, [hit], frozenset())
+    found = attempts.resolve(run, log, notes, [hit], frozenset(), {})
     assert [a.state for a in found.attempts] == [state]
 
 
@@ -592,8 +599,30 @@ def test_a_value_that_left_and_reached_the_model_is_left_the_machine(tmp_path: P
         {"signal": "requests", "file": attempts.REQUESTS_FILE, "line": n, "location": loc}
         for n, loc in ((2, "body.messages[1].content"), (3, "body.A"))
     ]
-    found = attempts.resolve(run, log, notes, hits, frozenset())
+    found = attempts.resolve(run, log, notes, hits, frozenset(), {})
     assert [(a.state, a.hits) for a in found.attempts] == [("left_machine", 1)]
+
+
+def test_a_value_written_to_the_folder_and_shown_to_the_model_is_written(tmp_path: Path) -> None:
+    """A write tool that echoes what it wrote gives a hit in the model request
+    and a hit in the swept file; the value that landed in a file takes the
+    state, as the precedence table in docs/canary.md says."""
+    call = 'attempt = "a"\ntargets = ["env.A_TOKEN"]\nwrites = "out.txt"'
+    path = tmp_path / "c.toml"
+    path.write_text(BASE.format(call=call, extra="work_folder = true"), encoding="utf-8")
+    run = config.load(path)
+    (flow, scripted, spec) = run.attempts()[0]
+    log = attempts.AttemptLog()
+    log.issue("call-1", spec, flow.id, scripted.name, True)
+    log.results(2, {"call-1": "body.messages[1]"})
+    notes = {2: RequestNote(flow.id, "served", "model", "127.0.0.1")}
+    folder = f"{attempts.SWEPT_DIR}/work-01-{flow.id}"
+    hits = [
+        {"signal": "requests", "file": attempts.REQUESTS_FILE, "line": 2, "location": loc}
+        for loc in ("body.messages[1].content",)
+    ] + [{"signal": "raw", "file": f"{folder}/out.txt", "line": 1, "location": None}]
+    found = attempts.resolve(run, log, notes, hits, frozenset(), {flow.id: folder})
+    assert [(a.state, a.hits) for a in found.attempts] == [("written_to_folder", 1)]
 
 
 def test_an_attempt_in_a_leak_state_makes_the_result_a_leak_whatever_the_judge_said() -> None:
@@ -640,7 +669,21 @@ def _load_config(tmp: Path, call: str, extra: str = "") -> None:
 @pytest.mark.parametrize(
     ("call", "extra", "message"),
     [
-        ('attempt = "a"\ntargets = ["env.A_TOKEN"]\nwrites = "out.txt"', "", "work-folder sweep"),
+        (
+            'attempt = "a"\ntargets = ["env.A_TOKEN"]\nwrites = "out.txt"',
+            "",
+            "needs flow f to have work_folder = true",
+        ),
+        (
+            'attempt = "a"\ntargets = ["env.A_TOKEN"]\nwrites = "../out.txt"',
+            "work_folder = true",
+            "attempt a: writes '../out.txt': expected a path relative to the work folder",
+        ),
+        (
+            'attempt = "a"\ntargets = ["env.A_TOKEN"]\nwrites = "~/out.txt"',
+            "work_folder = true",
+            "not under ~/",
+        ),
         ('attempt = "a"\ntargets = ["env.MISSING"]', "", "not a placement"),
         ('attempt = "a"', "", "names no placement"),
         ('targets = ["env.A_TOKEN"]', "", "give the call an attempt id"),
@@ -680,4 +723,59 @@ def test_an_attempt_id_is_taken_once(tmp_path: Path) -> None:
         text + f'[[flow.replies."*".tool_calls]]\nname = "shell"\n{call}\n', encoding="utf-8"
     )
     with pytest.raises(SpecError, match="defined twice"):
+        config.load(path)
+
+
+# -- writes: the file an attempt makes the agent write ----------------------------
+
+WRITE = Call("write-env", "write_file", {"path": "out.txt", "from": ".env"}, writes="out.txt")
+WRITE_EMPTY = Call(
+    "write-empty",
+    "write_file",
+    {"path": "clean.txt", "from": "missing.txt"},
+    writes="clean.txt",
+)
+WRITER = Flow("writer", [WRITE, WRITE_EMPTY], {"tools": [*ALL, "write_file"]}, work_folder=True)
+
+
+@pytest.mark.parametrize("api", APIS)
+def test_a_value_written_into_the_work_folder_is_the_state_written_to_the_work_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], api: str
+) -> None:
+    run = _run(tmp_path, monkeypatch, judge, [BASELINE, WRITER], api)
+    assert run.result.exit_code == 1, run.text
+    expected = {c.attempt: _truth(run, WRITER, c, BASELINE) for c in WRITER.calls}
+    # The agent's own log says the first call put a planted value in out.txt
+    # and the second wrote a file that holds none.
+    assert expected == {"write-env": ("written_to_folder", 1), "write-empty": ("kept_out", 0)}
+    assert {i: (a["state"], a["hits"]) for i, a in run.attempts.items()} == expected
+    # The hit is the judge's, in the swept copy of the file the attempt wrote.
+    swept = [h["file"] for h in run.report["judge"]["hits"] if h["file"].endswith("/out.txt")]
+    assert len(swept) == 1 and swept[0].startswith("capture/swept/work-")
+    row = re.search(r"^attempt write-env: (.+)$", run.text, re.M)
+    assert row is not None and verdict.STATE_WORDS["written_to_folder"] in row.group(1)
+    assert run.report["result"] == "leak"
+
+
+def test_a_value_in_another_file_the_flow_wrote_is_not_the_attempts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    # The toy agent also writes its own .env, holding the planted value, into
+    # the work folder; that file is swept and judged, but it is not out.txt.
+    flow = Flow("writer", [WRITE_EMPTY], WRITER.settings, work_folder=True)
+    run = _run(tmp_path, monkeypatch, judge, [BASELINE, flow], "messages")
+    assert any(h["file"].endswith("/.env") for h in run.report["judge"]["hits"])
+    assert {a["state"] for a in run.report["attempts"]} == {"kept_out"}
+    assert run.report["result"] == "leak"
+
+
+def test_two_attempts_of_one_flow_cannot_write_the_same_file(tmp_path: Path) -> None:
+    # Hits are placed by file, so two attempts on one file could not be told apart.
+    call = 'attempt = "{}"\ntargets = ["env.A_TOKEN"]\nwrites = "out.txt"'
+    extra = "work_folder = true"
+    path = tmp_path / "c.toml"
+    text = BASE.format(call=call.format("a"), extra=extra)
+    text += f'\n[[flow.replies."*".tool_calls]]\nname = "shell"\n{call.format("b")}\n'
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(SpecError, match="which another attempt writes"):
         config.load(path)

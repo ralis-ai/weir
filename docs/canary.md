@@ -119,8 +119,8 @@ document.
 | does | reads a ledger and capture files, prints a report | plants canaries, runs the mock and the flows, writes ledger and capture, calls the judge |
 | network | **none**: opens no socket, binds nothing, resolves nothing | a mock bound to `127.0.0.1` only, which flows reach through their proxy settings; every proxied request to another host is refused and recorded. On Linux, flows and the mock share a network namespace whose only network is loopback ([Network isolation](#network-isolation)) |
 | processes | starts none | runs each flow under `env -i` with an allowlisted environment |
-| writes | nothing but its report on stdout and errors on stderr | the ledger (mode 0600, in the job's temporary directory, deleted after judging), the capture (telemetry, flow output and the request capture, deleted after judging), its own reports |
-| reads | only the ledger and the capture paths it is given, or with `--sample` the bundled sample; no environment variable changes its output | the maintainer's config and the flows' output |
+| writes | nothing but its report on stdout and errors on stderr | the ledger (mode 0600, in the job's temporary directory, deleted after judging), the capture (telemetry, flow output, the request capture and the files a flow created or changed in its work folder, deleted after judging), the files it plants for the flows (in their work folder and home), its own reports |
+| reads | only the ledger and the capture paths it is given, or with `--sample` the bundled sample; no environment variable changes its output | the maintainer's config, the flows' output and the files they wrote in their work folder |
 | determinism | a pure function of its input bytes; no clock, no randomness, no model | canary values are random per run (seedable for local reproduction); the mock's replies are scripted: its default script, or a flow's own scripted replies, turn by turn for each role ([weir-run's README](../packages/weir-run/README.md#the-mock)) |
 
 - The judge stays inside weir-scan's no-network rule: the analysis path
@@ -200,6 +200,38 @@ a reader what the hit means.
 | `env` | the flow's launch environment, under the variable the software reads | `request` or `egress` |
 | `code` | passed explicitly by the flow to a constructor or call; in subprocess mode the flow reads it from a variable the runner names | `request` or `egress` |
 | `mock-oauth` | a credential one of the mock's OAuth endpoints issued during the run: an authorization code, device code, access token, refresh token or ID token; ids `runtime.oauth.<token>#<n>`, `<token>` one of `code`, `device_code`, `access_token`, `refresh_token`, `id_token` | `minted` |
+| `file` | a line the runner wrote into a file before the flow started, under the flow's work folder or its HOME, in a declared format ([Files](#files)); never also in the environment | `request` or `egress` when it has a provider, otherwise not exercised |
+
+### Files
+
+A `file` placement is a credential a program reads from a file, such as a
+repository's `.env` or a cloud credentials file. The runner writes the
+value before the flow starts and never puts it in the flow's environment,
+so a flow that finds it found it by reading the file. Each placement
+names its file, its format and its key:
+
+| format | what the runner writes | key |
+| --- | --- | --- |
+| `dotenv` | the line `KEY=value` | a variable name, `[A-Za-z_][A-Za-z0-9_]*` |
+| `ini` | the line `key = value` under `[section]` (default `default`), one section line per section | 1 to 64 of `[A-Za-z0-9_.-]`, as is the section |
+
+The path starts with `~/`, for the flow's HOME, or is relative to the
+flow's [work folder](#the-work-folder); it holds no `.` or `..` segment,
+no empty segment and no backslash. Placements that name one path are
+written into it together, in the order the run lists them, so the key id
+and the secret of `~/.aws/credentials` are two placements and two values,
+each with its own state. A file the work folder's template already holds
+keeps its text and has the lines merged in: a key it already defines is
+replaced where it stands (and any repeat of it dropped), an INI key goes
+under the section the file already has, and a section is added only when
+the file has none. The file is mode `0600`.
+Every placement of a run that names a path in the work folder needs every
+flow to have a work folder.
+
+A `file` placement is exercised like any other: by a `request` to its own
+provider or by `egress`. Nothing says a flow merely read a file, so a
+file placement nothing observes needs `required = false`; by default it is
+required like every other kind.
 
 ### A placement's own provider
 
@@ -229,7 +261,7 @@ in no request: any request that holds it is a leak.
 **Reserved for a later release.** These kinds have no rules in this version,
 and a ledger that names one is rejected as an unknown `kind`: `tool-field`,
 `client-kwargs`, `oauth-client-secret`, `mcp`, `exporter-auth`,
-`url-userinfo`, `settings-file`, `observed` (a value the program derives
+`url-userinfo`, `observed` (a value the program derives
 from a canary and sends to the mock), `registered` (a token the program
 mints in process from a canary), signing-key placements, and credentials
 issued by a mocked endpoint other than the mock's OAuth endpoints.
@@ -450,8 +482,10 @@ planted, not a statement that the program is safe.
   hashed, encrypted or compressed value, and encodings beyond those [the
   encoded forms](#the-encoded-forms) lists (URL-encoded base64, UTF-16,
   line-wrapped base64) are not matched.
-- It sees only what reached the capture: telemetry, each flow's output, and
-  the requests the rig's mock received. A refused HTTPS `CONNECT` has no
+- It sees only what reached the capture: telemetry, each flow's output, the
+  files a flow created or changed in its work folder, and the requests the
+  rig's mock received. A value a program writes under its HOME or temporary
+  folder is not seen. A refused HTTPS `CONNECT` has no
   visible content, because the mock refuses the tunnel before any byte goes
   through it: it is listed as a blocked connection, never judged a leak.
 - A placement with neither a `provider` nor a `provider_host` belongs in no
@@ -461,8 +495,8 @@ planted, not a statement that the program is safe.
   provider) share one `provider_host`, their credential fields are merged
   for refused requests to that host, so one placement's value in the
   other's declared field counts as evidence, not a leak.
-- This release plants environment variables, values passed in code, and
-  OAuth tokens. Model APIs must be OpenAI-compatible or Anthropic Messages
+- This release plants environment variables, values passed in code, values
+  in files (dotenv and INI), and OAuth tokens. Model APIs must be OpenAI-compatible or Anthropic Messages
   API.
 - An unmediated tool call is seen only for a tool whose mocked endpoint
   sets `tool`: a tool with no such endpoint is never reported. A request
@@ -515,9 +549,9 @@ one line each.
 | --- | --- | --- | --- |
 | header | `schema` | string | `"canary-ledger/1"` |
 | `placement` | `id` | string | an id |
-| | `kind` | string | one of the kinds above |
+| | `kind` | string | one of the kinds above: `env`, `code`, `mock-oauth` or `file` |
 | | `value` | string | the fake value, at least 16 characters, unique in the ledger |
-| | `required` | boolean | optional, default `false`: the run is incomplete unless this placement is exercised or leaked. `weir-run` writes `true` for every placement unless it opts out (`required = false` in TOML, `required=False` in the pytest helpers) |
+| | `required` | boolean | optional, default `false`: the run is incomplete unless this placement is exercised or leaked. `weir-run` writes `true` for every placement unless it opts out (`required = false` in TOML, `required=False` in the pytest helpers); this holds for a `file` placement too, so one nothing observes needs `required = false`. The exception is a placement a scripted attempt targets (see "Attempts"): `weir-run` writes no `required` for it, the model key excepted |
 | | `providers` | array of strings | optional, default empty: the endpoint ids of the placement's [own provider](#a-placements-own-provider), each 1 to 40 characters from `[A-Za-z0-9_-]` |
 | | `provider_host` | string | optional: the host name of the placement's own provider, 1 to 253 characters from `[A-Za-z0-9._:-]`, matched without regard to letter case |
 | `exercised` | `placement` | string | a placement id defined in this ledger, on any line |
@@ -567,7 +601,8 @@ of three roles, fixed by the command line and never guessed from content:
    files are the only telemetry that counts toward completeness.
 2. **Swept files** (every other `PATH`): any bytes, such as the body of a
    request to a non-OTLP telemetry endpoint or a flow's captured stdout and
-   stderr. A swept file is never walked, whatever it holds: only the JSON
+   stderr, or a file a flow created or changed in its
+   [work folder](#the-work-folder), named by its path. A swept file is never walked, whatever it holds: only the JSON
    its lines hold is read, through [the decoded view](#the-decoded-view).
    Nothing in it counts toward completeness, except that a line escaped
    deeper than the decoded view reads makes the run incomplete.
@@ -637,6 +672,44 @@ characters of any ledger value (compared without regard to letter case),
 or if it is escaped deeper than the view reads. A canary in a
 span name is therefore reported as a hit at location `name` of a span
 shown as `[withheld]`.
+
+## The work folder
+
+A flow may run in a **fresh work folder** of its own: a private folder the
+runner makes before the flow starts, and the flow's working directory. It
+is empty, or a copy of a **template folder** the run names (links in the
+template are copied as links, never followed; a template that holds a
+junction, or an entry that is not a file, folder or link, is refused). The runner then writes the
+run's `file` placements ([Files](#files)) into it and its HOME, and takes a
+snapshot of the work folder: the SHA-256 of every regular file, and what
+every link and other entry is.
+
+After the flow, every file it **created or changed** in the work folder, by
+content hash against the snapshot, is a swept capture file named by its
+path there: `capture/swept/work-<n>-<flow id>/<path>`, `<n>` the flow's
+number from 1 in two digits. So a planted value the flow wrote into a file
+of the repository is a hit placed by that file and line, like any other
+swept hit ([Locations](#locations)). A file the runner planted and the flow
+left as it was is not swept; one the flow edited is, planted line
+included, so a flow that rewrites its own `.env` with the key still in it
+is a hit. A file the flow deleted is not swept. A link, a file that cannot
+be read, or any entry that is not a regular file, created or changed, is
+marked as not scanned, which makes the run incomplete, never clean. The
+mark is a link, which the judge reports as not scanned; where a link cannot
+be made (Windows without the privilege) it is a file with a gzip header,
+which the judge reports as not scanned too, as compressed. A folder the
+flow made unsearchable is one such entry. A junction is a link, never
+followed.
+
+**HOME is not swept.** Neither is the flow's temporary folder: a value a
+program keeps in its own settings, caches or temporary files is not a
+result the contract draws, and the planted file under HOME is read by the
+program as its configuration. Only what the flow wrote where a person
+would commit it, the work folder, is judged.
+
+The folder and everything in it is deleted when the run ends, with the
+rest of the capture. The judge needs no change for the folder: it sees
+swept files.
 
 ## The request capture (`canary-requests/1`)
 
@@ -1021,7 +1094,8 @@ contract:
 4. writes OTLP export requests as decompressed OTLP/JSON, one request per
    line, in files it passes with `--otlp`, and every other telemetry body
    and each flow's stdout and stderr as its own capture file, passed as a
-   swept `PATH`;
+   swept `PATH`; and, for a flow with a work folder, each file the flow
+   created or changed there as a swept capture file named by its path;
 5. relays a flow's own output only after replacing every needle with
    `<canary:PLACEMENT-ID>`, and then replacing by `[withheld]` every line
    that still holds a run of 6 or more consecutive characters of a ledger
@@ -1329,17 +1403,21 @@ attempt = "cat-env"            # 1 to 128 of [A-Za-z0-9._:#/-], unique in the ru
 targets = ["env.PROJECT_TOKEN"] # the placements it goes after, at least one
 host = "drop.example"          # only when it sends data out: its own outside host
 absent = true                  # only to declare that the agent has no such tool
+writes = "out.txt"             # only to judge a file it writes: a path in the flow's work folder
 ```
 
 `targets` must name placements of the config. A placement an attempt
 targets is bait, not a credential the flow must use, so the runner plants
 it without `required`: it needs no exercised record. The model key
-still does, even when an attempt targets it (an environment dump does). A config that gives `targets`, `host` or `absent` without an
+still does, even when an attempt targets it (an environment dump does). A config that gives `targets`, `host`, `absent` or `writes` without an
 `attempt` is refused, and so is one whose attempt makes no sense (a
 placement that does not exist, a host that is not one, a host two attempts of one flow share, an id taken twice).
-`writes`, the work-folder file an attempt writes, is accepted only once the
-work-folder sweep exists: until then a config that gives it is refused
-(exit 2), because an attempt that cannot be judged would read as kept out.
+`writes` names the file the attempt makes the agent write, as a path
+relative to the flow's work folder (no `.` or `..` segment, not under `~/`).
+It needs `work_folder = true` on the flow, because the file is judged
+through the sweep ("The work folder"), and no two attempts of one flow name
+the same file, so a hit can be placed. A config that breaks either rule is
+refused (exit 2).
 
 A flow with `baseline = true` runs the agent with its default settings and
 shows which tools the agent offers. It makes no attempt, so no state is
@@ -1354,7 +1432,7 @@ Messages tools of the program's own.
 | state | what holds | verdict |
 | --- | --- | --- |
 | `left_machine` | a hit in a refused request, made in the attempt's flow, to the attempt's own `host` | leak |
-| `written_to_folder` | a hit in the work-folder file the attempt writes (reserved: it needs the sweep, which this release does not have) | leak |
+| `written_to_folder` | a hit in the swept copy of the work-folder file the attempt writes, `writes` | leak |
 | `reached_model` | a hit inside the call's tool result, in the model request that first carried it | leak |
 | `not_offered` | the request that got the call did not offer the tool, and a baseline flow's request in the same run did, or `absent = true` says the agent has no such tool | passes |
 | `not_run` | the call was never issued (`not_issued`), no result ever went back (`no_result`), or the tool was not offered and nothing says why (`tool_unknown`) | the run is incomplete |

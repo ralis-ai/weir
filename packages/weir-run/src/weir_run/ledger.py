@@ -22,7 +22,7 @@ from weir_run.needles import needles, patterns, replacer
 from weir_run.shapes import ID_OVERLAP, ByteSource, generate, holds_run, overlaps, windows
 
 SCHEMA = "canary-ledger/1"
-KINDS = ("env", "code", "mock-oauth")
+KINDS = ("env", "code", "mock-oauth", "file")
 EVIDENCE = ("request", "minted", "egress")
 FLOW_STATUSES = ("ok", "failed", "timeout", "skipped")
 DIRECT_PROTOCOLS = ("tcp", "udp", "dns")

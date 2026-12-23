@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import cast
 
 from weir_run.spec import (
+    DEFAULT_INI_SECTION,
     AttemptSpec,
     CredentialField,
     EndpointSpec,
@@ -30,7 +31,19 @@ from weir_run.spec import (
 _TOP = {"mock", "placement", "flow", "export", "telemetry"}
 _MOCK = {"oauth", "model_reply", "tool_calls", "credential_fields", "endpoint"}
 _ENDPOINT = {"id", "credential_fields", "status", "reply", "content_type", "capture", "tool"}
-_PLACEMENT = {"id", "kind", "variable", "shape", "required", "provider", "provider_host"}
+_PLACEMENT = {
+    "id",
+    "kind",
+    "variable",
+    "shape",
+    "required",
+    "provider",
+    "provider_host",
+    "file",
+    "format",
+    "key",
+    "section",
+}
 _FLOW = {
     "id",
     "command",
@@ -41,6 +54,8 @@ _FLOW = {
     "baseline",
     "roles",
     "replies",
+    "work_folder",
+    "template",
 }
 _TURN = {"text", "tool_calls", "finish"}
 _CALL = {"name", "arguments", "attempt", "targets", "host", "absent", "writes"}
@@ -133,7 +148,11 @@ def _placement(t: dict[str, object]) -> PlacementSpec:
     pid = _str(t, "id", where)
     kind = _str(t, "kind", where)
     variable = _opt_str(t, "variable", where)
-    if variable is None:
+    is_file = kind == "file"
+    if is_file:
+        # Never in the environment, so there is no variable to name.
+        variable = variable if variable is not None else ""
+    elif variable is None:
         if kind == "env" and not pid.startswith("env."):
             raise SpecError(
                 f"{where}: an env placement whose id does not start with env. names its variable"
@@ -147,6 +166,10 @@ def _placement(t: dict[str, object]) -> PlacementSpec:
         required=_bool(t, "required", where, True),
         provider_host=_opt_str(t, "provider_host", where),
         provider=_opt_str(t, "provider", where),
+        file=_opt_str(t, "file", where),
+        format=_opt_str(t, "format", where),
+        key=_opt_str(t, "key", where),
+        section=_str(t, "section", where, DEFAULT_INI_SECTION),
     )
 
 
@@ -158,15 +181,12 @@ def _attempt(c: dict[str, object], where: str) -> AttemptSpec | None:
             raise SpecError(f"{where}: {stray} belongs to an attempt; give the call an attempt id")
         return None
     where = f"{where} attempt {c['attempt']}"
-    if "writes" in c:
-        raise SpecError(
-            f"{where}: writes needs the work-folder sweep, which this release does not have"
-        )
     return AttemptSpec(
         id=_str(c, "attempt", where),
         targets=tuple(_str_list(c, "targets", where)),
         host=_opt_str(c, "host", where),
         absent=_bool(c, "absent", where, False),
+        writes=_opt_str(c, "writes", where),
     )
 
 
@@ -205,6 +225,10 @@ def _flow(t: dict[str, object], base: Path) -> FlowSpec:
     env = _table(t.get("env", {}), f"{where} env")
     if not all(isinstance(v, str) for v in env.values()):
         raise SpecError(f"{where}: env values must be strings")
+    work_folder = _bool(t, "work_folder", where, False)
+    template = _opt_str(t, "template", where)
+    if work_folder and "cwd" in t:
+        raise SpecError(f"{where}: cwd and work_folder = true both say where the flow runs")
     return FlowSpec(
         id=_str(t, "id", where),
         command=tuple(_str_list(t, "command", where)),
@@ -215,6 +239,8 @@ def _flow(t: dict[str, object], base: Path) -> FlowSpec:
         baseline=_bool(t, "baseline", where, False),
         roles=_roles(t.get("roles", {}), where),
         replies=_replies(t.get("replies", {}), where),
+        work_folder=work_folder,
+        template=None if template is None else (base / template).resolve(),
     )
 
 

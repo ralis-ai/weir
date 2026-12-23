@@ -103,8 +103,22 @@ DEMO_CONFIG = ('[mock]\noauth = true\n[[mock.endpoint]]\nid = "search"\n'
                'timeout_seconds = 60\nenv = { SEARCH_BASE_URL = "{mock}/ep/search" }\n')
 
 # Each appended to CANARY breaks one of weir-run's config rules.
+FILE_PLACEMENT = (
+    '[[placement]]\nid = "file.dotenv.K"\nkind = "file"\nfile = "~/.env"\nformat = "dotenv"\n'
+    'key = "K"\n'
+)
+WORK_FLOW = '[[flow]]\nid = "w"\ncommand = ["x"]\nwork_folder = true\n'
+
 CONFIG_BREAKS = (
     '[[placement]]\nid = "env.X"\nkind = "settings-file"\n',
+    FILE_PLACEMENT.replace("~/.env", "../.env"),
+    FILE_PLACEMENT.replace('format = "dotenv"', 'format = "yaml"'),
+    FILE_PLACEMENT.replace('file = "~/.env"', 'file = ".env"'),  # no flow has a work folder
+    FILE_PLACEMENT + 'variable = "K"\n',
+    FILE_PLACEMENT + 'section = 1\n',
+    '[[placement]]\nid = "env.X"\nkind = "env"\nsection = "s"\n',
+    '[[flow]]\nid = "w"\ncommand = ["x"]\ncwd = "."\nwork_folder = true\n',
+    '[[flow]]\nid = "w"\ncommand = ["x"]\ntemplate = "t"\n',
     '[[placement]]\nid = "env.PATH"\nkind = "env"\n',
     '[[placement]]\nid = "env.X"\nkind = "env"\nprovider = "nowhere"\n',
     '[[flow]]\nid = "f"\ncommand = ["x"]\nenv = { OPENAI_HOST = "{mock}" }\n',  # weir-run sets it
@@ -562,7 +576,8 @@ class MirrorsWeirRun(unittest.TestCase):
                              getattr(weir_spec, theirs).pattern, mine)
 
     def test_weir_run_gives_the_same_verdict(self):
-        admitted = [CANARY, CANARY + SCRIPTED, DEMO_CONFIG, 'export = "capture.jsonl"\n' + CANARY]
+        admitted = [CANARY, CANARY + FILE_PLACEMENT + WORK_FLOW, CANARY + SCRIPTED,
+                    DEMO_CONFIG, 'export = "capture.jsonl"\n' + CANARY]
         refused = ([CANARY + bad for bad in CONFIG_BREAKS] + [CANARY + NO_USER, "",
                    'export = 1\n' + CANARY]
                    + [CANARY + SCRIPTED.replace(old, new, 1) for old, new in SCRIPT_BREAKS])

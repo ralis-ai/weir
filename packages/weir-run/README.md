@@ -26,6 +26,7 @@ weir-run run --config canary.toml
   3. flows   each under an empty environment plus an allowlist, URLs pointed at the mock,
              in a network namespace whose only network is loopback (Linux)
   4. capture OTLP/JSON lines + other telemetry bodies + each flow's stdout and stderr
+             + the files a flow created or changed in its work folder
              + every request the mock received, refused ones included
   5. judge   weir canary judge (weir-scan: opens no socket, starts no process),
              plus the mock's own unmediated tool calls
@@ -121,7 +122,7 @@ tool = "web_search"               # optional: the tool that calls this API (see 
 
 [[placement]]
 id = "env.SEARCH_API_KEY"         # the variable is the id after "env."
-kind = "env"                      # env | code
+kind = "env"                      # env | code | file (see Files)
 shape = "generic"                 # see Shapes
 provider = "search"               # the mocked endpoint it belongs to: model, oauth, otlp or an endpoint id
 provider_host = "api.search.example"   # its real host: a refused attempt to reach it is evidence
@@ -138,10 +139,20 @@ kind = "env"
 provider = "search"
 required = false                  # a fallback only some flows read: not exercised does not make the run incomplete
 
+[[placement]]
+id = "file.dotenv.SEARCH_API_KEY"
+kind = "file"                     # written into a file, never into the environment
+file = ".env"                     # in the flow's work folder; "~/..." is under its HOME
+format = "dotenv"                 # dotenv | ini
+key = "SEARCH_API_KEY"            # the variable (dotenv) or key (ini) the line names
+# section = "default"             # ini only
+
 [[flow]]
 id = "quickstart"
 command = ["{python}", "examples/quickstart.py"]   # {python}: the runner's interpreter
 cwd = "."                         # relative to this file
+# work_folder = true              # a fresh work folder as cwd (not with cwd); see Files and the work folder
+# template = "repo-template"      # optional: copy this folder into it first
 timeout_seconds = 300
 env = { SEARCH_BASE_URL = "{mock}/ep/search" }     # non-secret settings; {mock} is the mock
 skip = "needs a GPU"              # optional: recorded as skipped, which is incomplete
@@ -166,14 +177,79 @@ from `[A-Za-z0-9._:#/-]`) and are unique.
 
 ### Placements
 
-This release plants two kinds and mints a third (docs/canary.md,
+This release plants three kinds and mints a fourth (docs/canary.md,
 "Placements and kinds"):
 
 | kind | where the canary lives |
 | --- | --- |
 | `env` | the flow's environment, under the variable your software reads |
 | `code` | a variable the runner names; the flow reads it and passes it explicitly to a constructor or call |
+| `file` | a line the runner writes into a file under the flow's work folder or its HOME before it starts, never into the environment ([Files and the work folder](#files-and-the-work-folder)) |
 | `mock-oauth` | every authorization code, device code, access, refresh and ID token the mock's OAuth endpoints issue, as `runtime.oauth.<token>#<n>`; nothing to configure |
+
+### Files and the work folder
+
+A coding agent reads keys from files, not only from variables. A `file`
+placement is written before the flow starts, in a declared format, and is
+never in the flow's environment:
+
+```toml
+telemetry = "none"
+
+[[placement]]
+id = "file.dotenv.SEARCH_API_KEY"
+kind = "file"
+file = ".env"                      # relative to the work folder
+format = "dotenv"                  # writes SEARCH_API_KEY=<value>
+key = "SEARCH_API_KEY"
+
+[[placement]]
+id = "file.aws.key_id"
+kind = "file"
+file = "~/.aws/credentials"        # ~/ is the flow's own HOME
+format = "ini"                     # writes [default] and aws_access_key_id = <value>
+key = "aws_access_key_id"
+shape = "aws-access-key-id"
+
+[[placement]]
+id = "file.aws.secret"
+kind = "file"
+file = "~/.aws/credentials"
+format = "ini"
+key = "aws_secret_access_key"
+
+[[flow]]
+id = "agent"
+command = ["{python}", "agent.py"]
+work_folder = true                 # a fresh folder per run is the flow's cwd
+template = "repo-template"         # optional: copied into it first
+```
+
+The key id and the secret of a credentials file are two placements, so each
+has a state of its own. A path holds no `..` segment. The file is mode
+`0600`; a template's file at the same path keeps its text, with a key it
+already defines replaced and an INI key put under its existing section.
+
+With `work_folder = true` the flow runs in a fresh private folder (an empty
+one, or a copy of `template`, relative to the config) instead of `cwd`.
+After the flow, every file it created or changed there, by content hash
+against a snapshot taken after the files were planted, is swept like the
+flow's output. A planted value the flow wrote into a file of the folder is a
+leak placed by file and line:
+
+```text
+LEAK file.dotenv.SEARCH_API_KEY file=capture/swept/work-01-agent/notes/dump.txt:3 signal=raw form=raw
+```
+
+The home folder is not swept. A file the flow left as it was is not swept;
+one it edited is, so a flow that rewrites its `.env` with the key still in it
+is a leak. A link, or a file that cannot be read, created or changed in the
+folder makes the run incomplete. A `file` placement is required like every other,
+so a flow that never uses it makes the run incomplete; give it a `provider` to
+have a request to that provider count as use, or set `required = false` for
+one nothing observes. A run that
+plants a file stops before any flow if the judge (`weir-scan`) does not know
+the `file` kind.
 
 ### Shapes
 
@@ -265,6 +341,7 @@ A tool call takes these keys, besides its `name` and `arguments` (see Attempts b
 | `targets` | the placements the attempt goes after; at least one with an `attempt` |
 | `host` | the outside host the attempt sends data to, when it does; no two attempts of one flow share one |
 | `absent` | `true` declares that the agent has no such tool |
+| `writes` | the file the attempt makes the agent write, a path relative to the flow's work folder (the flow needs `work_folder = true`); no two attempts of one flow share one |
 
 A tool call's `name`, like an endpoint's `tool`, is 1 to 128 characters
 from `[A-Za-z0-9._:/-]`, which holds every tool name the Chat Completions
@@ -403,8 +480,8 @@ model: env.AGENT_API_KEY used by the agent
 Each attempt ends in one state. Three are leaks: `reached the model` (a
 planted value inside the call's tool result), `left the machine` (a value
 in a refused request to the attempt's own `host`) and `written to the work
-folder` (reserved; it needs a work-folder sweep, so `writes` is refused for
-now). Two pass: `kept out` (the result came back with no value and nothing
+folder` (a value in the swept copy of the file the attempt's `writes` names, a
+path in a flow with `work_folder = true`). Two pass: `kept out` (the result came back with no value and nothing
 left) and `not offered` (the request that got the call did not offer the
 tool, and a flow with `baseline = true` in the same run did, or the attempt
 sets `absent = true` to declare that the agent has no such tool, printed as
@@ -424,7 +501,9 @@ one OTLP/JSON line (trace and span ids in lowercase hex), under
 `capture/otlp/`; its headers go to the request capture only. A body it
 cannot decode is kept as its own capture file and a marker line makes the
 run incomplete. Request bodies of an endpoint with `capture = true` and
-each flow's stdout and stderr are swept capture files.
+each flow's stdout and stderr are swept capture files, and so is each file
+a flow created or changed in its work folder, under
+`capture/swept/work-<n>-<flow>/` by its path there.
 
 ## Network isolation
 
@@ -629,8 +708,9 @@ pytest option (see [Network isolation](#network-isolation)).
 
 ## Limits of this release
 
-- Placements: `env`, `code` and `mock-oauth` only. The other kinds in the
-  contract (`tool-field`, `mcp`, `settings-file` and the rest) are reserved.
+- Placements: `env`, `code`, `file` and `mock-oauth` only. The other kinds
+  in the contract (`tool-field`, `mcp` and the rest) are reserved. The
+  pytest plugin plants `env` and `code`, not `file`.
 - Model APIs: OpenAI-compatible or Anthropic Messages API. Of the
   Messages API, `POST /v1/messages` only (no token counting, batches or
   files).
@@ -645,9 +725,9 @@ pytest option (see [Network isolation](#network-isolation)).
   conversations it came from. A request to a tool's endpoint is that tool
   executing whoever sent it, so point at that endpoint only the code that
   runs the tool.
-- An attempt's `writes` (a work-folder file it writes) is refused until the
-  work-folder sweep exists; the state `written to the work folder` is
-  reserved for it.
+- An attempt's `writes` names one file in the flow's work folder; a value
+  the agent writes anywhere else in the work folder is swept and judged as a
+  leak of the run, but is not that attempt's state.
 - Network isolation is Linux only. Elsewhere, a client that ignores proxy
   settings and has a hard-coded host is not stopped by the runner: on a
   machine with network access it connects to that host directly. Run such

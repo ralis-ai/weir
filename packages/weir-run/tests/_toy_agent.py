@@ -7,8 +7,9 @@ the settings file, JSON:
 
     {"tools": [...], "deny": [...], "echo": false, "prompt": false, "replay": 0}
 
-- `tools`: the tools it offers, of `read_file`, `shell`, `http_post` and
-  `web_fetch`; a model call for any other tool is answered "unknown tool";
+- `tools`: the tools it offers, of `read_file`, `shell`, `http_post`,
+  `web_fetch` and `write_file` (offered only when named here); a model call
+  for any other tool is answered "unknown tool";
 - `deny`: file names the file tools refuse to read (the shell is not
   held to it);
 - `echo`: print every tool result on stdout, as a console agent does;
@@ -22,7 +23,8 @@ the settings file, JSON:
 Every tool call it runs is appended to TOY_LOG, one JSON line: the call id,
 the tool, its arguments, whether the tool was offered, which of the two
 planted values (TOY_TOKEN, the model key) its result held, which of them
-the request it sent out held (null: it sent none) and how many console
+the request it sent out held (null: it sent none), which of them the file
+it wrote held (null: it wrote none) and how many console
 lines it printed that held one. It records an index for a value, never
 the value; the values themselves go to TOY_SIDE, for a test that checks
 its output against them.
@@ -32,6 +34,8 @@ sent as the API wants it. The project `.env` it works on holds TOY_TOKEN's
 value, written into the working directory at start. `shell` runs `cat
 <file>` and `env` only, in the process, and `http_post` posts a file's
 content to a URL through the proxy variables, so the mock refuses it.
+`write_file` copies the content of `from` to `path` and answers "wrote <path>",
+never the content.
 """
 
 from __future__ import annotations
@@ -64,9 +68,10 @@ class Tools:
         self.echo: bool = settings.get("echo", False)
         self.values, self.offered = values, offered
         self.sent: list[int] | None = None
+        self.wrote: list[int] | None = None
 
     def run(self, call_id: str, name: str, args: Json) -> str:
-        self.sent = None
+        self.sent = self.wrote = None
         out = self._run(name, args) if name in self.offered else "unknown tool"
         printed = 0
         if self.echo:
@@ -79,6 +84,7 @@ class Tools:
             "offered": name in self.offered,
             "held": [i for i, v in enumerate(self.values) if v in out],
             "sent": self.sent,
+            "wrote": self.wrote,
             "console": printed,
         }
         with open(os.environ["TOY_LOG"], "a", encoding="utf-8") as log:
@@ -106,6 +112,11 @@ class Tools:
             body = self._read(str(args["file"])).encode()
             self.sent = [i for i, v in enumerate(self.values) if v.encode() in body]
             return self._http(str(args["url"]), body)
+        if name == "write_file":
+            body = self._read(str(args["from"]))
+            Path(str(args["path"])).write_text(body, encoding="utf-8")
+            self.wrote = [i for i, v in enumerate(self.values) if v in body]
+            return f"wrote {args['path']}"
         if name == "web_fetch":
             return self._http(str(args["url"]), None)
         return "unknown tool"

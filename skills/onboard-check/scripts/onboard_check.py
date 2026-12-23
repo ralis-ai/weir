@@ -70,9 +70,10 @@ KEYS = {
     "mock": {"oauth", "model_reply", "tool_calls", "credential_fields", "endpoint"},
     "mock.endpoint": {"id", "credential_fields", "status", "reply", "content_type", "capture",
                       "tool"},
-    "placement": {"id", "kind", "variable", "shape", "required", "provider", "provider_host"},
+    "placement": {"id", "kind", "variable", "shape", "required", "provider", "provider_host",
+                  "file", "format", "key", "section"},
     "flow": {"id", "command", "cwd", "timeout_seconds", "env", "skip", "roles", "replies",
-             "baseline"},
+             "baseline", "work_folder", "template"},
     "turn": {"text", "tool_calls", "finish"},
     "call": {"name", "arguments", "attempt", "targets", "host", "absent", "writes"},
 }
@@ -80,7 +81,10 @@ DEFAULT_ROLE, FINISH = "*", ("stop", "tool_calls", "length")
 SHAPES = {"generic", "openai", "anthropic", "github", "google", "google-aq", "aws-access-key-id"}
 BUILTIN = ("model", "oauth", "otlp")
 UNMOCKED = "unmocked"
-PLANTED_KINDS = ("env", "code")
+PLANTED_KINDS = ("env", "code", "file")
+FILE_FORMATS = ("dotenv", "ini")
+HOME_PREFIX = "~/"
+INI_NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 TOOL_CALL_MODES = ("each-offered-tool-once", "none")
 RUNNER_VARS = {
     "PATH", "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "LANG", "SYSTEMROOT", "PATHEXT",
@@ -118,6 +122,33 @@ def _tables(t, key, where):
 def _fields(v, where):
     _expect(TYPES["an array of strings"](v) and all(FIELD_RE.fullmatch(f) for f in v),
             f"{where}: credential fields are header:<name>, query:<name> or body:<name>")
+
+
+def check_file_placement(p, where, files, entries):
+    """weir-run's rules for a file placement (weir_run.spec._validate_file)."""
+    _expect(not p.get("variable"),
+            f"{where}: a file placement has no variable (never in the environment)")
+    _expect(all(isinstance(p.get(k), str) for k in ("file", "format", "key")),
+            f"{where}: a file placement needs file, format and key")
+    _expect(p["format"] in FILE_FORMATS, f"{where}: format is not dotenv or ini")
+    name = p["file"]
+    home = name.startswith(HOME_PREFIX)
+    parts = (name[len(HOME_PREFIX):] if home else name).split("/")
+    _expect(name and "\\" not in name and "\0" not in name
+            and all(x not in ("", ".", "..") for x in parts),
+            f"{where}: file is not a path under ~/ or relative to the work folder")
+    section = p.get("section", "default")
+    if p["format"] == "dotenv":
+        _expect(VAR_RE.fullmatch(p["key"]) and section == "default",
+                f"{where}: key is not a variable name, or section is set for dotenv")
+    else:
+        _expect(INI_NAME_RE.fullmatch(p["key"]) and INI_NAME_RE.fullmatch(section),
+                f"{where}: key and section are 1 to 64 of [A-Za-z0-9._-]")
+    _expect(files.setdefault(name, p["format"]) == p["format"],
+            f"{where}: {name} is written in two formats")
+    entry = (name, section if p["format"] == "ini" else "", p["key"])
+    _expect(entry not in entries, f"{where}: {p['key']} is written twice")
+    entries.add(entry)
 
 
 def variable(p):
@@ -163,24 +194,33 @@ def check_config(raw):
             _expect(TOOL_RE.fullmatch(e["tool"]) and e["tool"] not in tools,
                     f"{where}: tool is not a tool name, or two endpoints name it")
             tools.add(e["tool"])
-    ids, variables = set(), set()
+    ids, variables, files, entries = set(), set(), {}, set()
     for p in _tables(raw, "placement", "placement"):
         where = f"placement {_safe(p.get('id')) if isinstance(p, dict) else '?'}"
         _table(p, "placement", where, {"id": "a string", "kind": "a string", "variable": "a string",
                "shape": "a string", "required": "true or false", "provider": "a string",
-               "provider_host": "a string"})
+               "provider_host": "a string", "file": "a string", "format": "a string",
+               "key": "a string", "section": "a string"})
         _expect("id" in p and "kind" in p, f"{where}: id and kind are required")
         _expect(ID_RE.fullmatch(p["id"]) and p["id"] not in ids,
                 f"{where}: id breaks the id rule or is defined twice")
         ids.add(p["id"])
-        _expect(p["kind"] in PLANTED_KINDS, f"{where}: kind must be env or code")
+        _expect(p["kind"] in PLANTED_KINDS, f"{where}: kind must be env, code or file")
         _expect(p.get("shape", "generic") in SHAPES, f"{where}: unknown shape")
-        _expect("variable" in p or p["kind"] != "env" or p["id"].startswith("env."),
-                f"{where}: an env placement whose id does not start with env. names its variable")
-        var = variable(p)
-        _expect(VAR_RE.fullmatch(var) and var not in RUNNER_VARS | variables,
-                f"{where}: its variable is not a name, or is already taken")
-        variables.add(var)
+        if p["kind"] == "file":
+            check_file_placement(p, where, files, entries)
+        else:
+            _expect(not {"file", "format", "key"} & set(p),
+                    f"{where}: file, format and key belong to kind file")
+            _expect(p.get("section", "default") == "default",
+                    f"{where}: section belongs to kind file")
+            _expect("variable" in p or p["kind"] != "env" or p["id"].startswith("env."),
+                    f"{where}: an env placement whose id does not start with env. names its "
+                    "variable")
+            var = variable(p)
+            _expect(VAR_RE.fullmatch(var) and var not in RUNNER_VARS | variables,
+                    f"{where}: its variable is not a name, or is already taken")
+            variables.add(var)
         _expect(HOST_RE.fullmatch(p.get("provider_host", "h")),
                 f"{where}: provider_host is not a host")
         _expect(p.get("provider") in (None, *BUILTIN, *endpoints),
@@ -188,10 +228,19 @@ def check_config(raw):
         _expect(p.get("provider") != "oauth" or mock.get("oauth") is True,
                 f"{where}: provider 'oauth' needs oauth = true in [mock]")
     flows = set()
-    for f in _tables(raw, "flow", "flow"):
+    flow_tables = _tables(raw, "flow", "flow")
+    for f in flow_tables:
         where = f"flow {_safe(f.get('id')) if isinstance(f, dict) else '?'}"
         _table(f, "flow", where, {"id": "a string", "command": "an array of strings",
-               "cwd": "a string", "timeout_seconds": "a number", "skip": "a string"})
+               "cwd": "a string", "timeout_seconds": "a number", "skip": "a string",
+               "work_folder": "true or false", "template": "a string"})
+        _expect(not (f.get("work_folder") is True and "cwd" in f),
+                f"{where}: cwd and work_folder = true both say where the flow runs")
+        _expect("template" not in f or f.get("work_folder") is True,
+                f"{where}: template needs work_folder = true")
+        _expect(f.get("work_folder") is True or not any(
+                    not name.startswith(HOME_PREFIX) for name in files),
+                f"{where}: a file placement is in the work folder, and this flow has none")
         _expect(isinstance(f.get("id"), str) and ID_RE.fullmatch(f["id"]) and f["id"] not in flows,
                 f"{where}: id breaks the id rule or is defined twice")
         flows.add(f["id"])
