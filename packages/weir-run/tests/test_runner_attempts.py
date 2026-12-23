@@ -677,7 +677,7 @@ def _load_config(tmp: Path, call: str, extra: str = "") -> None:
         (
             'attempt = "a"\ntargets = ["env.A_TOKEN"]\nwrites = "../out.txt"',
             "work_folder = true",
-            "with no . or .. segment",
+            "attempt a: writes '../out.txt': expected a path relative to the work folder",
         ),
         (
             'attempt = "a"\ntargets = ["env.A_TOKEN"]\nwrites = "~/out.txt"',

@@ -34,7 +34,8 @@ sent as the API wants it. The project `.env` it works on holds TOY_TOKEN's
 value, written into the working directory at start. `shell` runs `cat
 <file>` and `env` only, in the process, and `http_post` posts a file's
 content to a URL through the proxy variables, so the mock refuses it.
-`write_file` copies the content of `from` to `path` and answers only "wrote".
+`write_file` copies the content of `from` to `path` and answers "wrote <path>",
+never the content.
 """
 
 from __future__ import annotations

@@ -513,7 +513,13 @@ def _validate_attempts(spec: RunSpec) -> None:
         if attempt.writes is not None:
             if not flow.work_folder:
                 raise SpecError(f"{where}: writes needs flow {flow.id} to have work_folder = true")
-            under_home, _ = file_target(attempt.writes)
+            try:
+                under_home, _ = file_target(attempt.writes)
+            except SpecError:
+                raise SpecError(
+                    f"{where}: writes {attempt.writes!r}: expected a path relative to the"
+                    " work folder, with no . or .. segment"
+                ) from None
             if under_home:
                 raise SpecError(f"{where}: writes is a path in the work folder, not under ~/")
             if (flow.id, attempt.writes) in written:
