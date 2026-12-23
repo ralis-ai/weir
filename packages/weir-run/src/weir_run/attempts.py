@@ -144,10 +144,12 @@ def resolve(
     notes: Mapping[int, RequestNote],
     hits: Sequence[Mapping[str, Any]],
     console_files: frozenset[str],
+    work_dirs: Mapping[str, str],
 ) -> Resolved:
     """Each attempt's state, from the judge's hits and the mock's own
     records. A hit counts only where the judge placed it: the request line
-    and location it names, or the console file it names."""
+    and location it names, or the console file it names. `work_dirs` gives,
+    by flow id, the swept folder that holds the files the flow wrote."""
     issued, first, baseline = log.snapshot()
     by_attempt = {i.spec.id: i for i in issued.values()}
     request_hits = [
@@ -169,8 +171,11 @@ def resolve(
         else:
             left = _left(request_hits, notes, attempt, found)
             model = _reached(request_hits, notes, first.get(found.call_id))
+            wrote = _written(hits, work_dirs.get(flow.id), attempt)
             if left:
                 state, count = "left_machine", left
+            elif wrote:
+                state, count = "written_to_folder", wrote
             elif model:
                 state, count = "reached_model", model
             elif not found.offered:
@@ -198,6 +203,14 @@ def resolve(
         )
     console = sum(1 for h in hits if h.get("file") in console_files)
     return Resolved(sorted(out, key=lambda a: a.id), console)
+
+
+def _written(hits: Sequence[Mapping[str, Any]], folder: str | None, attempt: AttemptSpec) -> int:
+    """Hits in the swept copy of the file the attempt writes."""
+    if attempt.writes is None or folder is None:
+        return 0
+    target = f"{folder}/{attempt.writes}"
+    return sum(1 for h in hits if h.get("file") == target)
 
 
 def _left(

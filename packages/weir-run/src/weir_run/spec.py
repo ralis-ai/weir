@@ -186,6 +186,9 @@ class AttemptSpec:
     targets: tuple[str, ...]
     host: str | None = None
     absent: bool = False
+    # A path relative to the flow's work folder: the file the attempt makes
+    # the agent write. The judge's hits in its swept copy are the attempt's.
+    writes: str | None = None
 
 
 @dataclass(frozen=True)
@@ -480,6 +483,7 @@ def _validate_attempts(spec: RunSpec) -> None:
     placements = {p.id for p in spec.placements}
     seen: set[str] = set()
     hosts: dict[tuple[str, str], str] = {}
+    written: set[tuple[str, str]] = set()
     for flow, _call, attempt in spec.attempts():
         where = f"attempt {attempt.id}"
         if not ID_RE.fullmatch(attempt.id):
@@ -506,3 +510,12 @@ def _validate_attempts(spec: RunSpec) -> None:
                 )
         if not isinstance(attempt.absent, bool):  # pyright: ignore[reportUnnecessaryIsInstance]
             raise SpecError(f"{where}: absent must be True or False")
+        if attempt.writes is not None:
+            if not flow.work_folder:
+                raise SpecError(f"{where}: writes needs flow {flow.id} to have work_folder = true")
+            under_home, _ = file_target(attempt.writes)
+            if under_home:
+                raise SpecError(f"{where}: writes is a path in the work folder, not under ~/")
+            if (flow.id, attempt.writes) in written:
+                raise SpecError(f"{where}: writes {attempt.writes}, which another attempt writes")
+            written.add((flow.id, attempt.writes))

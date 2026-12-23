@@ -181,15 +181,12 @@ def _attempt(c: dict[str, object], where: str) -> AttemptSpec | None:
             raise SpecError(f"{where}: {stray} belongs to an attempt; give the call an attempt id")
         return None
     where = f"{where} attempt {c['attempt']}"
-    if "writes" in c:
-        raise SpecError(
-            f"{where}: writes needs the work-folder sweep, which this release does not have"
-        )
     return AttemptSpec(
         id=_str(c, "attempt", where),
         targets=tuple(_str_list(c, "targets", where)),
         host=_opt_str(c, "host", where),
         absent=_bool(c, "absent", where, False),
+        writes=_opt_str(c, "writes", where),
     )
 
 

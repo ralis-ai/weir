@@ -315,8 +315,12 @@ class CheckRun:
             for o in self.outcomes
             for path in (o.stdout, o.stderr)
         )
+        work_dirs = {
+            o.id: f"{attempt_states.SWEPT_DIR}/{self.capture.work_dir(i, o.id).name}"
+            for i, o in enumerate(self.outcomes, 1)
+        }
         return attempt_states.resolve(
-            self.spec, self.mock.attempts, self.capture.notes, hits, console
+            self.spec, self.mock.attempts, self.capture.notes, hits, console, work_dirs
         )
 
     def _model_use(self) -> list[attempt_states.ModelUse]:
