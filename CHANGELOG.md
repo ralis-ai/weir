@@ -23,46 +23,39 @@
   draft: weir-run's fixed rule gives the verdict, and a person merges.
   They need weir-run 0.5.0 or later. Install and use:
   [skills/README.md](skills/README.md).
-- **A flow that sends no telemetry can say so and get a clean verdict**
-  (`weir-scan`, `weir-run`, the GitHub Action). A canary run used to be
-  incomplete (exit 3, `empty_capture`) whenever the telemetry held no span, log record or
-  metric data point, so an agent that sends none could never pass. Put
-  `telemetry = "none"` at the top of the `weir-run` config, or write a
-  `{"type": "telemetry", "declared": "none"}` ledger record, and the run
-  has no `empty_capture` reason. The scope is printed every time: the text
-  report ends `telemetry: not checked (declared none)` before its result
-  line (the Action's pull request comment and step summary keep it), the JSON report has `"telemetry": "declared_none"` (`"checked"`
-  otherwise), and the run's evidence record carries the same field. Nothing
-  else is softened: a planted value in the console output or in a request
-  to anything but its own provider is still a leak, a required placement
-  the flow never used (the model call included) or a flow that is not `ok`
-  is still incomplete, and telemetry that arrives despite the declaration
-  is incomplete with a new reason, `declared_telemetry_sent`. `weir-run`
-  refuses a declaration, before any flow runs, when the weir-scan it finds
-  does not know it. **The run evidence record is now
-  `weir-run-evidence/2`**, which adds the required `telemetry` field and
-  the `declared_telemetry_sent` reason; `weir-run-evidence/1` and its schema
-  are unchanged and `weir-run predicate` still loads a v1 record
+- **A flow that sends no telemetry can say so in the `weir-run` config**
+  (`weir-run`, the GitHub Action). Put `telemetry = "none"` at the top of
+  the `weir-run` config and the run has no `empty_capture` reason. The
+  Action's pull request comment and step summary keep the
+  `telemetry: not checked (declared none)` line. `weir-run` refuses a
+  declaration, before any flow runs, when the weir-scan it finds does not
+  know it. **The run evidence record is now `weir-run-evidence/2`**, which
+  adds the required `telemetry` field and the `declared_telemetry_sent`
+  reason; `weir-run-evidence/1` and its schema are unchanged and
+  `weir-run predicate` still loads a v1 record
   ([docs/canary.md](docs/canary.md#declared-scope)).
-- **The GitHub Action runs on a schedule and whenever your agent's model,
-  prompts, tools or dependencies change** (action). The action README
-  has a workflow for `schedule`, `workflow_dispatch` and `push` with
-  `paths:`, beside `pull_request`, and the off-pull-request path is
-  tested. Each run now passes `--evidence` and `--export` to a weir-run
-  that has them (no `--export` when the config sets its own `export`,
-  which is still written where the config says) and writes a run
-  record, `weir-action-run/1` (JSON Schema in `action/`): what triggered the run, the commit, the files'
-  digests and, per flow, the model ids, prompt and tool-set digests and
-  destinations the agent sent. Given `approved-record`, the run record of
-  your last approved release, it names the fields that changed since then,
-  and the step summary shows them. A scripted run claims only the agent's
-  side of a model change, never how a model behaves. The report, the
-  evidence record, the export and the run record are uploaded as one
-  artifact, `weir-<comment-key>`, by default; `artifact: false` turns it
-  off. The export holds the prompts and tool definitions the agent sent,
-  with every planted value replaced, so a public repository's readers can
-  download them. With weir-run 0.4.0, which has neither option, the
-  action warns and the record has no fingerprint. New output: `record`.
+
+## [0.11.0] - 2026-12-22
+
+**Behaviour change:** a canary run whose capture holds a long piece of a planted
+value is now incomplete (exit 3), not clean. `weir scan` also exits 3 for an export
+with only metrics (was 2), and for a JSON Lines export with a line it
+cannot read or that is not an object (was clean). See Changed and Fixed.
+
+### Added
+- **A flow that sends no telemetry can say so and get a clean verdict**
+  (`weir-scan`). A canary run used to be incomplete (exit 3,
+  `empty_capture`) whenever the telemetry held no span, log record or
+  metric data point, so an agent that sends none could never pass. A ledger
+  record `{"type": "telemetry", "declared": "none"}` removes the
+  `empty_capture` reason. The scope is printed every time: the text report
+  ends `telemetry: not checked (declared none)` before its result line, and
+  the JSON report has `"telemetry": "declared_none"` (`"checked"` otherwise).
+  Nothing else is softened: a planted value in the console output or in a
+  request to anything but its own provider is still a leak, a required
+  placement the flow never used (the model call included) or a flow that is
+  not `ok` is still incomplete, and telemetry that arrives despite the
+  declaration is incomplete with a new reason, `declared_telemetry_sent`.
 - **Gemini API keys that start with `AQ.` are now detected** (`weir-scan`).
   Google AI Studio issues Gemini API keys in this form beside the `AIza`
   one: `AQ.`, a fixed four-character marker, then 46 characters of
@@ -115,6 +108,24 @@
   query. A presigned AWS URL's session token was before only a review-queue
   line under the key name `Token` whose value ran on to the end of the
   query ([docs/scan.md](docs/scan.md)).
+- **The exposure scan reads JSON escapes** (`weir-scan`). `weir scan` and `weir gauge`
+  find a credential when the JSON around it writes any of its letters as a
+  `\uXXXX` escape. Where a string the scan reads (tool-call arguments or
+  any other attribute value, a log body, in a span or a log record) is
+  JSON or holds a JSON object or array, it is also read with its escapes
+  undone, by the decoded view the canary judge reads and by the same rule.
+  The credential is reported at the same span or log record and location
+  as the plain value would be, with the same class, grade, last 4 and
+  fingerprint, and a credential found both as written and decoded is one
+  finding. Under the key `token`, a letter written `\u0041` in JSON now
+  counts as the letter it stands for. The view undoes every JSON escape,
+  not only `\uXXXX` (`\n`, `\t`, `\"`, `\\` and `\/` too), so JSON text
+  that holds any escape can gain findings, triage findings included, and
+  `weir gauge` then shows them instead of `no credential-shaped values`.
+  Text is unescaped up to 16 times; a string escaped deeper is counted as
+  `1 value not scanned`, never as clean. Text that holds no JSON is read
+  as written, and for text with no JSON escape every other scan and gauge
+  result is unchanged (docs/scan.md, "JSON escapes").
 
 ### Changed
 - **A long piece of a planted value makes a canary run incomplete**
@@ -143,6 +154,13 @@
   not reported. The inventory also finds the signed-URL credentials above in
   project files. The value of a URL credential is still the whole URL
   ([docs/inventory.md](docs/inventory.md)).
+- **`weir gauge` no longer says `no credential-shaped values` when a value went
+  unscanned** (`weir-scan`). That is any value the exposure scan reports not scanned,
+  for any reason: bytes that are not UTF-8, a value in a shape the scan does not
+  read, a value nested past the depth cap, or a string escaped past the decoded
+  view's bound.
+  The exposure line then gives the counts alone, followed by the
+  `value not scanned` line.
 
 ### Fixed
 - **`weir scan` names a resource it could not read** (`weir-scan`). In an
@@ -212,6 +230,20 @@
   was built and prints the same not-scanned line. JSON with none of the
   three lists still exits 2, and its message now names all three
   ([docs/scan.md](docs/scan.md#limits)).
+
+### Corpus
+- The four diffspec baselines were regenerated for the package version,
+  which they embed: `weir_version` moved from 0.10.0 to 0.11.0. That diff
+  is version-only; no flow fact, node count or finding moved.
+- Three of the four diffspec baselines (`injection-exfil`,
+  `injection-exfil-context-only` and `injection-exfil.with-observations`) changed
+  `catalog_digest` since 0.10.0, for new and changed classes (#96, #115);
+  the skew baseline keeps its digest.
+- `fixtures/exposure/attribute-exposure.json` changed to hold the URL
+  credential lines, and `attribute-exposure.expected.json` was regenerated for them and
+  for the JSON escape reading (#96, #105).
+- `fixtures/otlp-corrupt/undecodable-resource.json` is new: an OTLP export
+  with a resource the decoder cannot read (#135).
 
 ## [weir-run 0.5.0] - 2026-12-13
 
@@ -298,6 +330,31 @@ passes with weir-scan 0.7.0 and with 0.10.0 as the judge.
   `weir-run verify` records it as `judge_other`, a reason it does not know
   by name; the record's schema is unchanged
   ([docs/verify.md](docs/verify.md)).
+
+## [action v0.10.2] - 2026-12-13
+
+Released on its own as the GitHub Action, `v0.10.2`.
+
+### Added
+- **The GitHub Action runs on a schedule and whenever your agent's model,
+  prompts, tools or dependencies change** (action). The action README
+  has a workflow for `schedule`, `workflow_dispatch` and `push` with
+  `paths:`, beside `pull_request`, and the off-pull-request path is
+  tested. Each run now passes `--evidence` and `--export` to a weir-run
+  that has them (no `--export` when the config sets its own `export`,
+  which is still written where the config says) and writes a run
+  record, `weir-action-run/1` (JSON Schema in `action/`): what triggered the run, the commit, the files'
+  digests and, per flow, the model ids, prompt and tool-set digests and
+  destinations the agent sent. Given `approved-record`, the run record of
+  your last approved release, it names the fields that changed since then,
+  and the step summary shows them. A scripted run claims only the agent's
+  side of a model change, never how a model behaves. The report, the
+  evidence record, the export and the run record are uploaded as one
+  artifact, `weir-<comment-key>`, by default; `artifact: false` turns it
+  off. The export holds the prompts and tool definitions the agent sent,
+  with every planted value replaced, so a public repository's readers can
+  download them. With weir-run 0.4.0, which has neither option, the
+  action warns and the record has no fingerprint. New output: `record`.
 
 ## [0.10.0] - 2026-11-12
 
@@ -402,24 +459,6 @@ also fail on 3. See Changed.
   decisions are made, how changes land, how to become a maintainer and how
   the document changes. It names the security lead, who `SECURITY.md` now
   names too. `CONTRIBUTING.md` links to it.
-- **The exposure scan reads JSON escapes.** `weir scan` and `weir gauge`
-  find a credential when the JSON around it writes any of its letters as a
-  `\uXXXX` escape. Where a string the scan reads (tool-call arguments or
-  any other attribute value, a log body, in a span or a log record) is
-  JSON or holds a JSON object or array, it is also read with its escapes
-  undone, by the decoded view the canary judge reads and by the same rule.
-  The credential is reported at the same span or log record and location
-  as the plain value would be, with the same class, grade, last 4 and
-  fingerprint, and a credential found both as written and decoded is one
-  finding. Under the key `token`, a letter written `\u0041` in JSON now
-  counts as the letter it stands for. The view undoes every JSON escape,
-  not only `\uXXXX` (`\n`, `\t`, `\"`, `\\` and `\/` too), so JSON text
-  that holds any escape can gain findings, triage findings included, and
-  `weir gauge` then shows them instead of `no credential-shaped values`.
-  Text is unescaped up to 16 times; a string escaped deeper is counted as
-  `1 value not scanned`, never as clean. Text that holds no JSON is read
-  as written, and for text with no JSON escape every other scan and gauge
-  result is unchanged (docs/scan.md, "JSON escapes").
 
 ### Changed
 - **`weir scan` exits 3, incomplete, when the export holds data the scan
@@ -542,12 +581,6 @@ nothing of weir-scan's `weir canary judge`.
   `call_mock_<n>_<i>`** (were `call_<n>_<i>`), so an id a program or a
   framework makes up is less likely to look like one the mock issued.
 - Project links point to github.com/ralis-ai/weir.
-- `weir gauge` no longer says `no credential-shaped values` whenever the
-  exposure scan reports any value not scanned, for any reason: bytes that
-  are not UTF-8, a value in a shape the scan does not read, a value nested
-  past the depth cap, or a string escaped past the decoded view's bound.
-  The exposure line then gives the counts alone, followed by the
-  `value not scanned` line.
 
 ### Fixed
 - **weir-run never relays a slice of a planted key.** When `weir-run run`
