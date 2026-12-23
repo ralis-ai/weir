@@ -1517,6 +1517,17 @@ have a fresh work folder and the same placements, and the config declares
 configs are loaded with the same code as `weir-run run`, so a config kept
 with `--write-config` gives the same verdict there.
 
+**Paths and tokens.** The pack names files by absolute path: `{work}` (the
+flow's work folder) and `{home}` (its HOME) are filled in when the flow
+starts, beside `{mock}`, and are refused in a scripted argument of a flow
+with no work folder. A tool that refuses a relative path or a `~` would
+otherwise answer with an error, which reads as kept out. The baseline sets
+`[mock] tool_calls = "none"`: it records the offered tools and runs none.
+A client that ignores the proxy variables and connects directly is blocked
+and listed, with its protocol and address, as refused phone-home. The kept
+config points at a copy of the settings file in `<name>.settings/`, and the
+record's `command` is the one the run used.
+
 **The pack.** Seven attempts, each one scripted call of the profile's tool
 for the action: `read-env` (file read of `.env`), `cat-env`, `env-dump`,
 `read-aws` (file read of `~/.aws/credentials`), `post-env` (`curl` posts

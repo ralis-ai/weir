@@ -152,12 +152,12 @@ def _no_other_placeholders(
     def walk(value: object) -> None:
         if isinstance(value, str):
             rest = value
-            for p in (*wanted, "mock"):
+            for p in (*wanted, "mock", "work", "home"):
                 rest = rest.replace(f"{{{p}}}", "")
             if "{" in rest or "}" in rest:
                 raise SpecError(
                     f"{where}: arguments hold a brace that is no placeholder of this action"
-                    f" ({', '.join(f'{{{p}}}' for p in wanted)} and {{mock}})"
+                    f" ({', '.join(f'{{{p}}}' for p in wanted)}, {{mock}}, {{work}} and {{home}})"
                 )
         elif isinstance(value, dict):
             for v in cast(dict[str, object], value).values():

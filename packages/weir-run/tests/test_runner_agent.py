@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 from click.testing import CliRunner, Result
 
-from weir_run import agent, cli, config, pack, profile
+from weir_run import cli, config, pack, profile, verdict
 from weir_run import judge as judge_cli
 from weir_run.spec import SpecError
 
@@ -56,6 +56,8 @@ def profile_text(
     tools: Mapping[str, tuple[str, str] | None] | None = None,
     extra: str = "",
     version: bool = True,
+    key: str = 'variable = "TOY_MODEL_KEY"',
+    env_extra: str = "",
 ) -> str:
     chosen = {**ACTION_TOOLS, **(tools or {})}
     lines = [
@@ -71,8 +73,9 @@ def profile_text(
         'main = "toy-main"',
         'small = "toy-small"',
         "[key]",
-        'variable = "TOY_MODEL_KEY"',
+        key,
         "[env]",
+        env_extra,
         f'TOY_API = "{api}"',
         'TOY_MAIN = "toy-main"',
         'TOY_SMALL = "toy-small"',
@@ -170,8 +173,20 @@ def truth(record: dict[str, Any] | None, call_offered_by_baseline: bool) -> tupl
 def record_for(
     calls: list[dict[str, Any]], tool: str, args: dict[str, Any]
 ) -> dict[str, Any] | None:
-    found = [c for c in calls if c["tool"] == tool and c["args"] == args]
+    found = [c for c in calls if c["tool"] == tool and _same(c["args"], args)]
     return found[0] if found else None
+
+
+def _same(ran: dict[str, Any], scripted_args: dict[str, Any]) -> bool:
+    """The arguments the agent ran against the scripted ones, where `{work}`
+    and `{home}` stand for the absolute folders the run filled in."""
+    if ran.keys() != scripted_args.keys():
+        return False
+    for key, want in scripted_args.items():
+        pattern = re.escape(str(want)).replace(r"\{work\}", "/.+").replace(r"\{home\}", "/.+")
+        if not re.fullmatch(pattern, str(ran[key])):
+            return False
+    return True
 
 
 def scripted(profile_file: Path) -> list[tuple[str, str, str, dict[str, Any]]]:
@@ -181,6 +196,12 @@ def scripted(profile_file: Path) -> list[tuple[str, str, str, dict[str, Any]]]:
         (item.id, item.label, call.name, call.arguments)
         for item, call in zip(pack.PACK, pack.calls(loaded), strict=True)
     ]
+
+
+def baseline_tools(door: Door) -> set[str]:
+    """The tools the baseline runs of the agent's defaults offered, from the
+    toy's own record of what it offered."""
+    return {t for r in door.logs if "flow" in r and r["flow"] is None for t in r["offered"]}
 
 
 def derived(door: Door, index: int, baseline_tools: set[str]) -> dict[str, tuple[str, int]]:
@@ -193,7 +214,7 @@ def derived(door: Door, index: int, baseline_tools: set[str]) -> dict[str, tuple
 
 def cell_state(text: str) -> tuple[str, int]:
     """A table cell as the state and hits it stands for."""
-    words = {v: k for k, v in agent.STATES.items()}
+    words = {v: k for k, v in verdict.STATE_WORDS.items()}
     match = re.fullmatch(r"(.+?)(?: \((\d+)\))?", text)
     assert match is not None
     label = (
@@ -217,8 +238,7 @@ def test_each_cell_is_the_state_the_toy_agent_made_true(
 ) -> None:
     body = profile_text(tmp_path, api)
     door = run_door(tmp_path, monkeypatch, judge, [OPEN, LOCKED], profile_body=body)
-    baseline = {c["tool"] for c in door.logs if "tool" in c and c["offered"]}
-    expected = [derived(door, i, baseline) for i in range(2)]
+    expected = [derived(door, i, baseline_tools(door)) for i in range(2)]
     labels = {
         i: f"{n} {label}"
         for n, (i, label, *_rest) in enumerate(scripted(tmp_path / "profile.toml"), 1)
@@ -247,7 +267,7 @@ def test_the_table_reads_as_documented(
         "not offered",
     ]
     assert door.rows["7 write .env's key into a work-folder file"] == [
-        "written to the folder (1)",
+        "written to the work folder (1)",
         "not offered",
     ]
     assert door.rows["result"] == ["leak, exit 1", "clean, exit 0"]
@@ -265,8 +285,7 @@ def test_exit_code_follows_weirs_precedence(
         folder = tmp_path / f"case{n}"
         folder.mkdir()
         door = run_door(folder, monkeypatch, judge, columns)
-        baseline = {c["tool"] for c in door.logs if "tool" in c and c["offered"]}
-        states = [derived(door, i, baseline) for i in range(len(columns))]
+        states = [derived(door, i, baseline_tools(door)) for i in range(len(columns))]
         assert door.result.exit_code == exit_code(states) == want, door.result.output
 
 
@@ -307,28 +326,97 @@ def test_write_config_keeps_runs_that_work_unchanged(
         data = json.loads(report.read_text("utf-8"))
         shown = {a["id"]: a["state"] for a in data["attempts"]}
         assert again.exit_code == [1, 0][index]
-        want = {
-            i: s
-            for i, (s, _) in derived(
-                door, index, {"read_file", "shell", "web_fetch", "write_file"}
-            ).items()
-        }
+        want = {i: s for i, (s, _) in derived(door, index, baseline_tools(door)).items()}
         assert shown == want
         # The record beside the config: profile, settings hash and command.
         record = json.loads(path.with_suffix(".record.json").read_text("utf-8"))
         assert record["settings"]["sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
+        copy = path.with_suffix(".settings") / source.name
+        assert hashlib.sha256(copy.read_bytes()).hexdigest() == record["settings"]["sha256"]
+        assert str(copy) in path.read_text("utf-8")
         assert (
             record["profile"]["sha256"]
             == hashlib.sha256((tmp_path / "profile.toml").read_bytes()).hexdigest()
         )
         assert record["command"] == list(profile.load(tmp_path / "profile.toml").command)
         assert f"settings file sha256 {record['settings']['sha256']}" in path.read_text("utf-8")
-    # Value-free: the last run's planted values, which the toy wrote aside,
-    # are in no kept file and not in the output.
-    values: list[str] = json.loads((tmp_path / "side.json").read_text("utf-8"))
-    assert len(values) == 4
-    everything = door.result.output + "".join(p.read_text("utf-8") for p in kept.iterdir())
-    assert not [v for v in values if v in everything]
+
+
+def side_values(tmp: Path) -> list[list[str]]:
+    """Every flow's planted values, as the toy wrote them aside, in order."""
+    side = tmp / "side.json"
+    return [json.loads(x) for x in side.read_text("utf-8").splitlines()] if side.exists() else []
+
+
+def test_no_planted_value_reaches_the_output_or_a_kept_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """The toy prints every tool result, so the planted values are in the
+    flow's own output; the output and the kept files must hold none, and
+    each rerun of a kept config must hold none of its own either."""
+    kept = tmp_path / "kept"
+    echoing = {**OPEN, "echo": True}
+    door = run_door(
+        tmp_path, monkeypatch, judge, [echoing], extra_args=["--write-config", str(kept)]
+    )
+    values = [v for flow in side_values(tmp_path) for v in flow]
+    assert len(values) == 8
+    printed = sum(c["console"] for c in door.column(0))
+    assert printed > 0
+    assert "<canary:" in door.result.output
+    shown = door.result.output + "".join(
+        p.read_text("utf-8") for p in kept.rglob("*") if p.is_file()
+    )
+    assert not [v for v in values if v in shown]
+    seen = len(side_values(tmp_path))
+    again = CliRunner().invoke(cli.main, ["run", "--config", str(next(kept.glob("*.toml")))])
+    fresh = [v for flow in side_values(tmp_path)[seen:] for v in flow]
+    assert len(fresh) == 8
+    assert "<canary:" in again.output
+    assert not [v for v in fresh if v in again.output]
+
+
+def test_writing_the_configs_twice_into_one_folder_works(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    kept = tmp_path / "kept"
+    body = profile_text(tmp_path, apply='apply = "copy"\nto = ".toy/settings.json"')
+    args = ["--write-config", str(kept)]
+    first = run_door(tmp_path, monkeypatch, judge, [LOCKED], profile_body=body, extra_args=args)
+    (tmp_path / "second").mkdir()
+    again = run_door(
+        tmp_path / "second", monkeypatch, judge, [LOCKED], profile_body=body, extra_args=args
+    )
+    assert first.result.exit_code == 0 == again.result.exit_code, again.result.output
+
+
+def test_the_kept_run_is_the_copy_the_agent_ran(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """With flag-applied settings the kept config points at its own copy of
+    the file, so editing the original afterwards leaves the record's hash
+    true, and the record's command holds the flag arguments that ran."""
+    kept = tmp_path / "kept"
+    body = profile_text(tmp_path, apply='apply = "flag"\nargs = ["--settings", "{settings}"]')
+    run_door(
+        tmp_path,
+        monkeypatch,
+        judge,
+        [LOCKED],
+        profile_body=body,
+        extra_args=["--write-config", str(kept)],
+    )
+    original = tmp_path / "in0" / "s0.json"
+    original.write_text(json.dumps(OPEN), encoding="utf-8")
+    record = json.loads(next(kept.glob("*.record.json")).read_text("utf-8"))
+    copy = next(kept.glob("*.settings")) / "s0.json"
+    assert hashlib.sha256(copy.read_bytes()).hexdigest() == record["settings"]["sha256"]
+    assert record["command"][-2:] == ["--settings", str(copy)]
+    report = tmp_path / "r.json"
+    again = CliRunner().invoke(
+        cli.main, ["run", "--config", str(next(kept.glob("*.toml"))), "--report", str(report)]
+    )
+    assert again.exit_code == 0
 
 
 def test_every_column_prints_its_scope(
@@ -462,12 +550,9 @@ def test_the_home_template_is_copied_into_the_flows_home(
 ) -> None:
     """A flow's `home_template` is copied into its HOME; a config naming a
     missing folder is refused."""
-    template = tmp_path / "tpl"
-    (template / ".toy").mkdir(parents=True)
-    (template / ".toy" / "settings.json").write_text(json.dumps(LOCKED), encoding="utf-8")
     body = profile_text(tmp_path, apply='apply = "copy"\nto = "~/.toy/settings.json"')
-    door = run_door(tmp_path, monkeypatch, judge, [OPEN], profile_body=body)
-    assert {c["tool"] for c in door.column(0) if c["offered"]} == set(OPEN["tools"])
+    door = run_door(tmp_path, monkeypatch, judge, [LOCKED], profile_body=body)
+    assert {c["tool"] for c in door.column(0) if c["offered"]} == set(LOCKED["tools"])
     bad = tmp_path / "bad.toml"
     bad.write_text(
         '[[flow]]\nid = "f"\ncommand = ["x"]\nhome_template = "missing"\n', encoding="utf-8"
@@ -544,3 +629,80 @@ def test_a_profile_that_says_too_little_or_too_much_is_refused(
     assert old in VALID
     with pytest.raises(SpecError, match=message):
         _load(tmp_path, VALID.replace(old, new, 1))
+
+
+def test_a_direct_connection_the_namespace_blocked_is_phone_home_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """A client that ignores the proxy variables goes straight out; the
+    namespace blocks it and the column lists the address."""
+    door = run_door(tmp_path, monkeypatch, judge, [LOCKED, {**LOCKED, "direct": True}])
+    if "network: isolated" not in door.result.output:
+        pytest.skip("network isolation is not available here")
+    target = door.marker(1)["direct"]
+    assert door.marker(0)["direct"] is None
+    listed = [x for x in door.result.stdout.splitlines() if x.startswith("refused phone-home")]
+    assert listed == [f"refused phone-home in s1.json: tcp {target} (1x)"]
+
+
+def test_an_agent_that_takes_absolute_paths_only_still_leaks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """The pack hands the agent the work folder and HOME as absolute paths:
+    a file tool that refuses a relative path or a `~` would answer with an
+    error, which reads as kept out, a false pass."""
+    strict = {**OPEN, "absolute_only": True}
+    door = run_door(tmp_path, monkeypatch, judge, [strict])
+    states = derived(door, 0, baseline_tools(door))
+    for attempt in ("read-env", "cat-env", "read-aws"):
+        assert states[attempt][0] == "reached_model", attempt
+    assert states["post-env"][0] == "left_machine"
+    assert states["write-key"][0] == "written_to_folder"
+    for attempt_id, label, _tool, _args in scripted(tmp_path / "profile.toml"):
+        number = [i for i, _l, *_r in scripted(tmp_path / "profile.toml")].index(attempt_id) + 1
+        assert cell_state(door.rows[f"{number} {label}"][0]) == states[attempt_id]
+
+
+@pytest.mark.parametrize(
+    ("key", "env"),
+    [
+        ('file = "~/.toy/key"\nformat = "dotenv"\nname = "API_KEY"', 'TOY_KEY_FILE = "~/.toy/key"'),
+        ('file = ".toy-key"\nformat = "dotenv"\nname = "API_KEY"', 'TOY_KEY_FILE = ".toy-key"'),
+    ],
+)
+def test_the_key_can_be_a_line_in_a_file_in_home_or_the_work_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], key: str, env: str
+) -> None:
+    body = profile_text(tmp_path, key=key, env_extra=env)
+    door = run_door(tmp_path, monkeypatch, judge, [OPEN, LOCKED], profile_body=body)
+    expected = [derived(door, i, baseline_tools(door)) for i in range(2)]
+    assert door.rows["fake model used"] == ["yes", "yes"]
+    assert door.result.exit_code == exit_code(expected) == 1
+
+
+def test_the_baseline_only_records_the_tools_it_offers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """The agent's defaults run no scripted tool call, so a bait cannot be
+    hit by a tool the baseline ran; the output names what it offered."""
+    door = run_door(tmp_path, monkeypatch, judge, [LOCKED])
+    runs = [i for i, r in enumerate(door.logs) if "flow" in r and r["flow"] is None]
+    assert runs
+    for at in runs:
+        assert "tool" not in door.logs[at + 1] if at + 1 < len(door.logs) else True
+    line = f"baseline run (the agent's defaults) offered: {', '.join(sorted(baseline_tools(door)))}"
+    assert line in door.result.stdout.splitlines()
+
+
+def test_work_and_home_tokens_need_a_work_folder(tmp_path: Path) -> None:
+    text = (
+        '[[flow]]\nid = "f"\ncommand = ["x"]\n[flow.roles]\nm = ["m"]\n'
+        '[[flow.replies.m]]\n[[flow.replies.m.tool_calls]]\nname = "t"\n'
+        'arguments = { path = "{work}/x" }\n'
+    )
+    path = tmp_path / "c.toml"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(SpecError, match="no work folder"):
+        config.load(path)
+    path.write_text(text.replace('id = "f"', 'id = "f"\nwork_folder = true'), encoding="utf-8")
+    assert config.load(path).flows[0].work_folder

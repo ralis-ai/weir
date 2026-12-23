@@ -169,7 +169,7 @@ class CheckRun:
         self.mock.tools.start_flow()
         self.capture.flow = flow.id
         self._unmediated_at.append((flow.id, Counter(dict(self.mock.tools.unmediated()))))
-        self.mock.model.start_flow(flow, self.mock_url)
+        self.mock.model.start_flow(flow, self.mock_url, work, home)
         status = flows.run(flow, env, stdout, stderr, self.python, self.jail, work)
         if work is not None:
             workfolder.sweep(work, before, self.capture.work_dir(index, flow.id))

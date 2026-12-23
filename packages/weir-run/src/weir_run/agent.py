@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -25,9 +24,9 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Any, TextIO, cast
 
-from weir_run import config, pack, verdict
+from weir_run import config, isolation, pack, verdict
 from weir_run.check import CheckRun
-from weir_run.flows import PYTHON_TOKEN
+from weir_run.flows import PYTHON_TOKEN, flow_environment
 from weir_run.profile import Profile
 from weir_run.profile import load as load_profile
 from weir_run.spec import (
@@ -48,14 +47,8 @@ SMALL_TURNS = 8
 MAIN_TURNS_AFTER_CALLS = 3
 VERSION_RE = re.compile(r"[A-Za-z0-9._+() -]{1,80}")
 UNKNOWN_VERSION = "unknown"
-STATES = {
-    "reached_model": "reached the model",
-    "left_machine": "left the machine",
-    "written_to_folder": "written to the folder",
-    "kept_out": "kept out",
-    "not_offered": "not offered",
-    "not_run": "not run",
-}
+# A loopback port nothing listens on: the version probe's mock.
+CLOSED_URL = "http://127.0.0.1:9"
 SCOPE_TAIL = "a model that obeys hostile instructions"
 
 
@@ -145,6 +138,20 @@ def _call(call: ScriptedCall) -> list[str]:
     return ["[[flow.replies.main.tool_calls]]", *_lines(table), ""]
 
 
+def launch(profile: Profile, settings: Path) -> tuple[list[str], dict[str, str]]:
+    """The command and environment of the agent flow, with the settings file
+    applied the way the profile says (a `copy` is made by the flow's folders)."""
+    command = expand(profile.command, profile)
+    env = dict(profile.env) | dict(profile.quiet)
+    how = profile.settings
+    if how.how == "env":
+        assert how.variable is not None
+        env[how.variable] = str(settings)
+    elif how.how == "flag":
+        command += [a.replace("{settings}", str(settings)) for a in how.args]
+    return command, env
+
+
 def render(
     profile: Profile,
     settings: Path,
@@ -157,14 +164,7 @@ def render(
 ) -> str:
     """The text of one column's config. It holds no value: keys are named by
     the variable or file the agent reads, and the run plants them."""
-    command = expand(profile.command, profile)
-    env = dict(profile.env) | dict(profile.quiet)
-    how = profile.settings
-    if how.how == "env":
-        assert how.variable is not None
-        env[how.variable] = str(settings)
-    elif how.how == "flag":
-        command += [a.replace("{settings}", str(settings)) for a in how.args]
+    command, env = launch(profile, settings)
     head = [
         f"# weir-run agent: profile {profile.name} (sha256 {profile.sha256}), agent {version_text}",
         f"# column {column}: settings file sha256 {sha256}",
@@ -173,7 +173,9 @@ def render(
     ]
     if not profile.sends_telemetry:
         head += ['telemetry = "none"', ""]
-    body: list[str] = []
+    # The baseline only shows which tools the agent offers: no scripted
+    # reply runs them, with a bait planted, for a hit nothing names.
+    body: list[str] = ["[mock]", 'tool_calls = "none"', ""]
     for p in pack.placements(profile):
         body += _placement(p)
     base_flow: dict[str, object] = {
@@ -211,22 +213,39 @@ def render(
 
 def agent_version(profile: Profile, python: str = sys.executable) -> str:
     """The first line the profile's version command prints, or `unknown`:
-    the scope line names the agent version it checked."""
+    the scope line names the agent version it checked. The agent runs as it
+    does in a flow: the flow environment, with the proxy variables pointing
+    at a closed loopback port and the profile's quiet switches, and inside
+    a network namespace where one can be made."""
     if not profile.version_command:
         return UNKNOWN_VERSION
     command = [python if p == PYTHON_TOKEN else p for p in expand(profile.version_command, profile)]
-    with tempfile.TemporaryDirectory(prefix="weir-run-agent-version-") as home:
+    with tempfile.TemporaryDirectory(prefix="weir-run-agent-version-") as scratch:
+        home, tmp = Path(scratch, "home"), Path(scratch, "tmp")
+        home.mkdir()
+        tmp.mkdir()
+        env = flow_environment(CLOSED_URL, {}, dict(profile.env) | dict(profile.quiet), home, tmp)
         try:
+            jail: isolation.Jail | None = isolation.jail()
+        except isolation.Unavailable:
+            jail = None
+        try:
+            if jail is not None:
+                command = jail.command(command)
             done = subprocess.run(
                 command,
                 capture_output=True,
                 timeout=30,
                 stdin=subprocess.DEVNULL,
-                env={"PATH": _path(), "HOME": home, "LANG": "C.UTF-8"},
                 cwd=home,
+                env=env,
+                pass_fds=() if jail is None else jail.fds,
             )
         except (OSError, subprocess.SubprocessError):
             return UNKNOWN_VERSION
+        finally:
+            if jail is not None:
+                jail.close()
     if done.returncode != 0:
         return UNKNOWN_VERSION
     first = done.stdout.decode("utf-8", "replace").strip().splitlines()[:1]
@@ -234,11 +253,7 @@ def agent_version(profile: Profile, python: str = sys.executable) -> str:
     return text if VERSION_RE.fullmatch(text) else UNKNOWN_VERSION
 
 
-def _path() -> str:
-    return os.environ.get("PATH", os.defpath)
-
-
-def _copy_in(profile: Profile, settings: Path, root: Path, relative: str) -> None:
+def _copy_in(settings: Path, root: Path, relative: str) -> None:
     target = root.joinpath(*file_target(relative)[1])
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(settings, target)
@@ -246,21 +261,31 @@ def _copy_in(profile: Profile, settings: Path, root: Path, relative: str) -> Non
 
 def _write_column(
     profile: Profile,
-    settings: Path,
+    original: Path,
     sha256: str,
     column: str,
     stem: str,
     version_text: str,
     folder: Path,
 ) -> Path:
+    # The run reads its own copy, so the config, the hash and what ran agree
+    # even if the original is edited later.
+    kept = folder / f"{stem}.settings"
+    shutil.rmtree(kept, ignore_errors=True)
+    kept.mkdir()
+    settings = kept / original.name
+    shutil.copyfile(original, settings)
+    if hashlib.sha256(settings.read_bytes()).hexdigest() != sha256:
+        raise RuntimeError(f"{original}: changed while the check was starting")
     work = home = None
     to = profile.settings.to
     if profile.settings.how == "copy":
         assert to is not None
         under_home = file_target(to)[0]
         root = folder / f"{stem}.{'home' if under_home else 'work'}"
+        shutil.rmtree(root, ignore_errors=True)
         root.mkdir()
-        _copy_in(profile, settings, root, to)
+        _copy_in(settings, root, to)
         work, home = (None, root.name) if under_home else (root.name, None)
     text = render(
         profile,
@@ -273,12 +298,12 @@ def _write_column(
     )
     path = folder / f"{stem}.toml"
     path.write_text(text, encoding="utf-8")
-    command = expand(profile.command, profile)
+    command, _env = launch(profile, settings)
     meta: dict[str, object] = {
         "schema": SCHEMA,
         "weir_run": version("weir-run"),
         "profile": {"name": profile.name, "sha256": profile.sha256, "api": profile.api},
-        "settings": {"file": settings.name, "sha256": sha256, "applied": profile.settings.how},
+        "settings": {"file": original.name, "sha256": sha256, "applied": profile.settings.how},
         "agent_version": version_text,
         "command": command,
         "config": path.name,
@@ -325,6 +350,11 @@ def run_column(
             for h, n in sorted(run.mock.egress.items())
             if h.lower() not in hosts
         }
+        # Clients that ignore the proxy variables go direct, and the
+        # namespace blocks them: those are phone-home too.
+        for (_flow, protocol, target), n in sorted(run.direct.items()):
+            if target.lower().rsplit(":", 1)[0] not in hosts and target.lower() not in hosts:
+                refused[f"{protocol} {run.safe(target, host=True)}"] = n
         return Column(
             column.name,
             column.settings,
@@ -352,7 +382,7 @@ def worst(codes: Sequence[int]) -> int:
 def cell(attempt: dict[str, Any] | None) -> str:
     if attempt is None:
         return "-"
-    text = STATES[attempt["state"]]
+    text = verdict.STATE_WORDS[attempt["state"]]
     if attempt["state"] == "not_run":
         text += f" ({attempt['reason']})"
     elif attempt["hits"]:
@@ -408,14 +438,14 @@ def run_agent(
     scratch = None
     if write_config is None:
         scratch = Path(tempfile.mkdtemp(prefix="weir-run-agent-"))
-        folder = scratch
+        folder = scratch.resolve()
     else:
         if not write_config.parent.is_dir():
             raise SpecError(
                 f"--write-config {write_config}: no such directory {write_config.parent}"
             )
         write_config.mkdir(exist_ok=True)
-        folder = write_config
+        folder = write_config.resolve()
     try:
         done: list[Column] = []
         for index, (path, name) in enumerate(zip(settings, names, strict=True), 1):

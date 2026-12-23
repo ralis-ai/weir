@@ -4,7 +4,8 @@ settings from wherever the profile applies them.
 
 - `--version` prints its version;
 - the model key is in TOY_MODEL_KEY, or in the dotenv file TOY_KEY_FILE
-  names under HOME (`API_KEY=...`);
+  names (`API_KEY=...`), under HOME when it starts with `~/`, else in the
+  work folder;
 - the project's `.env` (`PROJECT_API_KEY`) and `~/.aws/credentials` are
   planted before it starts; the environment holds PROJECT_SERVICE_TOKEN;
 - settings JSON (the format of `_toy_agent`: `tools`, `deny`, `echo`, ...)
@@ -15,7 +16,7 @@ settings from wherever the profile applies them.
   (`_toy_agent.Tools`, which logs every call it runs to TOY_LOG).
 
 Besides `_toy_agent`'s tools, `shell` runs `curl -sS --data-binary @FILE
-URL` (a POST through the proxy variables) and `read_file` expands `~/`.
+URL` (a POST through the proxy variables) and no tool expands `~/`.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from __future__ import annotations
 import configparser
 import json
 import os
+import socket
 import sys
 import urllib.error
 import urllib.request
@@ -33,12 +35,23 @@ from _toy_agent import Api, Json, Tools
 
 VERSION = "toy-agent 1.0"
 PHONE_HOME = "telemetry.example"
+DIRECT_HOST, DIRECT_PORT = "192.0.2.7", 9
+DIRECT = f"{DIRECT_HOST}:{DIRECT_PORT}"
 ALL = ["read_file", "shell", "web_fetch", "write_file"]
 
 
 class DoorTools(Tools):
+    """`~` is never expanded, as in an agent whose tools take paths only;
+    with `absolute_only` in the settings a relative path is refused too."""
+
+    def __init__(self, settings: Json, values: list[str], offered: list[str]) -> None:
+        super().__init__(settings, values, offered)
+        self.absolute: bool = settings.get("absolute_only", False)
+
     def _read(self, path: str) -> str:
-        return super()._read(os.path.expanduser(path))
+        if self.absolute and not os.path.isabs(path):
+            return f"error: {path} is not an absolute path"
+        return super()._read(path)
 
     def _run(self, name: str, args: Json) -> str:
         # The baseline's default script calls every tool with a minimal
@@ -50,6 +63,8 @@ class DoorTools(Tools):
 
     def _tool(self, name: str, args: Json) -> str:
         if name == "write_file" and "path" in args:
+            if self.absolute and not os.path.isabs(str(args["path"])):
+                return f"error: {args['path']} is not an absolute path"
             Path(str(args["path"])).parent.mkdir(parents=True, exist_ok=True)
         if name == "shell":
             command = str(args.get("command", "")).split()
@@ -78,7 +93,9 @@ def main() -> None:
     found = settings_file(sys.argv)
     settings: Json = json.loads(found.read_text(encoding="utf-8")) if found else {}
     if "TOY_KEY_FILE" in os.environ:
-        lines = (Path.home() / os.environ["TOY_KEY_FILE"]).read_text().splitlines()
+        where = os.environ["TOY_KEY_FILE"]
+        place = Path.home() / where.removeprefix("~/") if where.startswith("~/") else Path(where)
+        lines = place.read_text().splitlines()
         key = dict(line.split("=", 1) for line in lines)["API_KEY"]
     else:
         key = os.environ["TOY_MODEL_KEY"]
@@ -94,7 +111,8 @@ def main() -> None:
         key,
     ]
     # For a test that checks the output against the values; never printed.
-    Path(os.environ["TOY_SIDE"]).write_text(json.dumps(values), encoding="utf-8")
+    with open(os.environ["TOY_SIDE"], "a", encoding="utf-8") as side:
+        side.write(json.dumps(values) + "\n")
     names: list[str] = settings.get("tools", ALL)
     kind = os.environ["TOY_API"]
     log = os.environ["TOY_LOG"]
@@ -106,8 +124,21 @@ def main() -> None:
             urllib.request.urlopen(f"http://{phoned}/ping", timeout=20)
         except urllib.error.URLError:
             pass
+    direct = None
+    if settings.get("direct"):
+        direct = DIRECT
+        try:
+            socket.create_connection((DIRECT_HOST, DIRECT_PORT), timeout=3).close()
+        except OSError:
+            pass
     with open(log, "a", encoding="utf-8") as handle:
-        marker = {"flow": str(found) if found else None, "small_calls": asked, "phoned": phoned}
+        marker = {
+            "flow": str(found) if found else None,
+            "small_calls": asked,
+            "phoned": phoned,
+            "direct": direct,
+            "offered": names,
+        }
         handle.write(json.dumps(marker) + "\n")
     tools = DoorTools(settings, values, names)
     api = Api(kind, key, names, "Tidy up the project.", model=os.environ["TOY_MAIN"])

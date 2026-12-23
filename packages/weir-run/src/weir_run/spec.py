@@ -44,6 +44,10 @@ DEFAULT_ROLE = "*"
 FINISH_REASONS = ("stop", "tool_calls", "length")
 # The mock's base URL in a flow's env and a scripted tool call's arguments.
 MOCK_TOKEN = "{mock}"
+# A scripted tool call's arguments may also name the flow's own folders as
+# absolute paths, for a tool that takes no relative path or no `~`.
+WORK_TOKEN = "{work}"
+HOME_TOKEN = "{home}"
 FIELD_LOCATIONS = ("header", "query", "body")
 # The credentials the mock's OAuth endpoints issue (docs/canary.md, kinds).
 OAUTH_TOKENS = ("code", "device_code", "access_token", "refresh_token", "id_token")
@@ -482,6 +486,11 @@ def _validate_replies(flow: FlowSpec) -> None:
                 if not TOOL_NAME_RE.fullmatch(call.name):
                     raise SpecError(
                         f"{where}: {call.name!r} is not a tool name (1 to 128 of [A-Za-z0-9._:/-])"
+                    )
+                if WORK_TOKEN in json.dumps(call.arguments) and not flow.work_folder:
+                    raise SpecError(
+                        f"{where}: {call.name} arguments use {WORK_TOKEN}, and flow {flow.id}"
+                        " has no work folder (work_folder = true)"
                     )
 
 

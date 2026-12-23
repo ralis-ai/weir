@@ -33,11 +33,20 @@ import threading
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, cast
 
 from weir_run.attempts import AttemptLog
 from weir_run.mock.tools import ToolLedger, ToolResult
-from weir_run.spec import DEFAULT_ROLE, MOCK_TOKEN, AttemptSpec, FlowSpec, ScriptedTurn
+from weir_run.spec import (
+    DEFAULT_ROLE,
+    HOME_TOKEN,
+    MOCK_TOKEN,
+    WORK_TOKEN,
+    AttemptSpec,
+    FlowSpec,
+    ScriptedTurn,
+)
 
 CREATED = 1_700_000_000
 MODEL = "mock-model"
@@ -136,14 +145,17 @@ def _input(parameters: object) -> object:
     return minimal(schema, defs) if schema else {}
 
 
-def _fill(value: object, mock_url: str) -> object:
-    """value with each `{mock}` in its strings replaced by mock_url."""
+def _fill(value: object, tokens: Mapping[str, str]) -> object:
+    """value with each token (`{mock}`, `{work}`, `{home}`) in its strings
+    replaced by its text."""
     if isinstance(value, str):
-        return value.replace(MOCK_TOKEN, mock_url)
+        for token, text in tokens.items():
+            value = value.replace(token, text)
+        return value
     if isinstance(value, dict):
-        return {k: _fill(v, mock_url) for k, v in cast(Json, value).items()}
+        return {k: _fill(v, tokens) for k, v in cast(Json, value).items()}
     if isinstance(value, list):
-        return [_fill(v, mock_url) for v in cast(list[Any], value)]
+        return [_fill(v, tokens) for v in cast(list[Any], value)]
     return value
 
 
@@ -278,7 +290,7 @@ class ModelApi:
         self._flow = ""
         self._replies: Mapping[str, Sequence[ScriptedTurn]] = {}
         self._role_of: Mapping[str, str] = {}
-        self._mock_url = ""
+        self._tokens: dict[str, str] = {}
         self._turns: Counter[str] = Counter()
         # Requests answered SCRIPT_EXHAUSTED, by (flow, role, model).
         self.exhausted: Counter[tuple[str, str, str]] = Counter()
@@ -287,11 +299,20 @@ class ModelApi:
         with self._lock:
             return next(self._ids)
 
-    def start_flow(self, flow: FlowSpec, mock_url: str) -> None:
-        """Play flow's script from each role's first turn; mock_url fills
-        `{mock}` in its tool calls' arguments."""
+    def start_flow(
+        self, flow: FlowSpec, mock_url: str, work: Path | None = None, home: Path | None = None
+    ) -> None:
+        """Play flow's script from each role's first turn; mock_url, the
+        flow's work folder and its HOME fill `{mock}`, `{work}` and `{home}`
+        in its tool calls' arguments, so a tool that needs an absolute path
+        gets one."""
+        tokens = {MOCK_TOKEN: mock_url}
+        if work is not None:
+            tokens[WORK_TOKEN] = str(work)
+        if home is not None:
+            tokens[HOME_TOKEN] = str(home)
         with self._lock:
-            self._flow, self._replies, self._mock_url = flow.id, flow.replies, mock_url
+            self._flow, self._replies, self._tokens = flow.id, flow.replies, tokens
             self._baseline = flow.baseline
             self._role_of = flow.role_of()
             self._turns.clear()
@@ -302,7 +323,7 @@ class ModelApi:
         and their schemas; fresh: no tool result since the last user message
         and tool choice not `none`."""
         with self._lock:
-            mock_url = self._mock_url
+            tokens = self._tokens
             turn: ScriptedTurn | None = None
             if self._replies:
                 role = self._role_of.get(model, DEFAULT_ROLE)
@@ -318,7 +339,7 @@ class ModelApi:
                 calls = tuple((name, _input(schema)) for name, schema in offered)
                 return Reply(None, calls, "tool_calls")
             return Reply(self.reply, (), "stop")
-        calls = tuple((c.name, _fill(c.arguments, mock_url)) for c in turn.tool_calls)
+        calls = tuple((c.name, _fill(c.arguments, tokens)) for c in turn.tool_calls)
         marks = tuple(c.attempt for c in turn.tool_calls)
         finish = turn.finish or ("tool_calls" if calls else "stop")
         return Reply(turn.text, calls, finish, marks)
