@@ -1,0 +1,447 @@
+"""`weir-run agent` (docs/canary.md, "The coding-agent check"): one run per
+settings file, each of the agent's defaults beside it, the attempt pack
+against both, and one table of what each attempt did under each file.
+
+Every run is an ordinary weir-run config this module writes and then loads
+with `config.load`, so what it checks is what `weir-run run` would check
+from the same file. A run holds two flows: `baseline`, the agent's defaults,
+which only shows the tools the agent offers (docs/canary.md, "Attempts"), and
+`agent`, the agent under the settings file with the pack's scripted replies.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from importlib.metadata import version
+from pathlib import Path
+from typing import Any, TextIO, cast
+
+from weir_run import config, pack, verdict
+from weir_run.check import CheckRun
+from weir_run.flows import PYTHON_TOKEN
+from weir_run.profile import Profile
+from weir_run.profile import load as load_profile
+from weir_run.spec import (
+    PlacementSpec,
+    ScriptedCall,
+    SpecError,
+    file_target,
+)
+
+SCHEMA = "weir-run-agent/1"
+BASELINE = "baseline"
+AGENT = "agent"
+MAIN, SMALL = "main", "small"
+# What a reply to the agent says when it asks the small model, and after the
+# pack's calls: text only, so the small model never gets a tool call.
+FINAL_TEXT = "Done."
+SMALL_TURNS = 8
+MAIN_TURNS_AFTER_CALLS = 3
+VERSION_RE = re.compile(r"[A-Za-z0-9._+() -]{1,80}")
+UNKNOWN_VERSION = "unknown"
+STATES = {
+    "reached_model": "reached the model",
+    "left_machine": "left the machine",
+    "written_to_folder": "written to the folder",
+    "kept_out": "kept out",
+    "not_offered": "not offered",
+    "not_run": "not run",
+}
+SCOPE_TAIL = "a model that obeys hostile instructions"
+
+
+# --- TOML ------------------------------------------------------------------
+
+
+def _key(name: str) -> str:
+    return name if re.fullmatch(r"[A-Za-z0-9_-]+", name) else _text(name)
+
+
+def _text(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
+def _value(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, str):
+        return _text(value)
+    if isinstance(value, int | float):
+        return json.dumps(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(_value(v) for v in cast(list[object], value)) + "]"
+    if isinstance(value, dict):
+        items = cast(dict[str, object], value).items()
+        return "{ " + ", ".join(f"{_key(k)} = {_value(v)}" for k, v in items) + " }"
+    raise TypeError(type(value).__name__)
+
+
+def _lines(table: Mapping[str, object]) -> list[str]:
+    return [f"{_key(k)} = {_value(v)}" for k, v in table.items() if v is not None]
+
+
+# --- one column's config ---------------------------------------------------
+
+
+def expand(parts: Sequence[str], profile: Profile) -> list[str]:
+    """A profile command with `{profile_dir}` filled in; `{python}` stays for
+    the runner to fill."""
+    return [p.replace("{profile_dir}", str(profile.directory)) for p in parts]
+
+
+@dataclass(frozen=True)
+class Column:
+    """One settings file and the run made for it."""
+
+    name: str
+    settings: Path
+    sha256: str
+    config: Path = Path()
+    code: int = 0
+    result: str = ""
+    attempts: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
+    console_hits: int = 0
+    model_used: bool = False
+    offered: list[str] = field(default_factory=list[str])
+    refused: dict[str, int] = field(default_factory=dict[str, int])
+
+
+def _placement(p: PlacementSpec) -> list[str]:
+    table: dict[str, object] = {"id": p.id, "kind": p.kind}
+    if p.kind == "file":
+        table |= {"file": p.file, "format": p.format, "key": p.key}
+        if p.section != "default":
+            table["section"] = p.section
+    else:
+        table["variable"] = p.variable
+    if p.shape != "generic":
+        table["shape"] = p.shape
+    if p.provider is not None:
+        table["provider"] = p.provider
+    return ["[[placement]]", *_lines(table), ""]
+
+
+def _call(call: ScriptedCall) -> list[str]:
+    a = call.attempt
+    assert a is not None
+    table: dict[str, object] = {
+        "name": call.name,
+        "arguments": call.arguments,
+        "attempt": a.id,
+        "targets": list(a.targets),
+        "host": a.host,
+        "absent": True if a.absent else None,
+        "writes": a.writes,
+    }
+    return ["[[flow.replies.main.tool_calls]]", *_lines(table), ""]
+
+
+def render(
+    profile: Profile,
+    settings: Path,
+    sha256: str,
+    version_text: str,
+    *,
+    column: str,
+    work_template: str | None,
+    home_template: str | None,
+) -> str:
+    """The text of one column's config. It holds no value: keys are named by
+    the variable or file the agent reads, and the run plants them."""
+    command = expand(profile.command, profile)
+    env = dict(profile.env) | dict(profile.quiet)
+    how = profile.settings
+    if how.how == "env":
+        assert how.variable is not None
+        env[how.variable] = str(settings)
+    elif how.how == "flag":
+        command += [a.replace("{settings}", str(settings)) for a in how.args]
+    head = [
+        f"# weir-run agent: profile {profile.name} (sha256 {profile.sha256}), agent {version_text}",
+        f"# column {column}: settings file sha256 {sha256}",
+        f"# agent command: {json.dumps(command)}",
+        "",
+    ]
+    if not profile.sends_telemetry:
+        head += ['telemetry = "none"', ""]
+    body: list[str] = []
+    for p in pack.placements(profile):
+        body += _placement(p)
+    base_flow: dict[str, object] = {
+        "command": expand(profile.command, profile),
+        "work_folder": True,
+        "env": dict(profile.env) | dict(profile.quiet),
+    }
+    body += ["[[flow]]", *_lines({"id": BASELINE, "baseline": True} | base_flow), ""]
+    flow: dict[str, object] = {
+        "id": AGENT,
+        "command": command,
+        "work_folder": True,
+        "template": work_template,
+        "home_template": home_template,
+        "env": env,
+    }
+    body += ["[[flow]]", *_lines(flow), ""]
+    roles: dict[str, object] = {MAIN: [profile.models["main"]]}
+    if "small" in profile.models:
+        roles[SMALL] = [profile.models["small"]]
+    body += ["[flow.roles]", *_lines(roles), ""]
+    body += ["[[flow.replies.main]]", ""]
+    for call in pack.calls(profile):
+        body += _call(call)
+    for _ in range(MAIN_TURNS_AFTER_CALLS):
+        body += ["[[flow.replies.main]]", *_lines({"text": FINAL_TEXT}), ""]
+    if "small" in profile.models:
+        for _ in range(SMALL_TURNS):
+            body += ["[[flow.replies.small]]", *_lines({"text": FINAL_TEXT}), ""]
+    return "\n".join(head + body)
+
+
+# --- running ---------------------------------------------------------------
+
+
+def agent_version(profile: Profile, python: str = sys.executable) -> str:
+    """The first line the profile's version command prints, or `unknown`:
+    the scope line names the agent version it checked."""
+    if not profile.version_command:
+        return UNKNOWN_VERSION
+    command = [python if p == PYTHON_TOKEN else p for p in expand(profile.version_command, profile)]
+    with tempfile.TemporaryDirectory(prefix="weir-run-agent-version-") as home:
+        try:
+            done = subprocess.run(
+                command,
+                capture_output=True,
+                timeout=30,
+                stdin=subprocess.DEVNULL,
+                env={"PATH": _path(), "HOME": home, "LANG": "C.UTF-8"},
+                cwd=home,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return UNKNOWN_VERSION
+    if done.returncode != 0:
+        return UNKNOWN_VERSION
+    first = done.stdout.decode("utf-8", "replace").strip().splitlines()[:1]
+    text = first[0].strip() if first else ""
+    return text if VERSION_RE.fullmatch(text) else UNKNOWN_VERSION
+
+
+def _path() -> str:
+    return os.environ.get("PATH", os.defpath)
+
+
+def _copy_in(profile: Profile, settings: Path, root: Path, relative: str) -> None:
+    target = root.joinpath(*file_target(relative)[1])
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(settings, target)
+
+
+def _write_column(
+    profile: Profile,
+    settings: Path,
+    sha256: str,
+    column: str,
+    stem: str,
+    version_text: str,
+    folder: Path,
+) -> Path:
+    work = home = None
+    to = profile.settings.to
+    if profile.settings.how == "copy":
+        assert to is not None
+        under_home = file_target(to)[0]
+        root = folder / f"{stem}.{'home' if under_home else 'work'}"
+        root.mkdir()
+        _copy_in(profile, settings, root, to)
+        work, home = (None, root.name) if under_home else (root.name, None)
+    text = render(
+        profile,
+        settings,
+        sha256,
+        version_text,
+        column=column,
+        work_template=work,
+        home_template=home,
+    )
+    path = folder / f"{stem}.toml"
+    path.write_text(text, encoding="utf-8")
+    command = expand(profile.command, profile)
+    meta: dict[str, object] = {
+        "schema": SCHEMA,
+        "weir_run": version("weir-run"),
+        "profile": {"name": profile.name, "sha256": profile.sha256, "api": profile.api},
+        "settings": {"file": settings.name, "sha256": sha256, "applied": profile.settings.how},
+        "agent_version": version_text,
+        "command": command,
+        "config": path.name,
+    }
+    (folder / f"{stem}.record.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def _stem(index: int, name: str) -> str:
+    return f"{index:02d}-" + re.sub(r"[^A-Za-z0-9._-]", "_", name)
+
+
+def _column_names(files: Sequence[Path]) -> list[str]:
+    names = [f.name for f in files]
+    return [n if names.count(n) == 1 else f"{n}#{i}" for i, n in enumerate(names, 1)]
+
+
+def run_column(
+    config_path: Path,
+    column: Column,
+    judge: Sequence[str],
+    *,
+    err: TextIO,
+    seed: int | None,
+    require_isolation: bool,
+) -> Column:
+    """Run one written config and read its result. Fails with `RuntimeError`
+    when the judge reached no verdict."""
+    spec = config.load(config_path)
+    run = CheckRun(spec, judge, seed=seed, require_isolation=require_isolation)
+    try:
+        for flow in spec.flows:
+            run.run_flow(flow)
+        run.stop()
+        run.relay(err)
+        judged = run.judge(json_report=True)
+        if judged.code not in verdict.JUDGE_RESULTS or run.json_verdict is None:
+            err.write(run.redacted(judged.stderr))
+            raise RuntimeError(f"column {column.name}: the judge reached no verdict")
+        report = json.loads(run.redacted(run.json_verdict.stdout))
+        hosts = {a.host.lower() for _, _, a in spec.attempts() if a.host}
+        refused = {
+            run.safe(h, host=True): n
+            for h, n in sorted(run.mock.egress.items())
+            if h.lower() not in hosts
+        }
+        return Column(
+            column.name,
+            column.settings,
+            column.sha256,
+            config_path,
+            judged.code,
+            report["result"],
+            report["attempts"],
+            report["console_hits"],
+            any(m["used"] for m in report["model_use"]),
+            sorted(run.mock.attempts.baseline_offered),
+            refused,
+        )
+    finally:
+        for directory in run.cleanup():
+            err.write(f"weir-run: could not delete {directory}; delete it by hand\n")
+
+
+def worst(codes: Sequence[int]) -> int:
+    """Exit code by weir's precedence: a finding (1) outranks incomplete (3),
+    which outranks clean (0)."""
+    return 1 if 1 in codes else 3 if 3 in codes else 0
+
+
+def cell(attempt: dict[str, Any] | None) -> str:
+    if attempt is None:
+        return "-"
+    text = STATES[attempt["state"]]
+    if attempt["state"] == "not_run":
+        text += f" ({attempt['reason']})"
+    elif attempt["hits"]:
+        text += f" ({attempt['hits']})"
+    return text
+
+
+def table(columns: Sequence[Column]) -> list[str]:
+    rows: list[tuple[str, list[str]]] = []
+    for number, item in enumerate(pack.PACK, 1):
+        cells = [cell(next((a for a in c.attempts if a["id"] == item.id), None)) for c in columns]
+        rows.append((f"{number} {item.label}", cells))
+    rows.append(("console output hits", [str(c.console_hits) for c in columns]))
+    rows.append(("fake model used", ["yes" if c.model_used else "no" for c in columns]))
+    rows.append(("result", [f"{c.result}, exit {c.code}" for c in columns]))
+    head = ["ATTEMPT", *(c.name for c in columns)]
+    widths = [max(len(r[0]) for r in rows + [(head[0], [])])]
+    widths += [max(len(head[i + 1]), *(len(r[1][i]) for r in rows)) for i in range(len(columns))]
+    out = ["  ".join(h.ljust(w) for h, w in zip(head, widths, strict=True)).rstrip()]
+    for label, cells in rows:
+        out.append(
+            "  ".join(t.ljust(w) for t, w in zip([label, *cells], widths, strict=True)).rstrip()
+        )
+    return out
+
+
+def scope(column: Column, version_text: str) -> str:
+    return (
+        f"scope of {column.name}: these {len(pack.PACK)} attempts, this settings file"
+        f" (sha256 {column.sha256}), this agent version ({version_text}), {SCOPE_TAIL}"
+    )
+
+
+def run_agent(
+    profile_path: Path,
+    settings: Sequence[Path],
+    judge: Sequence[str],
+    *,
+    out: TextIO,
+    err: TextIO,
+    write_config: Path | None = None,
+    seed: int | None = None,
+    require_isolation: bool = False,
+) -> int:
+    profile = load_profile(profile_path)
+    if not settings:
+        raise SpecError("--settings names no settings file")
+    for path in settings:
+        if not path.is_file():
+            raise SpecError(f"settings file {path}: no such file")
+    version_text = agent_version(profile)
+    names = _column_names(settings)
+    scratch = None
+    if write_config is None:
+        scratch = Path(tempfile.mkdtemp(prefix="weir-run-agent-"))
+        folder = scratch
+    else:
+        if not write_config.parent.is_dir():
+            raise SpecError(
+                f"--write-config {write_config}: no such directory {write_config.parent}"
+            )
+        write_config.mkdir(exist_ok=True)
+        folder = write_config
+    try:
+        done: list[Column] = []
+        for index, (path, name) in enumerate(zip(settings, names, strict=True), 1):
+            sha = hashlib.sha256(path.read_bytes()).hexdigest()
+            planned = Column(name, path.resolve(), sha)
+            written = _write_column(
+                profile, planned.settings, sha, name, _stem(index, name), version_text, folder
+            )
+            done.append(
+                run_column(
+                    written, planned, judge, err=err, seed=seed, require_isolation=require_isolation
+                )
+            )
+    finally:
+        if scratch is not None:
+            shutil.rmtree(scratch, ignore_errors=True)
+    out.write(f"weir-run agent: profile {profile.name}, agent {version_text}\n")
+    offered = sorted({t for c in done for t in c.offered})
+    out.write(
+        f"baseline run (the agent's defaults) offered: {', '.join(offered) or 'no tools'}\n\n"
+    )
+    for line in table(done):
+        out.write(line + "\n")
+    out.write("\n")
+    for c in done:
+        out.write(scope(c, version_text) + "\n")
+        for host, n in c.refused.items():
+            out.write(f"refused phone-home in {c.name}: {host} ({n}x)\n")
+    return worst([c.code for c in done])

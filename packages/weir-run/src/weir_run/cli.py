@@ -24,6 +24,7 @@ from typing import NoReturn
 
 import click
 
+from weir_run import agent as agent_check
 from weir_run import config, evidence, verify
 from weir_run import judge as judge_cli
 from weir_run.check import run_spec
@@ -184,6 +185,79 @@ def _guarded(work: Callable[[], int]) -> NoReturn:
     finally:
         signal.signal(signal.SIGTERM, previous)
     sys.exit(code)
+
+
+@main.command("agent")
+@click.option(
+    "--profile",
+    "profile_path",
+    required=True,
+    type=click.Path(path_type=Path, dir_okay=False),
+    help="The agent's profile (TOML): its command, model API, key, tools and settings.",
+)
+@click.option(
+    "--settings",
+    "settings_path",
+    required=True,
+    type=click.Path(path_type=Path, dir_okay=False),
+    help="The settings file to check the agent under.",
+)
+@click.option(
+    "--compare",
+    "compare",
+    multiple=True,
+    type=click.Path(path_type=Path, dir_okay=False),
+    help="Another settings file to check the same way; repeat it for more.",
+)
+@click.option(
+    "--write-config",
+    "write_config",
+    type=click.Path(path_type=Path, file_okay=False),
+    help="Keep each run's generated weir-run config (and its record) in this folder.",
+)
+@click.option(
+    "--seed", type=int, help="Draw canary values from a seeded stream, for local use only."
+)
+@click.option(
+    "--weir",
+    "weir_path",
+    help="The weir executable to judge with. Default: the one beside this Python, else PATH.",
+)
+@click.option(
+    "--require-isolation",
+    is_flag=True,
+    help="Make a run whose flows could not be isolated from the network incomplete (exit 3).",
+)
+def agent_command(
+    profile_path: Path,
+    settings_path: Path,
+    compare: tuple[Path, ...],
+    write_config: Path | None,
+    seed: int | None,
+    weir_path: str | None,
+    require_isolation: bool,
+) -> None:
+    """Try the attempt pack against a coding agent under each settings file.
+
+    One isolated run per settings file, each beside a baseline run of the
+    agent's defaults. Prints one row per attempt and one column per settings
+    file. Exit 0 clean, 1 a finding, 3 incomplete, 2 a usage or run error."""
+
+    def work() -> int:
+        command = judge_cli.resolve(weir_path)
+        judge_cli.check_available(command, declares_no_telemetry=True, plants_files=True)
+        return agent_check.run_agent(
+            profile_path,
+            [settings_path, *compare],
+            command,
+            out=sys.stdout,
+            err=sys.stderr,
+            write_config=write_config,
+            seed=seed,
+            require_isolation=require_isolation,
+        )
+
+    _guarded(work)
 
 
 @main.command("verify")

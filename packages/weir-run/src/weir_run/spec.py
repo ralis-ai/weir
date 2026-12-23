@@ -234,6 +234,10 @@ class FlowSpec:
     # (docs/canary.md, "The work folder").
     work_folder: bool = False
     template: Path | None = None
+    # A folder copied into the flow's HOME before its file placements are
+    # written, as a settings file in `~/` is put there (docs/canary.md,
+    # "The work folder").
+    home_template: Path | None = None
 
     def role_of(self) -> dict[str, str]:
         """Each model name a role declares, and that role."""
@@ -366,6 +370,8 @@ def validate(spec: RunSpec, *, require_flows: bool = True) -> None:
                 raise SpecError(f"flow {f.id}: template needs work_folder = true")
             if not f.template.is_dir():
                 raise SpecError(f"flow {f.id}: template is not a folder")
+        if f.home_template is not None and not f.home_template.is_dir():
+            raise SpecError(f"flow {f.id}: home_template is not a folder")
         for p in spec.placements:
             if p.kind == "file" and p.file is not None and not f.work_folder:
                 if not file_target(p.file)[0]:

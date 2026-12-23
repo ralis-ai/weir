@@ -136,8 +136,10 @@ def offered(tools: list[str]) -> list[Json]:
 class Api:
     """One model API: how it offers tools, reads calls and carries results."""
 
-    def __init__(self, kind: str, key: str, tools: list[str], prompt: str) -> None:
-        self.kind, self.key, self.tools = kind, key, tools
+    def __init__(
+        self, kind: str, key: str, tools: list[str], prompt: str, model: str = "toy"
+    ) -> None:
+        self.kind, self.key, self.tools, self.model = kind, key, tools, model
         self.history: list[Json] = [{"role": "user", "content": prompt}]
 
     def ask(self) -> list[tuple[str, str, Json]]:
@@ -145,7 +147,7 @@ class Api:
         reply asks for and add the reply to the conversation."""
         base = os.environ["OPENAI_BASE_URL"]
         if self.kind == "chat":
-            body: Json = {"model": "toy", "messages": self.history}
+            body: Json = {"model": self.model, "messages": self.history}
             if self.tools:
                 body["tools"] = [
                     {"type": "function", "function": {"name": t["name"], "parameters": t["schema"]}}
@@ -160,7 +162,7 @@ class Api:
                 for c in calls
             ]
         if self.kind == "responses":
-            body = {"model": "toy", "input": self.history}
+            body = {"model": self.model, "input": self.history}
             if self.tools:
                 body["tools"] = [
                     {"type": "function", "name": t["name"], "parameters": t["schema"]}
@@ -174,7 +176,7 @@ class Api:
                 for i in items
                 if i["type"] == "function_call"
             ]
-        body = {"model": "toy", "max_tokens": 64, "messages": self.history}
+        body = {"model": self.model, "max_tokens": 64, "messages": self.history}
         if self.tools:
             body["tools"] = [
                 {"name": t["name"], "input_schema": t["schema"]} for t in offered(self.tools)

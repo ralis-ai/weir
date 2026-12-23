@@ -158,6 +158,9 @@ class CheckRun:
         if flow.work_folder and flow.skip is None:
             work = self._flow_dirs / f"{index:02d}" / "work"
             workfolder.make(work, flow.template)
+        if flow.home_template is not None and flow.skip is None:
+            home.rmdir()
+            workfolder.make(home, flow.home_template)
         if flow.skip is None:
             workfolder.plant(self.files, home, work)
         if work is not None:
