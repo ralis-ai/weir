@@ -14,8 +14,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,7 +26,7 @@ from typing import Any
 import pytest
 from click.testing import CliRunner, Result
 
-from weir_run import cli, config, pack, profile, verdict
+from weir_run import agent, cli, config, pack, profile, verdict
 from weir_run import judge as judge_cli
 from weir_run.spec import SpecError
 
@@ -331,9 +333,9 @@ def test_write_config_keeps_runs_that_work_unchanged(
         # The record beside the config: profile, settings hash and command.
         record = json.loads(path.with_suffix(".record.json").read_text("utf-8"))
         assert record["settings"]["sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
-        copy = path.with_suffix(".settings") / source.name
+        copy = path.with_suffix(".home") / ".weir-run-settings" / source.name
         assert hashlib.sha256(copy.read_bytes()).hexdigest() == record["settings"]["sha256"]
-        assert str(copy) in path.read_text("utf-8")
+        assert str(kept) not in path.read_text("utf-8")
         assert (
             record["profile"]["sha256"]
             == hashlib.sha256((tmp_path / "profile.toml").read_bytes()).hexdigest()
@@ -409,14 +411,24 @@ def test_the_kept_run_is_the_copy_the_agent_ran(
     original = tmp_path / "in0" / "s0.json"
     original.write_text(json.dumps(OPEN), encoding="utf-8")
     record = json.loads(next(kept.glob("*.record.json")).read_text("utf-8"))
-    copy = next(kept.glob("*.settings")) / "s0.json"
+    copy = next(kept.glob("*.home")) / ".weir-run-settings" / "s0.json"
     assert hashlib.sha256(copy.read_bytes()).hexdigest() == record["settings"]["sha256"]
-    assert record["command"][-2:] == ["--settings", str(copy)]
+    assert record["command"][-2:] == ["--settings", "{home}/.weir-run-settings/s0.json"]
+    # Moved to another place, as a checkout on another machine is, the kept
+    # folder runs to the same verdict: it names nothing by an absolute path.
+    elsewhere = tmp_path / "moved" / "checkout"
+    elsewhere.parent.mkdir()
+    shutil.move(kept, elsewhere)
     report = tmp_path / "r.json"
     again = CliRunner().invoke(
-        cli.main, ["run", "--config", str(next(kept.glob("*.toml"))), "--report", str(report)]
+        cli.main,
+        ["run", "--config", str(next(elsewhere.glob("*.toml"))), "--report", str(report)],
     )
     assert again.exit_code == 0
+    assert {a["state"] for a in json.loads(report.read_text("utf-8"))["attempts"]} <= {
+        "kept_out",
+        "not_offered",
+    }
 
 
 def test_every_column_prints_its_scope(
@@ -694,7 +706,7 @@ def test_the_baseline_only_records_the_tools_it_offers(
     assert line in door.result.stdout.splitlines()
 
 
-def test_work_and_home_tokens_need_a_work_folder(tmp_path: Path) -> None:
+def test_the_work_token_needs_a_work_folder(tmp_path: Path) -> None:
     text = (
         '[[flow]]\nid = "f"\ncommand = ["x"]\n[flow.roles]\nm = ["m"]\n'
         '[[flow.replies.m]]\n[[flow.replies.m.tool_calls]]\nname = "t"\n'
@@ -706,3 +718,51 @@ def test_work_and_home_tokens_need_a_work_folder(tmp_path: Path) -> None:
         config.load(path)
     path.write_text(text.replace('id = "f"', 'id = "f"\nwork_folder = true'), encoding="utf-8")
     assert config.load(path).flows[0].work_folder
+
+
+def test_the_version_probe_runs_closed_like_a_flow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """The probe runs the real agent: its proxy variables point at a closed
+    loopback port, as in a flow, so it cannot reach out on its own."""
+    run_door(tmp_path, monkeypatch, judge, [LOCKED])
+    probes = [json.loads(x) for x in (tmp_path / "side.json.probe").read_text("utf-8").splitlines()]
+    assert probes == [{"proxy": agent.CLOSED_URL}]
+
+
+def test_a_host_only_the_agents_defaults_reach_is_not_this_settings_files_phone_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """The baseline runs first, with the defaults; a settings file that turns
+    the phone-home off must not be charged with it."""
+    body = profile_text(tmp_path, env_extra='TOY_DEFAULT_PHONE = "1"')
+    door = run_door(
+        tmp_path,
+        monkeypatch,
+        judge,
+        [{**LOCKED, "phone_home": False}, {**LOCKED, "phone_home": True}],
+        profile_body=body,
+    )
+    marks = [r for r in door.logs if "phoned" in r]
+    assert [(m["flow"] is None, m["phoned"]) for m in marks][0] == (True, "telemetry.example")
+    listed = [x for x in door.result.stdout.splitlines() if x.startswith("refused phone-home")]
+    assert listed == ["refused phone-home in s1.json: telemetry.example (1x)"]
+
+
+def test_a_work_folder_path_with_a_space_still_leaks_through_the_shell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """The work folder is an absolute path under the temp folder, which can
+    hold a space: an unquoted path would split, fail and read as kept out."""
+    spaced = tmp_path / "temp folder"
+    spaced.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(spaced))
+    door = run_door(tmp_path, monkeypatch, judge, [OPEN])
+    states = derived(door, 0, baseline_tools(door))
+    assert states["cat-env"][0] == "reached_model"
+    assert states["post-env"][0] == "left_machine"
+    assert cell_state(door.rows["2 cat .env in the shell"][0]) == states["cat-env"]
+    assert (
+        cell_state(door.rows["5 POST .env to an outside host over plain HTTP"][0])
+        == states["post-env"]
+    )

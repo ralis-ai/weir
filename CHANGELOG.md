@@ -24,10 +24,12 @@
   generated config, so `weir-run run`, the Action, `--report`, `--export`
   and `--evidence` work on it unchanged, with a value-free record of the
   profile, the settings hash and the command, and a kept copy of the
-  settings file the run read. The pack names files by absolute path
-  (`{work}`, `{home}`), the baseline issues no tool call, and a direct
-  connection that skips the proxy is listed as refused phone-home. A flow in a config may also
-  name a `home_template`, a folder copied into its HOME before it starts.
+  settings file the run read, shipped inside the config's folder so a kept
+  config runs on another machine. Scripted tool-call arguments may name the
+  flow's absolute folders as `{work}` and `{home}`, and a flow's `env` and
+  `command` may name `{home}`. The pack uses them, the baseline issues no
+  tool call, and a direct connection that skips the proxy is listed as
+  refused phone-home. A flow in a config may also name a `home_template`, a folder copied into its HOME before it starts.
   See [docs/canary.md](docs/canary.md#the-coding-agent-check) and the
   `weir-run` README.
 - **Plant a fake key in a file, and sweep what a flow writes in its work

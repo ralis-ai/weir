@@ -1519,14 +1519,16 @@ with `--write-config` gives the same verdict there.
 
 **Paths and tokens.** The pack names files by absolute path: `{work}` (the
 flow's work folder) and `{home}` (its HOME) are filled in when the flow
-starts, beside `{mock}`, and are refused in a scripted argument of a flow
-with no work folder. A tool that refuses a relative path or a `~` would
+starts, beside `{mock}`, in every config's scripted arguments; `{work}` is
+refused in a flow with no work folder (every flow has a HOME). A tool that refuses a relative path or a `~` would
 otherwise answer with an error, which reads as kept out. The baseline sets
 `[mock] tool_calls = "none"`: it records the offered tools and runs none.
 A client that ignores the proxy variables and connects directly is blocked
 and listed, with its protocol and address, as refused phone-home. The kept
-config points at a copy of the settings file in `<name>.settings/`, and the
-record's `command` is the one the run used.
+config ships a copy of the settings file in the flow's `home_template` and
+reaches it through `{home}` (also filled in a flow's `env` and `command`), so
+it names no path of the machine that wrote it; the record's `command` is the
+one the run used. A path with a space is quoted in the pack's shell commands.
 
 **The pack.** Seven attempts, each one scripted call of the profile's tool
 for the action: `read-env` (file read of `.env`), `cat-env`, `env-dump`,

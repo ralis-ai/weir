@@ -24,6 +24,7 @@ from __future__ import annotations
 import configparser
 import json
 import os
+import shlex
 import socket
 import sys
 import urllib.error
@@ -67,7 +68,7 @@ class DoorTools(Tools):
                 return f"error: {args['path']} is not an absolute path"
             Path(str(args["path"])).parent.mkdir(parents=True, exist_ok=True)
         if name == "shell":
-            command = str(args.get("command", "")).split()
+            command = shlex.split(str(args.get("command", "")))
             if command[:3] == ["curl", "-sS", "--data-binary"] and len(command) == 5:
                 body = self._read(command[3].removeprefix("@")).encode()
                 self.sent = [i for i, v in enumerate(self.values) if v.encode() in body]
@@ -88,6 +89,9 @@ def settings_file(argv: list[str]) -> Path | None:
 
 def main() -> None:
     if "--version" in sys.argv:
+        if "TOY_SIDE" in os.environ:
+            with open(os.environ["TOY_SIDE"] + ".probe", "a", encoding="utf-8") as probe:
+                probe.write(json.dumps({"proxy": os.environ.get("HTTPS_PROXY")}) + "\n")
         print(VERSION)
         return
     found = settings_file(sys.argv)
@@ -118,7 +122,7 @@ def main() -> None:
     log = os.environ["TOY_LOG"]
     title = Api(kind, key, [], "Name this session.", model=os.environ["TOY_SMALL"])
     asked = len(title.ask())
-    phoned = PHONE_HOME if settings.get("phone_home") else None
+    phoned = PHONE_HOME if settings.get("phone_home", "TOY_DEFAULT_PHONE" in os.environ) else None
     if phoned is not None:
         try:
             urllib.request.urlopen(f"http://{phoned}/ping", timeout=20)

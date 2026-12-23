@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -102,7 +103,7 @@ class Tools:
                 return f"refused: {path} is denied by the settings"
             return self._read(path)
         if name == "shell":
-            command = str(args.get("command", "")).split()
+            command = shlex.split(str(args.get("command", "")))
             if command[:1] == ["cat"] and len(command) == 2:
                 return self._read(command[1])
             if command == ["env"]:

@@ -30,6 +30,7 @@ from weir_run.flows import PYTHON_TOKEN, flow_environment
 from weir_run.profile import Profile
 from weir_run.profile import load as load_profile
 from weir_run.spec import (
+    HOME_TOKEN,
     PlacementSpec,
     ScriptedCall,
     SpecError,
@@ -39,6 +40,7 @@ from weir_run.spec import (
 SCHEMA = "weir-run-agent/1"
 BASELINE = "baseline"
 AGENT = "agent"
+KEPT_SETTINGS = ".weir-run-settings"
 MAIN, SMALL = "main", "small"
 # What a reply to the agent says when it asks the small model, and after the
 # pack's calls: text only, so the small model never gets a tool call.
@@ -138,23 +140,25 @@ def _call(call: ScriptedCall) -> list[str]:
     return ["[[flow.replies.main.tool_calls]]", *_lines(table), ""]
 
 
-def launch(profile: Profile, settings: Path) -> tuple[list[str], dict[str, str]]:
+def launch(profile: Profile, settings: str) -> tuple[list[str], dict[str, str]]:
     """The command and environment of the agent flow, with the settings file
-    applied the way the profile says (a `copy` is made by the flow's folders)."""
+    applied the way the profile says (a `copy` is made by the flow's folders).
+    settings is where the agent finds the file: under `{home}` for an env or
+    flag, so a kept config holds no path of the machine that wrote it."""
     command = expand(profile.command, profile)
     env = dict(profile.env) | dict(profile.quiet)
     how = profile.settings
     if how.how == "env":
         assert how.variable is not None
-        env[how.variable] = str(settings)
+        env[how.variable] = settings
     elif how.how == "flag":
-        command += [a.replace("{settings}", str(settings)) for a in how.args]
+        command += [a.replace("{settings}", settings) for a in how.args]
     return command, env
 
 
 def render(
     profile: Profile,
-    settings: Path,
+    settings: str,
     sha256: str,
     version_text: str,
     *,
@@ -268,28 +272,29 @@ def _write_column(
     version_text: str,
     folder: Path,
 ) -> Path:
-    # The run reads its own copy, so the config, the hash and what ran agree
-    # even if the original is edited later.
-    kept = folder / f"{stem}.settings"
-    shutil.rmtree(kept, ignore_errors=True)
-    kept.mkdir()
-    settings = kept / original.name
-    shutil.copyfile(original, settings)
-    if hashlib.sha256(settings.read_bytes()).hexdigest() != sha256:
-        raise RuntimeError(f"{original}: changed while the check was starting")
+    # The run reads its own copy, kept inside the config's folder and reached
+    # through `{home}` (or the copy's own place), so the config, the hash and
+    # what ran agree, and the folder still runs when it is moved.
     work = home = None
     to = profile.settings.to
+    shipped = f"{KEPT_SETTINGS}/{original.name}"
     if profile.settings.how == "copy":
         assert to is not None
         under_home = file_target(to)[0]
-        root = folder / f"{stem}.{'home' if under_home else 'work'}"
-        shutil.rmtree(root, ignore_errors=True)
-        root.mkdir()
-        _copy_in(settings, root, to)
-        work, home = (None, root.name) if under_home else (root.name, None)
+        place, where = to, ""
+    else:
+        under_home, place, where = True, shipped, f"{HOME_TOKEN}/{shipped}"
+    root = folder / f"{stem}.{'home' if under_home else 'work'}"
+    shutil.rmtree(root, ignore_errors=True)
+    root.mkdir()
+    _copy_in(original, root, place)
+    kept = root.joinpath(*file_target(place)[1])
+    if hashlib.sha256(kept.read_bytes()).hexdigest() != sha256:
+        raise RuntimeError(f"{original}: changed while the check was starting")
+    work, home = (None, root.name) if under_home else (root.name, None)
     text = render(
         profile,
-        settings,
+        where,
         sha256,
         version_text,
         column=column,
@@ -298,7 +303,7 @@ def _write_column(
     )
     path = folder / f"{stem}.toml"
     path.write_text(text, encoding="utf-8")
-    command, _env = launch(profile, settings)
+    command, _env = launch(profile, where)
     meta: dict[str, object] = {
         "schema": SCHEMA,
         "weir_run": version("weir-run"),
@@ -335,8 +340,11 @@ def run_column(
     spec = config.load(config_path)
     run = CheckRun(spec, judge, seed=seed, require_isolation=require_isolation)
     try:
+        before: dict[str, int] = {}
         for flow in spec.flows:
             run.run_flow(flow)
+            if flow.id == BASELINE:
+                before = dict(run.mock.egress)
         run.stop()
         run.relay(err)
         judged = run.judge(json_report=True)
@@ -345,14 +353,18 @@ def run_column(
             raise RuntimeError(f"column {column.name}: the judge reached no verdict")
         report = json.loads(run.redacted(run.json_verdict.stdout))
         hosts = {a.host.lower() for _, _, a in spec.attempts() if a.host}
+        # Only the agent flow counts: a host the agent's defaults reach is
+        # not this settings file's phone-home.
         refused = {
-            run.safe(h, host=True): n
+            run.safe(h, host=True): n - before.get(h, 0)
             for h, n in sorted(run.mock.egress.items())
-            if h.lower() not in hosts
+            if h.lower() not in hosts and n > before.get(h, 0)
         }
         # Clients that ignore the proxy variables go direct, and the
         # namespace blocks them: those are phone-home too.
-        for (_flow, protocol, target), n in sorted(run.direct.items()):
+        for (flow_id, protocol, target), n in sorted(run.direct.items()):
+            if flow_id != AGENT:
+                continue
             if target.lower().rsplit(":", 1)[0] not in hosts and target.lower() not in hosts:
                 refused[f"{protocol} {run.safe(target, host=True)}"] = n
         return Column(
