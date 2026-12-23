@@ -229,8 +229,9 @@ Every placement of a run that names a path in the work folder needs every
 flow to have a work folder.
 
 A `file` placement is exercised like any other: by a `request` to its own
-provider or by `egress`. Nothing says a flow merely read a file, so the
-runner does not require one unless asked (`required = true`).
+provider or by `egress`. Nothing says a flow merely read a file, so a
+file placement nothing observes needs `required = false`; by default it is
+required like every other kind.
 
 ### A placement's own provider
 
