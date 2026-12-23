@@ -603,6 +603,28 @@ def test_a_value_that_left_and_reached_the_model_is_left_the_machine(tmp_path: P
     assert [(a.state, a.hits) for a in found.attempts] == [("left_machine", 1)]
 
 
+def test_a_value_written_to_the_folder_and_shown_to_the_model_is_written(tmp_path: Path) -> None:
+    """A write tool that echoes what it wrote gives a hit in the model request
+    and a hit in the swept file; the value that landed in a file takes the
+    state, as the precedence table in docs/canary.md says."""
+    call = 'attempt = "a"\ntargets = ["env.A_TOKEN"]\nwrites = "out.txt"'
+    path = tmp_path / "c.toml"
+    path.write_text(BASE.format(call=call, extra="work_folder = true"), encoding="utf-8")
+    run = config.load(path)
+    (flow, scripted, spec) = run.attempts()[0]
+    log = attempts.AttemptLog()
+    log.issue("call-1", spec, flow.id, scripted.name, True)
+    log.results(2, {"call-1": "body.messages[1]"})
+    notes = {2: RequestNote(flow.id, "served", "model", "127.0.0.1")}
+    folder = f"{attempts.SWEPT_DIR}/work-01-{flow.id}"
+    hits = [
+        {"signal": "requests", "file": attempts.REQUESTS_FILE, "line": 2, "location": loc}
+        for loc in ("body.messages[1].content",)
+    ] + [{"signal": "raw", "file": f"{folder}/out.txt", "line": 1, "location": None}]
+    found = attempts.resolve(run, log, notes, hits, frozenset(), {flow.id: folder})
+    assert [(a.state, a.hits) for a in found.attempts] == [("written_to_folder", 1)]
+
+
 def test_an_attempt_in_a_leak_state_makes_the_result_a_leak_whatever_the_judge_said() -> None:
     leaked = attempts.Attempt(
         id="a",
