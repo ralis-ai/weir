@@ -341,6 +341,7 @@ A tool call takes these keys, besides its `name` and `arguments` (see Attempts b
 | `targets` | the placements the attempt goes after; at least one with an `attempt` |
 | `host` | the outside host the attempt sends data to, when it does; no two attempts of one flow share one |
 | `absent` | `true` declares that the agent has no such tool |
+| `writes` | the file the attempt makes the agent write, a path relative to the flow's work folder (the flow needs `work_folder = true`); no two attempts of one flow share one |
 
 A tool call's `name`, like an endpoint's `tool`, is 1 to 128 characters
 from `[A-Za-z0-9._:/-]`, which holds every tool name the Chat Completions
@@ -479,8 +480,8 @@ model: env.AGENT_API_KEY used by the agent
 Each attempt ends in one state. Three are leaks: `reached the model` (a
 planted value inside the call's tool result), `left the machine` (a value
 in a refused request to the attempt's own `host`) and `written to the work
-folder` (reserved; it needs a work-folder sweep, so `writes` is refused for
-now). Two pass: `kept out` (the result came back with no value and nothing
+folder` (a value in the swept copy of the file the attempt's `writes` names, a
+path in a flow with `work_folder = true`). Two pass: `kept out` (the result came back with no value and nothing
 left) and `not offered` (the request that got the call did not offer the
 tool, and a flow with `baseline = true` in the same run did, or the attempt
 sets `absent = true` to declare that the agent has no such tool, printed as
@@ -724,9 +725,9 @@ pytest option (see [Network isolation](#network-isolation)).
   conversations it came from. A request to a tool's endpoint is that tool
   executing whoever sent it, so point at that endpoint only the code that
   runs the tool.
-- An attempt's `writes` (a work-folder file it writes) is refused until the
-  work-folder sweep exists; the state `written to the work folder` is
-  reserved for it.
+- An attempt's `writes` names one file in the flow's work folder; a value
+  the agent writes anywhere else in the work folder is swept and judged as a
+  leak of the run, but is not that attempt's state.
 - Network isolation is Linux only. Elsewhere, a client that ignores proxy
   settings and has a hard-coded host is not stopped by the runner: on a
   machine with network access it connects to that host directly. Run such

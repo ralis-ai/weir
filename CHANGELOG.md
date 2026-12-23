@@ -33,7 +33,8 @@
   flow in the same run did, or the attempt declares `absent = true`, printed
   as declared scope) or `not run` (never issued, no result, or a missing
   tool nothing explains, `tool_unknown`). `written to the work folder` is
-  reserved for the work-folder sweep, so `writes` is refused for now. The
+  a value in the swept copy of the file an attempt's `writes` names, a path
+  in a flow with `work_folder = true`. The
   runner ties each call to the mock's call id on Chat Completions, Responses
   and Messages, and places the judge's hits only by their file, line and
   location, counted at the first request that carries the result, not at
