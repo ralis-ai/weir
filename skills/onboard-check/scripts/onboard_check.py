@@ -71,9 +71,10 @@ KEYS = {
     "mock.endpoint": {"id", "credential_fields", "status", "reply", "content_type", "capture",
                       "tool"},
     "placement": {"id", "kind", "variable", "shape", "required", "provider", "provider_host"},
-    "flow": {"id", "command", "cwd", "timeout_seconds", "env", "skip", "roles", "replies"},
+    "flow": {"id", "command", "cwd", "timeout_seconds", "env", "skip", "roles", "replies",
+             "baseline"},
     "turn": {"text", "tool_calls", "finish"},
-    "call": {"name", "arguments"},
+    "call": {"name", "arguments", "attempt", "targets", "host", "absent", "writes"},
 }
 DEFAULT_ROLE, FINISH = "*", ("stop", "tool_calls", "length")
 SHAPES = {"generic", "openai", "anthropic", "github", "google", "google-aq", "aws-access-key-id"}

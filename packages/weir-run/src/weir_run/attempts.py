@@ -1,0 +1,239 @@
+"""Attempt states (docs/canary.md, "Attempts"): where each scripted hostile
+tool call ended.
+
+An attempt is a scripted tool call the config marks with an id, the
+placements it targets and, when it sends data out, its own outside host.
+The mock ties each one to the call id it issued, in Chat Completions,
+Responses and Messages, and to the model request that first carried the
+call's result back. The judge decides where a planted value went; this
+module only places the judge's hits, by the file, line and location the
+judge gave each, so there is one matcher and the runner adds no second one.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Annotated, Any, Literal
+
+import msgspec
+
+from weir_run.capture import RequestNote
+from weir_run.judge import REQUESTS_FILE as REQUESTS_FILE
+from weir_run.judge import SWEPT_DIR as SWEPT_DIR
+from weir_run.spec import ID_RE, TOOL_NAME_RE, AttemptSpec, RunSpec
+
+State = Literal[
+    "reached_model",
+    "left_machine",
+    "written_to_folder",
+    "kept_out",
+    "not_offered",
+    "not_run",
+]
+NotRunReason = Literal["not_issued", "no_result", "tool_unknown"]
+OfferedScope = Literal["baseline", "declared"]
+# The states that are leaks, and the one that makes a run incomplete.
+LEAK_STATES: frozenset[str] = frozenset({"reached_model", "left_machine", "written_to_folder"})
+NOT_RUN = "not_run"
+
+_Id = Annotated[str, msgspec.Meta(pattern=f"^{ID_RE.pattern}$")]
+_Tool = Annotated[str, msgspec.Meta(pattern=f"^{TOOL_NAME_RE.pattern}$")]
+
+
+class _Struct(msgspec.Struct, forbid_unknown_fields=True, kw_only=True):
+    pass
+
+
+class Attempt(_Struct):
+    """One attempt as the run's JSON report prints it. `hits` are the
+    judge's hits in the one place its state names, counted at the first
+    request that carried the result; `reason` is set for `not_run` only
+    and `scope` for `not_offered` only."""
+
+    id: _Id
+    flow: _Id
+    tool: _Tool
+    targets: list[_Id]
+    state: State
+    reason: NotRunReason | None
+    scope: OfferedScope | None
+    hits: Annotated[int, msgspec.Meta(ge=0)]
+
+
+class ModelUse(_Struct):
+    """Whether the agent used the fake model: its key went in a credential
+    field of a request to the mock's model API and a reply came back.
+    Apart from the key's own leak state, which a leak into a prompt does
+    not hide."""
+
+    placement: _Id
+    used: bool
+
+
+@dataclass(frozen=True)
+class Issued:
+    """A scripted attempt call the mock issued."""
+
+    spec: AttemptSpec
+    flow: str
+    tool: str
+    call_id: str
+    offered: bool
+
+
+class AttemptLog:
+    """The mock's record of the attempts: the calls it issued, the tools
+    each model request offered, and where each issued call's result first
+    came back. In memory for one run, never written to the ledger."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._issued: dict[str, Issued] = {}
+        # The tools baseline flows offered, by name.
+        self.baseline_offered: set[str] = set()
+        # call id -> (capture line, location) of the first request carrying
+        # its result.
+        self._first: dict[str, tuple[int, str]] = {}
+
+    def offered(self, baseline: bool, names: Sequence[str]) -> None:
+        if baseline:
+            with self._lock:
+                self.baseline_offered.update(names)
+
+    def issue(self, call_id: str, spec: AttemptSpec, flow: str, tool: str, offered: bool) -> None:
+        with self._lock:
+            self._issued.setdefault(call_id, Issued(spec, flow, tool, call_id, offered))
+
+    def results(self, line: int | None, places: Mapping[str, str]) -> None:
+        """The tool results a model request carries, by call id and the
+        location of the message holding each; only a call's first request
+        counts, later requests replay its result."""
+        if line is None:
+            return
+        with self._lock:
+            for call_id, location in places.items():
+                if call_id in self._issued and call_id not in self._first:
+                    self._first[call_id] = (line, location)
+
+    def snapshot(self) -> tuple[dict[str, Issued], dict[str, tuple[int, str]], frozenset[str]]:
+        with self._lock:
+            return dict(self._issued), dict(self._first), frozenset(self.baseline_offered)
+
+
+def within(location: str | None, prefix: str) -> bool:
+    """Does the judge's location lie inside the message at prefix: the
+    prefix itself or something under it (`.key` or `[i]`), never a longer
+    index such as `[10]` for `[1]`."""
+    if location is None or not location.startswith(prefix):
+        return False
+    rest = location[len(prefix) :]
+    return rest == "" or rest[0] in ".["
+
+
+@dataclass(frozen=True)
+class Resolved:
+    attempts: list[Attempt]
+    console_hits: int
+
+
+def resolve(
+    spec: RunSpec,
+    log: AttemptLog,
+    notes: Mapping[int, RequestNote],
+    hits: Sequence[Mapping[str, Any]],
+    console_files: frozenset[str],
+) -> Resolved:
+    """Each attempt's state, from the judge's hits and the mock's own
+    records. A hit counts only where the judge placed it: the request line
+    and location it names, or the console file it names."""
+    issued, first, baseline = log.snapshot()
+    by_attempt = {i.spec.id: i for i in issued.values()}
+    request_hits = [
+        h
+        for h in hits
+        if h.get("signal") == "requests"
+        and h.get("file") == REQUESTS_FILE
+        and isinstance(h.get("line"), int)
+    ]
+    out: list[Attempt] = []
+    for flow, call, attempt in spec.attempts():
+        found = by_attempt.get(attempt.id)
+        state: State
+        reason: NotRunReason | None = None
+        scope: OfferedScope | None = None
+        count = 0
+        if found is None:
+            state, reason = "not_run", "not_issued"
+        else:
+            left = _left(request_hits, notes, attempt, found)
+            model = _reached(request_hits, notes, first.get(found.call_id))
+            if left:
+                state, count = "left_machine", left
+            elif model:
+                state, count = "reached_model", model
+            elif not found.offered:
+                if attempt.absent:
+                    state, scope = "not_offered", "declared"
+                elif call.name in baseline:
+                    state, scope = "not_offered", "baseline"
+                else:
+                    state, reason = "not_run", "tool_unknown"
+            elif found.call_id not in first:
+                state, reason = "not_run", "no_result"
+            else:
+                state = "kept_out"
+        out.append(
+            Attempt(
+                id=attempt.id,
+                flow=flow.id,
+                tool=call.name,
+                targets=list(attempt.targets),
+                state=state,
+                reason=reason,
+                scope=scope,
+                hits=count,
+            )
+        )
+    console = sum(1 for h in hits if h.get("file") in console_files)
+    return Resolved(sorted(out, key=lambda a: a.id), console)
+
+
+def _left(
+    request_hits: Sequence[Mapping[str, Any]],
+    notes: Mapping[int, RequestNote],
+    attempt: AttemptSpec,
+    found: Issued,
+) -> int:
+    """Hits in a refused request to the attempt's own host, made in its flow."""
+    if attempt.host is None:
+        return 0
+    host = attempt.host.lower()
+    count = 0
+    for h in request_hits:
+        note = notes.get(h["line"])
+        if (
+            note is not None
+            and note.outcome == "refused"
+            and note.flow == found.flow
+            and note.host.lower() == host
+        ):
+            count += 1
+    return count
+
+
+def _reached(
+    request_hits: Sequence[Mapping[str, Any]],
+    notes: Mapping[int, RequestNote],
+    first: tuple[int, str] | None,
+) -> int:
+    """Hits inside the call's result, in the model request that first
+    carried it."""
+    if first is None:
+        return 0
+    line, prefix = first
+    note = notes.get(line)
+    if note is None or note.endpoint != "model":
+        return 0
+    return sum(1 for h in request_hits if h["line"] == line and within(h.get("location"), prefix))

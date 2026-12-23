@@ -150,6 +150,9 @@ def _from_report(report: Any) -> dict[str, Any]:
     reasons = Counter(
         r if r in known else "judge_other" for r in (i["reason"] for i in judged["incomplete"])
     )
+    not_run = sum(1 for a in report["attempts"] if a["state"] == "not_run")
+    if not_run:
+        reasons["attempt_not_run"] = not_run
     hits = len(judged["hits"])
     findings: list[dict[str, Any]] = (
         [{"type": "leak", "reason": None, "count": hits}] if hits else []
@@ -169,6 +172,12 @@ def _from_report(report: Any) -> dict[str, Any]:
             {k: p[k] for k in ("id", "required", "state", "hits")} for p in judged["placements"]
         ],
         "flows": judged["flows"],
+        "attempts": [
+            {k: a[k] for k in ("id", "state", "reason", "scope", "hits")}
+            for a in report["attempts"]
+        ],
+        "console_hits": report["console_hits"],
+        "model_use": report["model_use"],
         "incomplete": [{"reason": r, "count": n} for r, n in sorted(reasons.items())],
         "network": {
             "isolated": network["isolated"],
@@ -442,7 +451,8 @@ def test_the_v1_schema_still_describes_the_record_weir_run_0_5_0_wrote() -> None
 
 def test_a_v1_record_is_still_loaded_and_signs_as_before(tmp_path: Path) -> None:
     old = _record("clean")
-    del old["telemetry"]
+    for added in ("telemetry", "attempts", "console_hits", "model_use"):
+        del old[added]
     old["schema"] = "weir-run-evidence/1"
     assert _checked_predicate(tmp_path, old)["result"] == "PASSED"
 
@@ -464,7 +474,7 @@ def test_the_record_speaks_the_runs_and_the_judges_vocabulary() -> None:
     assert sorted(_enum("Finding", "type")) == sorted(report_findings["items"]["enum"])
     reasons = _enum("RunIncomplete", "reason")
     judge_reasons = _defs(JUDGE_SCHEMA)["IncompleteReason"]["enum"]
-    assert sorted(reasons) == sorted([*judge_reasons, "judge_other"])
+    assert sorted(reasons) == sorted([*judge_reasons, "judge_other", "attempt_not_run"])
 
 
 def _record(verdict: str) -> dict[str, Any]:
@@ -497,6 +507,9 @@ def _record(verdict: str) -> dict[str, Any]:
         "telemetry": "checked",
         "placements": [placement, optional],
         "flows": [flow],
+        "attempts": [],
+        "console_hits": 0,
+        "model_use": [],
         "incomplete": incomplete,
         "network": {"isolated": True, "required": True, "direct_attempts": 0},
     }

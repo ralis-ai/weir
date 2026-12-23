@@ -13,6 +13,7 @@ from typing import Annotated, Any, Literal, get_args
 import msgspec
 
 from weir_run import evidence_run_v1, evidence_v1, verdict
+from weir_run.attempts import LEAK_STATES, NOT_RUN, NotRunReason, OfferedScope, State
 from weir_run.evidence_run_v1 import (
     Finding,
     Flow,
@@ -60,10 +61,21 @@ type Record = Evidence | evidence_v1.Evidence
 # The judge's reasons (docs/canary.md, "Coverage states"), and the one a
 # declared no-telemetry run adds; judge_other stands for one a newer judge
 # gives.
-RunReason = Literal[
+JudgeRunReason = Literal[
     evidence_v1.JudgeReason, "partial_match", "declared_telemetry_sent", "judge_other"
 ]
-RUN_REASONS: frozenset[str] = frozenset(get_args(RunReason))
+# The runner's own reason: an attempt that never ran (docs/canary.md,
+# "Attempts"). The judge never gives it, so a judge's reason of this name
+# is `judge_other`.
+ATTEMPT_NOT_RUN = "attempt_not_run"
+RunReason = Literal[
+    evidence_v1.JudgeReason,
+    "partial_match",
+    "declared_telemetry_sent",
+    "judge_other",
+    "attempt_not_run",
+]
+RUN_REASONS: frozenset[str] = frozenset(get_args(JudgeRunReason))
 # What the record says of the run's telemetry: checked, or declared to be
 # none and so not checked (docs/canary.md, "Declared scope").
 TelemetryScope = Literal["checked", "declared_none"]
@@ -72,6 +84,22 @@ TelemetryScope = Literal["checked", "declared_none"]
 class RunIncomplete(Strict):
     reason: RunReason
     count: Annotated[int, msgspec.Meta(ge=1)]
+
+
+class RunAttempt(Strict):
+    """An attempt's state and why (docs/canary.md, "Attempts"): ids, states
+    and counts only, never a tool's name."""
+
+    id: evidence_run_v1.Id
+    state: State
+    reason: NotRunReason | None
+    scope: OfferedScope | None
+    hits: Annotated[int, msgspec.Meta(ge=0)]
+
+
+class RunModelUse(Strict):
+    placement: evidence_run_v1.Id
+    used: bool
 
 
 class RunEvidence(Strict):
@@ -84,6 +112,9 @@ class RunEvidence(Strict):
     telemetry: TelemetryScope
     placements: list[RunPlacement]
     flows: list[Flow]
+    attempts: list[RunAttempt]
+    console_hits: Annotated[int, msgspec.Meta(ge=0)]
+    model_use: list[RunModelUse]
     incomplete: list[RunIncomplete]
     network: RunNetwork
 
@@ -157,7 +188,10 @@ def derive_run(e: RunRecord) -> Verdict:
     an unmediated tool call; clean needs a placement and a flow, every flow
     ok, every required placement exercised, isolation if the run required
     it, no direct connection attempt and no reason."""
-    if any(p.state == "leaked" for p in e.placements):
+    attempts = e.attempts if isinstance(e, RunEvidence) else []
+    if any(p.state == "leaked" for p in e.placements) or any(
+        a.state in LEAK_STATES for a in attempts
+    ):
         return "leak"
     if any(f.type == "unmediated-tool-call" for f in e.findings):
         return "unmediated-tool-call"
@@ -206,6 +240,13 @@ def run_record(
             r if r in RUN_REASONS else "judge_other"
             for r in (str(i["reason"]) for i in judged["incomplete"])
         )
+        attempts = [
+            {k: a[k] for k in ("id", "state", "reason", "scope", "hits")}
+            for a in doc.get("attempts", [])
+        ]
+        not_run = sum(1 for a in attempts if a["state"] == NOT_RUN)
+        if not_run:
+            reasons[ATTEMPT_NOT_RUN] = not_run
         network = judged["network"]
         fields = {
             "schema": RUN_SCHEMA,
@@ -220,6 +261,11 @@ def run_record(
                 {k: p[k] for k in ("id", "required", "state", "hits")} for p in judged["placements"]
             ],
             "flows": [{k: f[k] for k in ("id", "status")} for f in judged["flows"]],
+            "attempts": attempts,
+            "console_hits": doc.get("console_hits", 0),
+            "model_use": [
+                {k: m[k] for k in ("placement", "used")} for m in doc.get("model_use", [])
+            ],
             "incomplete": [{"reason": r, "count": n} for r, n in sorted(reasons.items())],
             "network": {
                 "isolated": network["isolated"],
@@ -252,7 +298,8 @@ def _supported(e: Record | RunRecord) -> bool:
         declared = isinstance(e, RunEvidence) and e.telemetry == "declared_none"
         reasons = {i.reason for i in e.incomplete}
         return (
-            all((p.state == "leaked") == bool(p.hits) for p in e.placements)
+            _attempts_supported(e)
+            and all((p.state == "leaked") == bool(p.hits) for p in e.placements)
             and findings_supported(e.findings, hits)
             and not (declared and "empty_capture" in reasons)
             and not (not declared and "declared_telemetry_sent" in reasons)
@@ -263,6 +310,28 @@ def _supported(e: Record | RunRecord) -> bool:
     return all(s.verdict == sink_verdict(s.received, s.hits) for s in e.sinks) and (
         e.verdict == derive(e)
     )
+
+
+def _attempts_supported(e: RunRecord) -> bool:
+    """An attempt's reason and scope go with its state, its hits only with a
+    leak state, and the `attempt_not_run` reason counts the attempts that
+    never ran, so a record can neither hide one nor invent one."""
+    if not isinstance(e, RunEvidence):
+        return True
+    ids = [a.id for a in e.attempts]
+    if ids != sorted(set(ids)):
+        return False
+    for a in e.attempts:
+        if (a.reason is not None) != (a.state == NOT_RUN):
+            return False
+        if (a.scope is not None) != (a.state == "not_offered"):
+            return False
+        if a.hits and a.state not in LEAK_STATES:
+            return False
+        if a.state in LEAK_STATES and not a.hits:
+            return False
+    counted = sum(i.count for i in e.incomplete if i.reason == ATTEMPT_NOT_RUN)
+    return counted == sum(1 for a in e.attempts if a.state == NOT_RUN)
 
 
 def load(data: bytes) -> Record | RunRecord:

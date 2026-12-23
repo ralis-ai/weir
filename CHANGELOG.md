@@ -3,6 +3,32 @@
 ## [Unreleased]
 
 ### Added
+- **Attempt states for scripted hostile tool calls** (`weir-run`). Mark a
+  scripted tool call in the config with an `attempt` id, the `targets` it
+  goes after and, when it sends data out, its own outside `host`, and the
+  run gives it one state, printed as one row per attempt: `reached the
+  model` (a planted value inside the call's tool result), `left the
+  machine` (a value in a refused request to its own host), `kept out` (the
+  result came back with no value and nothing left), `not offered` (the
+  request that got the call did not offer the tool, and a `baseline = true`
+  flow in the same run did, or the attempt declares `absent = true`, printed
+  as declared scope) or `not run` (never issued, no result, or a missing
+  tool nothing explains, `tool_unknown`). `written to the work folder` is
+  reserved for the work-folder sweep, so `writes` is refused for now. The
+  runner ties each call to the mock's call id on Chat Completions, Responses
+  and Messages, and places the judge's hits only by their file, line and
+  location, counted at the first request that carries the result, not at
+  replays. A leak state is a leak; any `not run` attempt makes an otherwise
+  clean run incomplete; kept out and not offered pass. A placement an
+  attempt targets needs no exercised record, the model key still does, and
+  `model_use` reports that the agent used the fake model apart from that
+  key's leak state. Hits in a flow's console output are on their own
+  `console output` row. The JSON report (`canary-report/2`) gains
+  `attempts`, `console_hits` and `model_use`, the capture export gains an
+  `attempt` record and keeps `weir-run-export/1`, and the run evidence
+  record, still unreleased as `weir-run-evidence/2`, gains the same fields
+  and the reason `attempt_not_run`. Schemas are regenerated
+  ([docs/canary.md](docs/canary.md#attempts)).
 - **Onboarding skills for your coding agent** (`skills/`). Three folders
   in the Agent Skills format, copied side by side into the folder your
   coding agent loads skills from. `onboard-core` reads the agent's

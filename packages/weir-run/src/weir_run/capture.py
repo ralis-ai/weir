@@ -20,11 +20,24 @@ from __future__ import annotations
 import json
 import re
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 
 SIGNALS = ("traces", "logs", "metrics")
 REQUESTS_SCHEMA = "canary-requests/1"
 REQUESTS_FILE = "requests.jsonl"
+
+
+@dataclass(frozen=True)
+class RequestNote:
+    """What the runner keeps of one line of the request capture, to place
+    a judge hit by its line: the flow running, the outcome, the endpoint
+    that answered and the host."""
+
+    flow: str | None
+    outcome: str
+    endpoint: str | None
+    host: str
 
 
 def safe_name(text: str) -> str:
@@ -46,12 +59,24 @@ class Capture:
         self.flow: str | None = None
         self._numbered = 0
         self._handling = threading.local()
+        # The request capture's lines written so far, the header the first,
+        # and each request's line by number, as the judge reports a hit.
+        self._written = 0
+        self.notes: dict[int, RequestNote] = {}
         self._write_request({"schema": REQUESTS_SCHEMA})
 
-    def _write_request(self, record: dict[str, object]) -> None:
+    def _write_request(self, record: dict[str, object]) -> int:
+        """Append one line; returns its 1-based line number."""
         line = json.dumps(record, ensure_ascii=False, separators=(", ", ": ")).encode()
         with self._lock, self.requests.open("ab") as f:
             f.write(line + b"\n")
+            self._written += 1
+            return self._written
+
+    def request_line(self) -> int | None:
+        """The line of the request this thread is handling, if the mock
+        has recorded one: the mock handles each request in its own thread."""
+        return getattr(self._handling, "line", None)
 
     def keep(self, record: dict[str, object]) -> None:
         """Hold record for the capture export, if this capture keeps any."""
@@ -66,7 +91,15 @@ class Capture:
 
     def request(self, record: dict[str, object]) -> None:
         """Append one request record (docs/canary.md, "The request capture")."""
-        self._write_request(record)
+        line = self._write_request(record)
+        self._handling.line = line
+        with self._lock:
+            self.notes[line] = RequestNote(
+                self.flow,
+                str(record["outcome"]),
+                None if record["endpoint"] is None else str(record["endpoint"]),
+                str(record["host"]),
+            )
         self.keep({"type": "request", **record})
 
     def otlp_line(self, signal: str, line: bytes) -> None:
