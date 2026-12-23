@@ -73,7 +73,7 @@ KEYS = {
     "placement": {"id", "kind", "variable", "shape", "required", "provider", "provider_host",
                   "file", "format", "key", "section"},
     "flow": {"id", "command", "cwd", "timeout_seconds", "env", "skip", "roles", "replies",
-             "baseline", "work_folder", "template"},
+             "baseline", "work_folder", "template", "home_template"},
     "turn": {"text", "tool_calls", "finish"},
     "call": {"name", "arguments", "attempt", "targets", "host", "absent", "writes"},
 }
@@ -233,7 +233,8 @@ def check_config(raw):
         where = f"flow {_safe(f.get('id')) if isinstance(f, dict) else '?'}"
         _table(f, "flow", where, {"id": "a string", "command": "an array of strings",
                "cwd": "a string", "timeout_seconds": "a number", "skip": "a string",
-               "work_folder": "true or false", "template": "a string"})
+               "work_folder": "true or false", "template": "a string",
+               "home_template": "a string"})
         _expect(not (f.get("work_folder") is True and "cwd" in f),
                 f"{where}: cwd and work_folder = true both say where the flow runs")
         _expect("template" not in f or f.get("work_folder") is True,
