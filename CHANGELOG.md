@@ -15,8 +15,8 @@
   before it ran) is swept as a capture file named by its path, so a planted
   value written into a repository file is a leak placed by file and line.
   HOME is not swept, and a link or unreadable file in the folder makes the
-  run incomplete. A `file` placement is not required unless the config
-  asks, since nothing says a flow read a file. `weir-scan`'s ledger and
+  run incomplete. A `file` placement is required by default like every
+  other kind; set `required = false` for one nothing observes. `weir-scan`'s ledger and
   judge know the kind (`settings-file`, which the contract reserved, is
   this kind), and `weir-run` stops before any flow runs when its judge does
   not, as it does for `telemetry = "none"`. The pytest plugin plants `env`

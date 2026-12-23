@@ -243,9 +243,10 @@ LEAK file.dotenv.SEARCH_API_KEY file=capture/swept/work-01-agent/notes/dump.txt:
 The home folder is not swept. A file the flow left as it was is not swept;
 one it edited is, so a flow that rewrites its `.env` with the key still in it
 is a leak. A link, or a file that cannot be read, created or changed in the
-folder makes the run incomplete. Nothing says a flow read a file, so a
-`file` placement is not required unless you set `required = true`; give it a
-`provider` to have a request to that provider count as use. A run that
+folder makes the run incomplete. A `file` placement is required like every other,
+so a flow that never uses it makes the run incomplete; give it a `provider` to
+have a request to that provider count as use, or set `required = false` for
+one nothing observes. A run that
 plants a file stops before any flow if the judge (`weir-scan`) does not know
 the `file` kind.
 

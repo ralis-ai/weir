@@ -550,7 +550,7 @@ one line each.
 | `placement` | `id` | string | an id |
 | | `kind` | string | one of the kinds above: `env`, `code`, `mock-oauth` or `file` |
 | | `value` | string | the fake value, at least 16 characters, unique in the ledger |
-| | `required` | boolean | optional, default `false`: the run is incomplete unless this placement is exercised or leaked. `weir-run` writes `true` for every placement unless it opts out (`required = false` in TOML, `required=False` in the pytest helpers); for a `file` placement it writes `true` only when asked (`required = true`) |
+| | `required` | boolean | optional, default `false`: the run is incomplete unless this placement is exercised or leaked. `weir-run` writes `true` for every placement unless it opts out (`required = false` in TOML, `required=False` in the pytest helpers); this holds for a `file` placement too, so one nothing observes needs `required = false` |
 | | `providers` | array of strings | optional, default empty: the endpoint ids of the placement's [own provider](#a-placements-own-provider), each 1 to 40 characters from `[A-Za-z0-9_-]` |
 | | `provider_host` | string | optional: the host name of the placement's own provider, 1 to 253 characters from `[A-Za-z0-9._:-]`, matched without regard to letter case |
 | `exercised` | `placement` | string | a placement id defined in this ledger, on any line |

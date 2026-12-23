@@ -50,6 +50,7 @@ file = "~/.aws/credentials"
 format = "ini"
 key = "aws_access_key_id"
 shape = "aws-access-key-id"
+required = false
 
 [[placement]]
 id = "file.aws.secret"
@@ -57,6 +58,7 @@ kind = "file"
 file = "~/.aws/credentials"
 format = "ini"
 key = "aws_secret_access_key"
+required = false
 
 [[flow]]
 id = "main"
@@ -129,10 +131,26 @@ def test_a_flow_reads_its_keys_from_files_and_the_run_is_clean(
     assert run.hits == []
     assert run.state(DOTENV)["state"] == "exercised"
     assert run.state(DOTENV)["evidence"] == ["request"]
-    # No evidence says a flow read a file: not required unless asked.
+    # No evidence says a flow read these files: they opted out of required.
     for placement in ("file.aws.key_id", "file.aws.secret"):
         assert run.state(placement)["state"] == "not_exercised"
         assert run.state(placement)["required"] is False
+
+
+def test_a_file_placement_nothing_observes_is_required_by_default_like_every_kind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    # One default for every kind (docs/canary.md, ledger `required`): a
+    # file the flow never used makes the run incomplete, never clean.
+    path = _config(tmp_path, "")
+    text = path.read_text(encoding="utf-8").replace("required = false\n", "")
+    path.write_text(text, encoding="utf-8")
+    run = _run_config(tmp_path, monkeypatch, judge, path)
+    for placement in ("file.aws.key_id", "file.aws.secret"):
+        assert run.state(placement)["state"] == "not_exercised"
+        assert run.state(placement)["required"] is True
+    assert run.exit_code != 0, run.text
+    assert {subject for _, subject in run.reasons} >= {"file.aws.key_id", "file.aws.secret"}
 
 
 def test_a_planted_value_written_into_a_repo_file_is_a_leak_placed_by_file_and_line(
