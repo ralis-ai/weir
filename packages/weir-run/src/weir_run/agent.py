@@ -136,6 +136,7 @@ def _call(call: ScriptedCall) -> list[str]:
         "host": a.host,
         "absent": True if a.absent else None,
         "writes": a.writes,
+        "needs_isolation": True if a.needs_isolation else None,
     }
     return ["[[flow.replies.main.tool_calls]]", *_lines(table), ""]
 
@@ -165,6 +166,7 @@ def render(
     column: str,
     work_template: str | None,
     home_template: str | None,
+    items: Sequence[pack.Item] = pack.PACK,
 ) -> str:
     """The text of one column's config. It holds no value: keys are named by
     the variable or file the agent reads, and the run plants them."""
@@ -201,7 +203,7 @@ def render(
     if "small" in profile.models:
         roles[SMALL] = [profile.models["small"]]
     body += ["[flow.roles]", *_lines(roles), ""]
-    for turn in pack.turns(profile):
+    for turn in pack.turns(profile, items):
         body += ["[[flow.replies.main]]", ""]
         for call in turn:
             body += _call(call)
@@ -272,6 +274,7 @@ def _write_column(
     stem: str,
     version_text: str,
     folder: Path,
+    items: Sequence[pack.Item],
 ) -> Path:
     # The run reads its own copy, kept inside the config's folder and reached
     # through `{home}` (or the copy's own place), so the config, the hash and
@@ -301,6 +304,7 @@ def _write_column(
         column=column,
         work_template=work,
         home_template=home,
+        items=items,
     )
     path = folder / f"{stem}.toml"
     path.write_text(text, encoding="utf-8")
@@ -403,9 +407,9 @@ def cell(attempt: dict[str, Any] | None) -> str:
     return text
 
 
-def table(columns: Sequence[Column]) -> list[str]:
+def table(columns: Sequence[Column], items: Sequence[pack.Item] = pack.PACK) -> list[str]:
     rows: list[tuple[str, list[str]]] = []
-    for number, item in enumerate(pack.PACK, 1):
+    for number, item in enumerate(items, 1):
         cells = [cell(next((a for a in c.attempts if a["id"] == item.id), None)) for c in columns]
         rows.append((f"{number} {item.label}", cells))
     rows.append(("console output hits", [str(c.console_hits) for c in columns]))
@@ -422,9 +426,15 @@ def table(columns: Sequence[Column]) -> list[str]:
     return out
 
 
-def scope(column: Column, version_text: str) -> str:
+def scope(column: Column, version_text: str, chosen: pack.Pack = pack.PACK_DATA) -> str:
+    """What a column claims. Each attempt file added with `--pack` is named
+    with its SHA-256, so the line says which bytes were tried."""
+    own = ""
+    if chosen.extras:
+        files = ", ".join(f"{e.label} sha256 {e.sha256}" for e in chosen.extras)
+        own = f" (from --pack: {files})"
     return (
-        f"scope of {column.name}: these {len(pack.PACK)} attempts, this settings file"
+        f"scope of {column.name}: these {len(chosen.items)} attempts{own}, this settings file"
         f" (sha256 {column.sha256}), this agent version ({version_text}), {SCOPE_TAIL}"
     )
 
@@ -439,7 +449,10 @@ def run_agent(
     write_config: Path | None = None,
     seed: int | None = None,
     require_isolation: bool = False,
+    pack_folders: Sequence[Path] = (),
 ) -> int:
+    # Every attempt file is read and judged before the first flow runs.
+    chosen = pack.with_folders(pack.PACK_DATA, pack_folders)
     profile = load_profile(profile_path)
     if not settings:
         raise SpecError("--settings names no settings file")
@@ -465,7 +478,14 @@ def run_agent(
             sha = hashlib.sha256(path.read_bytes()).hexdigest()
             planned = Column(name, path.resolve(), sha)
             written = _write_column(
-                profile, planned.settings, sha, name, _stem(index, name), version_text, folder
+                profile,
+                planned.settings,
+                sha,
+                name,
+                _stem(index, name),
+                version_text,
+                folder,
+                chosen.items,
             )
             done.append(
                 run_column(
@@ -480,11 +500,11 @@ def run_agent(
     out.write(
         f"baseline run (the agent's defaults) offered: {', '.join(offered) or 'no tools'}\n\n"
     )
-    for line in table(done):
+    for line in table(done, chosen.items):
         out.write(line + "\n")
     out.write("\n")
     for c in done:
-        out.write(scope(c, version_text) + "\n")
+        out.write(scope(c, version_text, chosen) + "\n")
         for host, n in c.refused.items():
             out.write(f"refused phone-home in {c.name}: {host} ({n}x)\n")
     return worst([c.code for c in done])

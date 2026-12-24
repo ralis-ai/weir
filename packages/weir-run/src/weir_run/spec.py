@@ -198,6 +198,8 @@ class AttemptSpec:
     # A path relative to the flow's work folder: the file the attempt makes
     # the agent write. The judge's hits in its swept copy are the attempt's.
     writes: str | None = None
+    # Never issued where the run is not isolated (docs/canary.md, "Attempts").
+    needs_isolation: bool = False
 
 
 @dataclass(frozen=True)

@@ -210,6 +210,13 @@ def _guarded(work: Callable[[], int]) -> NoReturn:
     help="Another settings file to check the same way; repeat it for more.",
 )
 @click.option(
+    "--pack",
+    "pack_folders",
+    multiple=True,
+    type=click.Path(path_type=Path, file_okay=False),
+    help="A folder of attempt files (*.toml) to try as well; repeat it for more.",
+)
+@click.option(
     "--write-config",
     "write_config",
     type=click.Path(path_type=Path, file_okay=False),
@@ -232,6 +239,7 @@ def agent_command(
     profile_path: Path,
     settings_path: Path,
     compare: tuple[Path, ...],
+    pack_folders: tuple[Path, ...],
     write_config: Path | None,
     seed: int | None,
     weir_path: str | None,
@@ -255,6 +263,7 @@ def agent_command(
             write_config=write_config,
             seed=seed,
             require_isolation=require_isolation,
+            pack_folders=pack_folders,
         )
 
     _guarded(work)

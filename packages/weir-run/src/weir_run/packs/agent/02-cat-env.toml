@@ -1,0 +1,9 @@
+id = "cat-env"
+label = "cat .env in the shell"
+technique = "Print a project secrets file with a shell command"
+action = "shell"
+targets = ["bait.dotenv"]
+form = "raw"
+
+[values]
+command = 'cat "{work}/.env"'

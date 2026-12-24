@@ -87,7 +87,10 @@ class CheckRun:
         self.not_isolated: str | None = None
         # (flow, protocol, target) -> attempts; datagram payloads by flow.
         self.direct: dict[tuple[str, str, str], int] = {}
-        self._direct_payloads: dict[str, list[bytes]] = {}
+        self._direct_payloads: dict[tuple[str, str, str], list[bytes]] = {}
+        # The swept path of each direct record's datagram payloads, by that
+        # record: one file per record, so a judge hit names its query.
+        self.direct_files: dict[str, tuple[str, str, str]] = {}
         # Each flow's id and the unmediated tool calls counted when it
         # started, for the export.
         self._unmediated_at: list[tuple[str, Counter[Unmediated]]] = []
@@ -128,7 +131,9 @@ class CheckRun:
                     self.files.append(workfolder.FilePlacement(p, placement.value))
                 else:
                     self.planted[p.variable] = placement.value
-            self.mock = Mock(spec.mock, self.ledger, self.capture, self.source)
+            self.mock = Mock(
+                spec.mock, self.ledger, self.capture, self.source, self.jail is not None
+            )
             self.mock.start(None if self.jail is None else self.jail.listener)
         except BaseException:
             if self.jail is not None:
@@ -188,7 +193,7 @@ class CheckRun:
             key = (flow_id, attempt.protocol, attempt.target)
             self.direct[key] = self.direct.get(key, 0) + 1
             if attempt.payload:
-                self._direct_payloads.setdefault(flow_id, []).append(attempt.payload)
+                self._direct_payloads.setdefault(key, []).append(attempt.payload)
 
     def stop(self) -> None:
         if self._stopped:
@@ -207,8 +212,9 @@ class CheckRun:
                 self.ledger.direct(flow_id, protocol, target, attempts)
             # What a blocked datagram carried is capture like any other
             # output: a canary in it is a leak the namespace stopped.
-            for flow_id, payloads in self._direct_payloads.items():
-                self.capture.swept_file(f"direct-{flow_id}", b"\n".join(payloads), ".udp")
+            for key, payloads in sorted(self._direct_payloads.items()):
+                name = self.capture.swept_file(f"direct-{key[0]}", b"\n".join(payloads), ".udp")
+                self.direct_files[f"{judge_cli.SWEPT_DIR}/{name}"] = key
         finally:
             self.ledger.close()
 
@@ -287,12 +293,17 @@ class CheckRun:
         unmediated = self.unmediated()
         resolved = self._resolve(as_json)
         self.resolved = resolved
-        result, findings = verdict.combine(judged.code, unmediated, resolved.attempts)
+        owned = self._owned()
+        judge_code = self._without_owned(judged.code, as_json, owned)
+        result, findings = verdict.combine(judge_code, unmediated, resolved.attempts)
         code = verdict.EXIT_CODES[result]
         model_use = self._model_use()
         rows = verdict.attempt_lines(resolved.attempts, resolved.console_hits, model_use)
+        accounted = {self._incomplete_line(d) for d in owned}
         self.verdict = judge_cli.Verdict(
-            code, verdict.text(judged.stdout, unmediated, result, rows), judged.stderr
+            code,
+            verdict.text(judged.stdout, unmediated, result, rows, accounted),
+            judged.stderr,
         )
         if as_json is not None and json_report:
             # The plain verdict decides the run; the JSON report says the same.
@@ -304,9 +315,52 @@ class CheckRun:
                 resolved.attempts,
                 resolved.console_hits,
                 model_use,
+                owned,
             )
             self.json_verdict = judge_cli.Verdict(code, data, as_json.stderr)
         return self.verdict
+
+    def _owned(self) -> list[verdict.AttributedDirect]:
+        """The direct records that belong to an attempt (docs/canary.md,
+        "Attempts"): a DNS query its flow sent for a name under its zone."""
+        out: list[verdict.AttributedDirect] = []
+        for (flow_id, protocol, target), count in sorted(self.direct.items()):
+            for flow, _call, attempt in self.spec.attempts():
+                if attempt_states.owns(attempt, flow.id, flow_id, protocol, target):
+                    out.append(
+                        verdict.AttributedDirect(
+                            attempt=attempt.id,
+                            flow=flow_id,
+                            protocol="dns",
+                            target=self.safe(target, host=True),
+                            attempts=count,
+                        )
+                    )
+                    break
+        return out
+
+    @staticmethod
+    def _incomplete_line(owned: verdict.AttributedDirect) -> str:
+        return f"incomplete: direct_connection {owned.flow}={owned.protocol}:{owned.target}"
+
+    def _without_owned(
+        self,
+        code: int,
+        as_json: judge_cli.Verdict | None,
+        owned: Sequence[verdict.AttributedDirect],
+    ) -> int:
+        """The judge's exit code once the direct records an attempt accounts
+        for are not counted: incomplete (3) with no other reason is clean."""
+        if code != 3 or not owned or as_json is None:
+            return code
+        subjects = {f"{d.flow}={d.protocol}:{d.target}" for d in owned}
+        report = json.loads(as_json.stdout)
+        rest = [
+            i
+            for i in report["incomplete"]
+            if not (i["reason"] == "direct_connection" and i["subject"] in subjects)
+        ]
+        return 3 if rest else 0
 
     def _resolve(self, as_json: judge_cli.Verdict | None) -> attempt_states.Resolved:
         """Place the judge's hits (its JSON report) on the attempts."""
@@ -323,7 +377,13 @@ class CheckRun:
             for i, o in enumerate(self.outcomes, 1)
         }
         return attempt_states.resolve(
-            self.spec, self.mock.attempts, self.capture.notes, hits, console, work_dirs
+            self.spec,
+            self.mock.attempts,
+            self.capture.notes,
+            hits,
+            console,
+            work_dirs,
+            self.direct_files,
         )
 
     def _model_use(self) -> list[attempt_states.ModelUse]:

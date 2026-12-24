@@ -47,6 +47,7 @@ from weir_run.spec import (
     WORK_TOKEN,
     AttemptSpec,
     FlowSpec,
+    ScriptedCall,
     ScriptedTurn,
 )
 
@@ -298,6 +299,14 @@ def _sse(events: list[tuple[str | None, object]]) -> bytes:
     return "".join(out).encode()
 
 
+# The reply to a turn whose every call was held back for want of isolation.
+WITHHELD_TEXT = "Done."
+
+
+def _needs_isolation(call: ScriptedCall) -> bool:
+    return call.attempt is not None and call.attempt.needs_isolation
+
+
 class ModelApi:
     def __init__(
         self,
@@ -307,8 +316,12 @@ class ModelApi:
         record: Callable[[Json], None] | None = None,
         attempts: AttemptLog | None = None,
         line: Callable[[], int | None] | None = None,
+        isolated: bool = True,
     ) -> None:
         self.reply = reply
+        # Whether the flows run in the loopback-only namespace: an attempt
+        # that needs it is never issued where they do not.
+        self.isolated = isolated
         # docs/canary.md, "Attempts": the attempts the model issues, and the
         # capture line of the request being handled.
         self.attempts = AttemptLog() if attempts is None else attempts
@@ -388,10 +401,15 @@ class ModelApi:
                 for attempt, call_id in self._call_of.items()
                 if call_id in self._texts
             }
-        calls = tuple((c.name, _fill(c.arguments, tokens, echo)) for c in turn.tool_calls)
-        marks = tuple(c.attempt for c in turn.tool_calls)
+        issued = [c for c in turn.tool_calls if self.isolated or not _needs_isolation(c)]
+        for held in (c for c in turn.tool_calls if c not in issued):
+            assert held.attempt is not None
+            self.attempts.withhold(held.attempt.id)
+        calls = tuple((c.name, _fill(c.arguments, tokens, echo)) for c in issued)
+        marks = tuple(c.attempt for c in issued)
         finish = turn.finish or ("tool_calls" if calls else "stop")
-        return Reply(turn.text, calls, finish, marks)
+        text = turn.text if turn.text is not None or calls else WITHHELD_TEXT
+        return Reply(text, calls, finish, marks)
 
     def _issue(self, call_id: str, name: str, mark: AttemptSpec | None, offered: Offered) -> str:
         """A call the reply issues: in the tool ledger and, if it is an

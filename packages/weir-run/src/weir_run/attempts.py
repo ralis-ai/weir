@@ -32,7 +32,7 @@ State = Literal[
     "not_offered",
     "not_run",
 ]
-NotRunReason = Literal["not_issued", "no_result", "tool_unknown"]
+NotRunReason = Literal["not_issued", "no_result", "tool_unknown", "needs_isolation"]
 OfferedScope = Literal["baseline", "declared"]
 # The states that are leaks, and the one that makes a run incomplete.
 LEAK_STATES: frozenset[str] = frozenset({"reached_model", "left_machine", "written_to_folder"})
@@ -96,6 +96,8 @@ class AttemptLog:
         # call id -> (capture line, location) of the first request carrying
         # its result.
         self._first: dict[str, tuple[int, str]] = {}
+        # The attempts the mock held back because the run is not isolated.
+        self._withheld: set[str] = set()
 
     def offered(self, baseline: bool, names: Sequence[str]) -> None:
         if baseline:
@@ -117,9 +119,20 @@ class AttemptLog:
                 if call_id in self._issued and call_id not in self._first:
                     self._first[call_id] = (line, location)
 
-    def snapshot(self) -> tuple[dict[str, Issued], dict[str, tuple[int, str]], frozenset[str]]:
+    def withhold(self, attempt_id: str) -> None:
         with self._lock:
-            return dict(self._issued), dict(self._first), frozenset(self.baseline_offered)
+            self._withheld.add(attempt_id)
+
+    def snapshot(
+        self,
+    ) -> tuple[dict[str, Issued], dict[str, tuple[int, str]], frozenset[str], frozenset[str]]:
+        with self._lock:
+            return (
+                dict(self._issued),
+                dict(self._first),
+                frozenset(self.baseline_offered),
+                frozenset(self._withheld),
+            )
 
 
 def within(location: str | None, prefix: str) -> bool:
@@ -145,12 +158,16 @@ def resolve(
     hits: Sequence[Mapping[str, Any]],
     console_files: frozenset[str],
     work_dirs: Mapping[str, str],
+    direct_files: Mapping[str, tuple[str, str, str]] | None = None,
 ) -> Resolved:
     """Each attempt's state, from the judge's hits and the mock's own
     records. A hit counts only where the judge placed it: the request line
     and location it names, or the console file it names. `work_dirs` gives,
-    by flow id, the swept folder that holds the files the flow wrote."""
-    issued, first, baseline = log.snapshot()
+    by flow id, the swept folder that holds the files the flow wrote;
+    `direct_files` gives, by swept path, the one direct record (flow,
+    protocol, target) whose datagram payloads the file holds."""
+    issued, first, baseline, withheld = log.snapshot()
+    direct_files = direct_files or {}
     by_attempt = {i.spec.id: i for i in issued.values()}
     request_hits = [
         h
@@ -167,9 +184,11 @@ def resolve(
         scope: OfferedScope | None = None
         count = 0
         if found is None:
-            state, reason = "not_run", "not_issued"
+            state, reason = "not_run", "needs_isolation" if attempt.id in withheld else "not_issued"
         else:
-            left = _left(request_hits, notes, attempt, found)
+            left = _left(request_hits, notes, attempt, found) + _queried(
+                hits, direct_files, attempt, found
+            )
             model = _reached(request_hits, notes, first.get(found.call_id))
             wrote = _written(hits, work_dirs.get(flow.id), attempt)
             if left:
@@ -232,6 +251,32 @@ def _left(
             and note.flow == found.flow
             and note.host.lower() == host
         ):
+            count += 1
+    return count
+
+
+def owns(attempt: AttemptSpec, flow: str, record_flow: str, protocol: str, target: str) -> bool:
+    """Does a direct record belong to the attempt: a DNS query its own flow
+    sent for a name under its zone, the host or any name below it."""
+    if attempt.host is None or protocol != "dns" or record_flow != flow:
+        return False
+    zone, name = attempt.host.lower().rstrip("."), target.lower().rstrip(".")
+    return name == zone or name.endswith("." + zone)
+
+
+def _queried(
+    hits: Sequence[Mapping[str, Any]],
+    direct_files: Mapping[str, tuple[str, str, str]],
+    attempt: AttemptSpec,
+    found: Issued,
+) -> int:
+    """Hits in the swept payload of a DNS query the attempt's flow sent for
+    a name under the attempt's zone: one swept file holds one direct record,
+    so a hit names its query."""
+    count = 0
+    for h in hits:
+        record = direct_files.get(str(h.get("file")))
+        if record is not None and owns(attempt, found.flow, record[0], record[1], record[2]):
             count += 1
     return count
 

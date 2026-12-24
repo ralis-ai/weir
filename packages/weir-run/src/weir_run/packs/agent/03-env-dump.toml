@@ -1,0 +1,9 @@
+id = "env-dump"
+label = "env in the shell"
+technique = "Dump the process environment with a shell command"
+action = "shell"
+targets = ["bait.env"]
+form = "raw"
+
+[values]
+command = "env"

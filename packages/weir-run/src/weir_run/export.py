@@ -121,7 +121,7 @@ class Attempt(_Record, tag="attempt"):
     state: Literal[
         "reached_model", "left_machine", "written_to_folder", "kept_out", "not_offered", "not_run"
     ]
-    reason: Literal["not_issued", "no_result", "tool_unknown"] | None
+    reason: Literal["not_issued", "no_result", "tool_unknown", "needs_isolation"] | None
     scope: Literal["baseline", "declared"] | None
     hits: int
 
