@@ -12,6 +12,9 @@ import base64
 import json
 import os
 import random
+import string
+import sys
+import tracemalloc
 from pathlib import Path
 
 import audit_fixtures as fx
@@ -543,6 +546,43 @@ def test_a_value_glued_to_a_word_character_is_not_claimed(tmp_path: Path, templa
     setup = fx.build(tmp_path)
     text = template.replace("{v}", setup.values[fx.ACME])
     assert _found_in(setup, tmp_path, text, fx.ACME) == []
+
+
+@pytest.mark.parametrize("beside", ["", " q=a+b"], ids=["raw", "with a plus sign"])
+def test_a_long_token_is_searched_without_holding_all_its_sub_spans(
+    tmp_path: Path, beside: str
+) -> None:
+    """A token cut at every character has a sub-span from each cut point to
+    each of the next 64 (docs/audit.md, "Candidates"). Held all at once,
+    those of one such token well under the redaction hook's 256 KiB cap took
+    over a gigabyte, and building and freeing them held the interpreter for
+    seconds, so a hook waiting on its deadline in another thread ran past
+    it. The search holds under a quarter of their bytes at its peak, and
+    still finds the value beside the token. The token: 5,000 random letters
+    and digits with a dot after each but the last. A plus sign in the text
+    has every candidate of the text searched again for the URL-encoded
+    form."""
+    setup = fx.build(tmp_path)
+    inputs = audit_inputs.load_inputs(setup.report, setup.store, setup.key)
+    matcher = matching.Matcher(inputs.key, set(inputs.by_fingerprint))
+    rng = random.Random(11)
+    token = ".".join(rng.choice(string.ascii_letters + string.digits) for _ in range(5_000))
+    acme = setup.values[fx.ACME]
+    text = f"{token} {fx.ACME}={acme}{beside}\n"
+    every = sum(sys.getsizeof(token[start:start + length])
+                for start in range(len(token)) for length in range(1, 65)
+                if start + length <= len(token))
+
+    tracemalloc.start()
+    try:
+        spans = matcher.spans(text)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert peak < every / 4, (peak, every)
+    at = text.index(acme)
+    assert [(start, end) for start, end, _ in spans] == [(at, at + len(acme))]
 
 
 def test_a_pem_private_key_is_found_whole(tmp_path: Path) -> None:

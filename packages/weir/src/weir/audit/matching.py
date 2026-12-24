@@ -37,6 +37,13 @@ _BLOB_TOKEN = 256
 _MEMO_LIMIT = 1 << 18
 # Whole strings are memoised up to this many characters in all.
 _STRING_MEMO_CHARS = 1 << 26
+# The sub-spans of one token, or the candidates of one string, already
+# searched are remembered up to this many characters in all, then forgotten
+# (`_distinct`). Remembered whole, a long token cut at every character held
+# millions of spans at once, over a gigabyte, and growing and freeing that
+# set held the interpreter for seconds, so a thread waiting on a deadline
+# could not run.
+_SEEN_CHARS = 1 << 20
 
 # docs/audit.md, "Candidates": whitespace, control characters, undecodable
 # characters (lone surrogates) and a fixed set of punctuation separate
@@ -138,6 +145,23 @@ def token_spans(token: str) -> Iterator[str]:
             if end - start > MAX_CANDIDATE:
                 break
             yield token[start:end]
+
+
+def _distinct(items: Iterable[str]) -> Iterator[str]:
+    """Each of `items`, less one already given since the memory of those
+    last reached _SEEN_CHARS characters and was cleared: a repeat past that
+    comes again, searched twice and never missed."""
+    seen: set[str] = set()
+    size = 0
+    for item in items:
+        if item in seen:
+            continue
+        if size + len(item) > _SEEN_CHARS:
+            seen.clear()
+            size = 0
+        seen.add(item)
+        size += len(item)
+        yield item
 
 
 def candidates(text: str) -> Iterator[str]:
@@ -360,7 +384,7 @@ class Matcher:
         if memo is not None:
             return memo
         out: dict[bytes, str] = {}
-        for span in set(token_spans(token)):
+        for span in _distinct(token_spans(token)):
             self._check(span, out)
         return self._remember(self._tokens, token, out)
 
@@ -467,7 +491,7 @@ class Matcher:
                 yield Form.URL, self.text(decoded), (
                     lambda value: _percent_spans(string, value)
                 )
-            for candidate in set(candidates(string)):
+            for candidate in _distinct(candidates(string)):
                 if "+" in candidate or _PERCENT.search(candidate):
                     for decoded in url_decodings(candidate):
                         out: dict[bytes, str] = {}
