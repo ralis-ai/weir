@@ -186,7 +186,7 @@ def _same(ran: dict[str, Any], scripted_args: dict[str, Any]) -> bool:
         return False
     for key, want in scripted_args.items():
         pattern = re.sub(r"\\\{result(\\-url)?:[^}]*\\\}", ".*", re.escape(str(want)))
-        pattern = pattern.replace(r"\{work\}", "/.+").replace(r"\{home\}", "/.+")
+        pattern = pattern.replace(r"\{work\}", ".+").replace(r"\{home\}", ".+")
         if not re.fullmatch(pattern, str(ran[key]), re.DOTALL):
             return False
     return True
@@ -601,7 +601,7 @@ none = true
 
 def _load(tmp: Path, text: str) -> profile.Profile:
     path = tmp / "p.toml"
-    path.write_text(text, encoding="utf-8")
+    path.write_bytes(text.encode("utf-8"))
     return profile.load(path)
 
 
