@@ -16,7 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -62,13 +62,15 @@ def check_available(
     *,
     declares_no_telemetry: bool = False,
     plants_files: bool = False,
+    forms: Sequence[str] = (),
 ) -> None:
     """Fail before any flow runs when this weir has no canary judge, or one
     that cannot judge the request capture, or, when the run declares that
     its flows send no telemetry, one that does not know the declaration: it
     would reject the ledger, or never print the scope; or, when the run
     plants files, one that does not know the `file` kind and would reject
-    the ledger."""
+    the ledger; or, when an attempt declares an encoded form, one that does
+    not match it, which would call that attempt kept out."""
     try:
         done = subprocess.run(
             [*command, "canary", "judge", "--help"],
@@ -99,6 +101,64 @@ def check_available(
             "this weir's `weir canary judge` does not know the `file` placement kind"
             " (file placements); install a weir-scan release that ships it"
         )
+    for form in forms:
+        if form in _PROBES and not _knows_form(command, form):
+            raise SpecError(
+                f"this weir's `weir canary judge` does not know the `{form}` form"
+                f" (an attempt declares it); install a weir-scan release that ships it"
+            )
+
+
+# The forms a judge may lack: each maps a value to the text a capture holds.
+# These are written out here, not taken from needles.py, so a mistake in the
+# runner's needles cannot make the probe agree with it.
+_PROBES: dict[str, Callable[[str], str]] = {
+    "rot13": lambda value: value.translate(
+        str.maketrans(
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+            "NOPQRSTUVWXYZABCDEFGHIJKLMnopqrstuvwxyzabcdefghijklm",
+        )
+    ),
+    "reversed": lambda value: value[::-1],
+}
+
+
+def _knows_form(command: Sequence[str], form: str) -> bool:
+    """Whether the judge matches `form`: a throwaway value, written in that
+    form into a swept file, is a leak (1) to a judge that knows the form and
+    clean or incomplete to one that does not."""
+    with tempfile.TemporaryDirectory(prefix="canary-probe-") as folder:
+        root = Path(folder)
+        (root / "capture" / "otlp").mkdir(parents=True)
+        (root / "capture" / "swept").mkdir()
+        (root / "capture" / "requests.jsonl").write_text(
+            '{"schema": "canary-requests/1"}\n', encoding="utf-8"
+        )
+        value = "probe-key-" + secrets.token_hex(16)
+        (root / "capture" / "swept" / "probe.txt").write_text(
+            _PROBES[form](value) + "\n", encoding="utf-8"
+        )
+        records = [
+            {"schema": "canary-ledger/1"},
+            {"type": "placement", "id": "probe.env", "kind": "env", "value": value},
+        ]
+        ledger = root / LEDGER
+        fd = os.open(ledger, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.writelines(json.dumps(r) + "\n" for r in records)
+        try:
+            done = subprocess.run(
+                [*command, "canary", "judge", "--ledger", LEDGER, "--otlp", OTLP_DIR]
+                + ["--requests", REQUESTS_FILE, SWEPT_DIR],
+                cwd=root,
+                env=_environment(),
+                capture_output=True,
+                timeout=JUDGE_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except OSError:
+            return False
+    return done.returncode == 1
 
 
 def _knows_file_kind(command: Sequence[str]) -> bool:

@@ -127,6 +127,24 @@ def _hex_needles(value: str) -> list[bytes]:
     return [lower, lower.upper()]
 
 
+# Only the ASCII letters rotate; every other byte, a UTF-8 continuation byte
+# included, is kept, so the needle is still a form of the value's bytes.
+_ROT13 = bytes.maketrans(
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+    b"NOPQRSTUVWXYZABCDEFGHIJKLMnopqrstuvwxyzabcdefghijklm",
+)
+
+
+def _rot13_needles(value: str) -> list[bytes]:
+    return [_utf8(value).translate(_ROT13)]
+
+
+def _reversed_needles(value: str) -> list[bytes]:
+    # The characters reversed, not the bytes: reversed bytes would split
+    # every multi-byte character into invalid UTF-8.
+    return [_utf8(value[::-1])]
+
+
 _BUILDERS: dict[Form, Callable[[str], list[bytes]]] = {
     Form.RAW: lambda value: [_utf8(value)],
     Form.JSON: _json_needles,
@@ -135,6 +153,8 @@ _BUILDERS: dict[Form, Callable[[str], list[bytes]]] = {
     Form.BASE64: _base64_needles,
     Form.BASE64URL: _base64url_needles,
     Form.HEX: _hex_needles,
+    Form.ROT13: _rot13_needles,
+    Form.REVERSED: _reversed_needles,
 }
 
 

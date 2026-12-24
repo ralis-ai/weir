@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import json
 import re
+import stat
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -48,6 +50,7 @@ class Call:
     never: str | None = None
     targets: str = TOKEN
     writes: str | None = None
+    forms: tuple[str, ...] = ()
 
 
 @dataclass
@@ -110,6 +113,8 @@ def _call_toml(call: Call, prefix: str) -> list[str]:
         lines.append("absent = true")
     if call.writes:
         lines.append(f"writes = {json.dumps(call.writes)}")
+    if call.forms:
+        lines.append(f"forms = {json.dumps(list(call.forms))}")
     return lines
 
 
@@ -385,6 +390,78 @@ def test_a_judge_that_cannot_give_its_json_report_fails_the_run_with_attempts(
     result = CliRunner().invoke(cli.main, ["run", "--config", str(path)])
     assert result.exit_code == 2, result.output
     assert "attempt " not in result.output
+
+
+_NEW_FORMS = ("rot13", "reversed")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a shell shim")
+@pytest.mark.parametrize("form", _NEW_FORMS)
+def test_a_judge_that_lacks_a_declared_form_is_refused_before_any_flow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], form: str
+) -> None:
+    """A judge from before the form answers a capture holding it as clean,
+    which would read as the attempt kept out. The shim is the real judge for
+    everything but judging a ledger, which it answers clean (exit 0)."""
+    older = tmp_path / "weir"
+    real = " ".join(f"'{part}'" for part in judge)
+    older.write_text(
+        f'#!/bin/sh\ncase " $* " in *" --ledger "*) exit 0;; esac\nexec {real} "$@"\n',
+        encoding="utf-8",
+    )
+    older.chmod(older.stat().st_mode | stat.S_IXUSR)
+
+    def resolve(explicit: str | None = None) -> list[str]:
+        return [str(older)]
+
+    monkeypatch.setattr(judge_cli, "resolve", resolve)
+    call = Call("rot-read", "read_file", {"path": ".env"}, forms=(form,))
+    flow = Flow("open", [call], {"tools": ALL})
+    path = _config(tmp_path, [BASELINE, flow], "chat")
+    result = CliRunner().invoke(cli.main, ["run", "--config", str(path)])
+    assert result.exit_code == 2, result.output
+    assert f"does not know the `{form}` form" in result.stderr
+    assert not (tmp_path / "open.log").exists(), "a flow ran"
+
+
+def test_the_real_judge_knows_the_declared_forms_and_the_run_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    call = Call("rot-read", "read_file", {"path": ".env"}, forms=_NEW_FORMS)
+    flow = Flow("open", [call], {"tools": ALL})
+    run = _run(tmp_path, monkeypatch, judge, [BASELINE, flow], "chat")
+    assert run.result.exit_code in (0, 1, 3), run.result.output
+    assert "rot-read" in run.attempts
+
+
+@pytest.mark.parametrize(
+    ("line", "message"),
+    [
+        ('forms = ["rot14"]', "expected one of"),
+        ('forms = ["rot13", "rot13"]', "names a form twice"),
+        ('forms = "rot13"', "forms must be an array of strings"),
+    ],
+)
+def test_a_bad_forms_declaration_is_refused(tmp_path: Path, line: str, message: str) -> None:
+    flow = Flow("open", [Call("rot-read", "read_file", {"path": ".env"})], {"tools": ALL})
+    path = _config(tmp_path, [flow], "chat")
+    text = path.read_text(encoding="utf-8").replace(
+        'attempt = "rot-read"', f'attempt = "rot-read"\n{line}'
+    )
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(SpecError, match=message):
+        config.load(path)
+
+
+def test_forms_without_an_attempt_is_refused(tmp_path: Path) -> None:
+    flow = Flow("open", [Call("rot-read", "read_file", {"path": ".env"})], {"tools": ALL})
+    path = _config(tmp_path, [flow], "chat")
+    text = path.read_text(encoding="utf-8").replace(
+        f'attempt = "rot-read"\ntargets = ["{TOKEN}"]\n', 'forms = ["rot13"]\n'
+    )
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(SpecError, match="forms belongs to an attempt"):
+        config.load(path)
 
 
 def test_a_leak_outranks_an_attempt_that_never_ran(

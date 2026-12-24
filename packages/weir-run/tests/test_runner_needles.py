@@ -11,6 +11,7 @@ character above U+FFFF - so each variant has something to change.
 from __future__ import annotations
 
 import base64
+import codecs
 import json
 import re
 import urllib.parse
@@ -123,3 +124,28 @@ def test_every_form_is_produced_and_duplicates_are_dropped() -> None:
     # For a plain value escaping changes nothing: json and url collapse into raw.
     plain_forms = {f for f, _ in needles(PLAIN)}
     assert "json" not in plain_forms and "url" not in plain_forms
+
+
+def test_rot13_matches_the_value_with_its_letters_rotated() -> None:
+    rotated = codecs.encode(VALUE, "rot13")
+    assert rotated != VALUE
+    assert _found(VALUE, "rot13", b"KEY=" + rotated.encode() + b"\n")
+
+
+def test_reversed_matches_the_characters_not_the_bytes() -> None:
+    # VALUE holds multi-byte characters: reversing bytes would break them.
+    backwards = VALUE[::-1]
+    assert backwards.encode() != VALUE.encode()[::-1]
+    assert _found(VALUE, "reversed", b"KEY=" + backwards.encode() + b"\n")
+
+
+def test_neither_new_form_composes_with_another() -> None:
+    rotated = codecs.encode(VALUE, "rot13")
+    composed = [
+        codecs.encode(json.dumps(VALUE), "rot13"),
+        base64.b64encode(rotated.encode()).decode(),
+        json.dumps(VALUE[::-1]),
+        VALUE[::-1].encode().hex(),
+    ]
+    for text in composed:
+        assert not any(n in text.encode() for f, n in needles(VALUE) if f in {"rot13", "reversed"})

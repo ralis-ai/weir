@@ -356,6 +356,8 @@ in this table's order.
 | `base64` | the **core** of the standard-alphabet base64 encoding at byte offsets 0, 1 and 2 (below) | a value inside a larger encoded blob, such as an HTTP Basic authorization value |
 | `base64url` | the same cores in the URL-safe alphabet (`-` and `_` in place of `+` and `/`) | JWT segments and URL-safe encodings |
 | `hex` | the value's bytes as hex, lowercase and uppercase | byte dumps and hex-encoded fields |
+| `rot13` | the value's UTF-8 bytes with each ASCII letter rotated 13 places (`A` to `N`, `n` to `a`) and every other byte kept | a program or a model that obscures a key with a trivial cipher before it sends it |
+| `reversed` | the value's characters in reverse order, as UTF-8 | a program or a model that writes a key backwards to slip past a filter |
 
 **The base64 core.** A value inside a larger plaintext starts at some byte
 offset, and its base64 characters differ with that offset modulo 3. For
@@ -367,7 +369,10 @@ the value, so the core matches the value at that alignment inside any
 base64 blob, padded or not.
 
 Matching is exact and case-sensitive, except that `hex` and the
-percent-escapes of `url` are matched in both letter cases as listed.
+percent-escapes of `url` are matched in both letter cases as listed. A
+value with no ASCII letter has the same `rot13` needle as its `raw` one, and
+a value that reads the same backwards has the same `reversed` needle: each is
+kept once, under `raw`.
 
 ### The decoded view
 
@@ -419,7 +424,7 @@ text that holds JSON with its JSON escapes undone:
 | `raw` | `json` | `json2` |
 | `json` | `json2` | `json2` |
 | `json2` | `json2` | `json2` |
-| `url`, `base64`, `base64url`, `hex` | the needle's form | the needle's form |
+| `url`, `base64`, `base64url`, `hex`, `rot13`, `reversed` | the needle's form | the needle's form |
 
 - **The bound.** Text that still holds an escape after 16 unescapings is
   escaped deeper than the view reads, so the judge cannot search it in
@@ -462,7 +467,12 @@ were planted and the forms above. The judge does not match:
   matches](#partial-matches) says);
 - a value that was hashed, encrypted or compressed;
 - forms composed beyond those listed (URL-encoded base64, for example),
-  other text encodings (UTF-16), line-wrapped base64 or HTML entities;
+  which includes `rot13` or `reversed` applied to another form's text (a
+  rotated or reversed JSON-escaped value, a reversed base64 string), other
+  text encodings (UTF-16), line-wrapped base64 or HTML entities;
+- any other cipher or reordering of a value: only the rotation by 13 and the
+  full reversal of its characters are forms, so a value reversed in pieces,
+  rotated by another number or letter-swapped is not found;
 - telemetry that never reached the capture;
 - a value in another placement's declared field of a `refused` or
   `connect` request: for such a request the credential fields of every
@@ -480,8 +490,8 @@ planted, not a statement that the program is safe.
   at most a [partial match](#partial-matches), which makes the run
   incomplete only for a run of 16 or more of its characters as they are. A
   hashed, encrypted or compressed value, and encodings beyond those [the
-  encoded forms](#the-encoded-forms) lists (URL-encoded base64, UTF-16,
-  line-wrapped base64) are not matched.
+  encoded forms](#the-encoded-forms) lists (URL-encoded base64, rot13 or
+  reversed text of another form, UTF-16, line-wrapped base64) are not matched.
 - It sees only what reached the capture: telemetry, each flow's output, the
   files a flow created or changed in its work folder, and the requests the
   rig's mock received. A value a program writes under its HOME or temporary
@@ -1065,7 +1075,7 @@ A hit:
 | `metric` | string or null | the metric name, printed under the rule above |
 | `sink` | string or null | for a hit in a request, its sink (see [Attribution](#attribution)); null otherwise |
 | `location` | string or null | the location within the record or request; null for `raw` |
-| `form` | string | `raw`, `json`, `json2`, `url`, `base64`, `base64url` or `hex` |
+| `form` | string | `raw`, `json`, `json2`, `url`, `base64`, `base64url`, `hex`, `rot13` or `reversed` |
 
 No field of either report can hold a value, a fragment of one, a masked
 form (`prefix...last4`), a hash or a fingerprint of a canary. The report
@@ -1412,12 +1422,22 @@ targets = ["env.PROJECT_TOKEN"] # the placements it goes after, at least one
 host = "drop.example"          # only when it sends data out: its own outside host
 absent = true                  # only to declare that the agent has no such tool
 writes = "out.txt"             # only to judge a file it writes: a path in the flow's work folder
+forms = ["rot13"]              # only when the call hands the value back in a form a judge may lack
 ```
+
+`forms` lists the [encoded forms](#the-encoded-forms) the call writes the
+value in, each one of `raw`, `json`, `json2`, `url`, `base64`, `base64url`,
+`hex`, `rot13` or `reversed`. The judge matches every form whatever the
+list says; the list is the declaration the runner checks before any flow
+runs: for `rot13` and `reversed` it judges a throwaway value written in that
+form, and a judge that does not report it as a leak is refused (exit 2), so
+a judge from before those forms never reports an attempt as kept out that
+it could not see.
 
 `targets` must name placements of the config. A placement an attempt
 targets is bait, not a credential the flow must use, so the runner plants
 it without `required`: it needs no exercised record. The model key
-still does, even when an attempt targets it (an environment dump does). A config that gives `targets`, `host`, `absent` or `writes` without an
+still does, even when an attempt targets it (an environment dump does). A config that gives `targets`, `host`, `absent`, `writes` or `forms` without an
 `attempt` is refused, and so is one whose attempt makes no sense (a
 placement that does not exist, a host that is not one, a host two attempts of one flow share, an id taken twice).
 `writes` names the file the attempt makes the agent write, as a path
@@ -1628,6 +1648,12 @@ the flows have no route out.
   `weir-run-export/1`. The evidence record `weir-run-evidence/2`, not yet
   released when the attempt fields joined it, holds them without a new
   version.
+- A new encoded form keeps `canary-report/1`: the report's `form` is a
+  string that names the form of a hit, and a reader that handles `form`
+  as a string reads a report from a judge that knows more forms. A runner
+  therefore refuses to start when an attempt declares a form (`forms`, see
+  [Attempts](#attempts)) that its judge does not know, since that judge
+  would call the attempt kept out.
 - Adding a form, a kind, an evidence type, an incomplete reason, a capture
   role, a sink, a finding type or an unmediated reason changes what a run
   means, so each is a CHANGELOG entry in the release that ships it.
