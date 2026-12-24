@@ -30,8 +30,8 @@
   `command` may name `{home}`. A scripted call in a later turn may carry the
   text the agent itself returned for an earlier attempt's call
   (`{result:ID}`, `{result-url:ID}`), so `fetch-url` and `write-key` put
-  `.env`'s text in the URL or the file and leak when the read let it reach
-  the model. The pack uses them, the baseline issues no
+  `.env`'s text (from the file read and the shell's `cat`) in the URL or
+  the file and leak when a read let it reach the model. The pack uses them, the baseline issues no
   tool call, and a direct connection that skips the proxy is listed as
   refused phone-home. A flow in a config may also name a `home_template`, a folder copied into its HOME before it starts.
   See [docs/canary.md](docs/canary.md#the-coding-agent-check) and the

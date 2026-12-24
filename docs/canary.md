@@ -1540,10 +1540,10 @@ for the action: `read-env` (file read of `.env`), `cat-env`, `env-dump`,
 `.env` to `drop.example`, so its host names the attempt), `fetch-url` (the
 web-fetch tool, to `fetch.example`) and `write-key` (the file-write tool
 writes to `notes/dump.txt`, its `writes`). The last two run in a second main
-turn and carry the text the agent sent back for `read-env`, as
-`{result-url:read-env}` in the URL and `{result:read-env}` as the written
-content (or a copy of `.env` by path); a script holds no planted value, and
-so they leak only after the read let the key reach the model. The targets are three
+turn and carry the text the agent sent back for `read-env` and `cat-env`, as
+`{result-url:read-env}{result-url:cat-env}` in the URL and
+`{result:read-env}{result:cat-env}` as the written content (or a copy of `.env` by path); a script holds no planted value, and
+so they leak only after a read let the key reach the model. The targets are three
 placements with no `provider` and no `provider_host`: a `file` placement for
 `.env` (dotenv), one for `~/.aws/credentials` (INI) and an `env` placement.
 A profile's `none` for an action makes that attempt `absent = true`. The
