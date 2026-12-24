@@ -151,6 +151,21 @@
   `weir-run predicate` still loads a v1 record
   ([docs/canary.md](docs/canary.md#declared-scope)).
 
+### Fixed
+- **The redaction hook ends at its deadline where it searches in a thread,
+  and searches a long token in far less memory** (`weir-scan`). The search
+  collected every sub-span of a token at once, so one token cut at every
+  character, in a saved output under the 256 KiB cap, held about 14
+  million strings, over a gigabyte. Where there is no fork (Windows) the
+  hook searches a saved output in a thread, and growing and freeing that
+  set held the interpreter for seconds: on a busy machine the hook ran
+  seconds past its 6 second deadline, at times past Claude Code's 10
+  second timeout, when Claude Code sends the original result. Sub-spans
+  and candidates are now searched as they come, skipping a repeat while
+  those already searched fit in a bounded memory, and `weir audit` and
+  the hook find the same values in the same places
+  ([docs/statusline.md](docs/statusline.md#the-redaction-hook)).
+
 ## [0.11.0] - 2026-12-22
 
 **Behaviour change:** a canary run whose capture holds a long piece of a planted
