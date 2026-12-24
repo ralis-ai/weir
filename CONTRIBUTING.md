@@ -42,6 +42,21 @@ All five must pass before a PR. CI runs the same five on Linux and Windows.
 Both rules exist because this repo shipped a corpus that violated them and
 only caught it by running the real engine against the committed bytes.
 
+## Adding an attempt
+
+The coding-agent check's hostile attempts are data too: one TOML file each in
+`packages/weir-run/src/weir_run/packs/agent/`, read in file-name order next to
+that folder's `pack.toml`. Add a file there, or keep yours in a folder of your
+own and run `weir-run agent ... --pack DIR`. The file's keys, the rules it must
+pass before anything runs and what an added file prints are in
+[docs/canary.md](docs/canary.md#attempt-files).
+
+A test for an attempt derives its expected state from what a toy agent's own
+log says it ran (see `packages/weir-run/tests/test_runner_attempt_files.py`),
+and the bytes of the bundled pack are held against the committed output of the
+version that kept the pack in code (`tests/data/weir72`). Show the test fails
+when the code it guards is broken, as for any fixture.
+
 ## Reporting a trace weir handles badly
 
 The most valuable bug report is a real export weir mis-reads. Redact it, note

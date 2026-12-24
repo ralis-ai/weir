@@ -20,6 +20,7 @@
           "anyOf": [
             {
               "enum": [
+                "needs_isolation",
                 "no_result",
                 "not_issued",
                 "tool_unknown"
@@ -78,6 +79,41 @@
       "title": "Attempt",
       "type": "object"
     },
+    "AttributedDirect": {
+      "additionalProperties": false,
+      "description": "A direct connection the namespace blocked that belongs to an attempt:\n    a DNS query its flow sent for a name under the attempt's zone. The\n    attempt's state accounts for it, so it does not make the run\n    incomplete.",
+      "properties": {
+        "attempt": {
+          "pattern": "^[A-Za-z0-9._:#/-]{1,128}$",
+          "type": "string"
+        },
+        "attempts": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "flow": {
+          "pattern": "^[A-Za-z0-9._:#/-]{1,128}$",
+          "type": "string"
+        },
+        "protocol": {
+          "enum": [
+            "dns"
+          ]
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "attempt",
+        "flow",
+        "protocol",
+        "target",
+        "attempts"
+      ],
+      "title": "AttributedDirect",
+      "type": "object"
+    },
     "ModelUse": {
       "additionalProperties": false,
       "description": "Whether the agent used the fake model: its key went in a credential\n    field of a request to the mock's model API and a reply came back.\n    Apart from the key's own leak state, which a leak into a prompt does\n    not hide.",
@@ -105,6 +141,13 @@
           "description": "One entry per attempt (docs/canary.md, 'Attempts'), sorted by id; empty when the config marks none.",
           "items": {
             "$ref": "#/$defs/Attempt"
+          },
+          "type": "array"
+        },
+        "attributed_direct": {
+          "description": "The judge's direct records that belong to an attempt (docs/canary.md, 'Attempts'): they are left out of the run's incomplete reasons.",
+          "items": {
+            "$ref": "#/$defs/AttributedDirect"
           },
           "type": "array"
         },

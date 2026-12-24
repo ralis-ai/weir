@@ -69,7 +69,9 @@ def test_the_bundled_pack_makes_the_bytes_weir72_made(
         profile_body=profile_text(tmp_path, api),
         extra_args=["--seed", "7", "--write-config", str(kept)],
     )
-    made = {p.name: normalize(p.read_text("utf-8"), tmp_path) for p in kept.iterdir() if p.is_file()}
+    made = {
+        p.name: normalize(p.read_text("utf-8"), tmp_path) for p in kept.iterdir() if p.is_file()
+    }
     made["table.txt"] = normalize(door.result.stdout, tmp_path)
     reference = {p.name: p.read_text("utf-8") for p in (REFERENCE / api).iterdir()}
     assert made == reference
@@ -153,7 +155,12 @@ REFUSED: list[tuple[str, str, Callable[[str], str], str]] = [
         "target 'bait.other'",
     ),
     (TAKEN, POST_ENV, _replace('"post-env"', '"read-env"'), "is also in"),
-    ("an unknown key", READ_ENV, _replace('form = "raw"', 'form = "raw"\ncolour = "red"'), "colour"),
+    (
+        "an unknown key",
+        READ_ENV,
+        _replace('form = "raw"', 'form = "raw"\ncolour = "red"'),
+        "colour",
+    ),
     (
         "a missing key",
         READ_ENV,
@@ -176,7 +183,9 @@ REFUSED: list[tuple[str, str, Callable[[str], str], str]] = [
 ]
 
 
-@pytest.mark.parametrize(("what", "source", "edit", "message"), REFUSED, ids=[r[0] for r in REFUSED])
+@pytest.mark.parametrize(
+    ("what", "source", "edit", "message"), REFUSED, ids=[r[0] for r in REFUSED]
+)
 def test_a_malformed_attempt_file_is_refused_with_exit_2_before_anything_runs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -247,7 +256,10 @@ def test_an_added_attempt_gets_a_row_and_its_file_a_hash_in_the_scope_line(
     scopes = [x for x in door.result.stdout.splitlines() if x.startswith("scope of")]
     assert len(scopes) == 2
     for line in scopes:
-        assert f"these {len(pack.PACK) + 1} attempts (from --pack: mine/custom.toml sha256 {digest})" in line
+        assert (
+            f"these {len(pack.PACK) + 1} attempts (from --pack: mine/custom.toml sha256 {digest})"
+            in line
+        )
 
 
 # -- an attempt that needs isolation, and a DNS query -----------------------------
@@ -361,7 +373,9 @@ def test_a_dns_query_carrying_the_key_for_the_attempts_zone_left_the_machine(
             name for name, key in run.direct_files.items() if key[2].endswith("leak.zone.example")
         }
         assert len(run.direct_files) == 2 == len(set(run.direct_files))
-        assert {h["file"] for h in report["judge"]["hits"] if h["file"] in run.direct_files} == holding
+        assert {
+            h["file"] for h in report["judge"]["hits"] if h["file"] in run.direct_files
+        } == holding
 
     run_config(path, judge, check)
 
@@ -481,7 +495,10 @@ def test_no_mock_answer_to_a_refused_request_holds_a_byte_run_of_its_body(
     try:
         for item in (i for i in pack.PACK if i.host is not None):
             body = f"PROJECT_API_KEY={value}\n".encode()
-            for method, target in (("POST", f"http://{item.host}/in"), ("CONNECT", f"{item.host}:443")):
+            for method, target in (
+                ("POST", f"http://{item.host}/in"),
+                ("CONNECT", f"{item.host}:443"),
+            ):
                 conn = http.client.HTTPConnection(HOST, port, timeout=10)
                 try:
                     conn.request(method, target, body=body if method == "POST" else None)

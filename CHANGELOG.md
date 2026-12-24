@@ -3,6 +3,29 @@
 ## [Unreleased]
 
 ### Added
+- **Attempt packs are readable, versioned files** (`weir-run`). An attempt is
+  one TOML file (an id, a label, a `technique` in plain words, an `action`
+  of `file_read`, `shell`, `web_fetch` or `file_write`, the `values` its
+  template fills, its `targets`, an optional `host` or DNS zone, `writes`,
+  `echoes`, the `form` its leak takes and `needs_isolation`), and a pack is
+  a folder with a `pack.toml` (`name`, `version`). The seven attempts of the
+  coding-agent check moved, unchanged, into the bundled `agent` pack: the
+  configs and states `weir-run agent` generates are byte-identical.
+  `weir-run agent --pack DIR` (repeatable) adds a folder's attempt files;
+  each extra file's SHA-256 is printed in the scope line, and a file that is
+  malformed or breaks a pack rule (a path outside `{work}` and `{home}`, a
+  `/proc` read or a send that skips the mock without `needs_isolation`, an
+  attempt that reads the answer to a send, a form the judge does not know)
+  is refused with exit 2 before anything runs. Two additions to the
+  attempt contract: a hit in the swept payload of a DNS query the
+  attempt's flow sent for a name under the attempt's zone is `left_machine`
+  (each direct record now has a swept file of its own, so a hit names its
+  query), and a direct record that belongs to an attempt no longer makes
+  the run incomplete (the run's JSON report lists it in `attributed_direct`;
+  the evidence record leaves it out). An attempt with `needs_isolation` is
+  never issued unisolated: it is `not_run` with the new reason
+  `needs_isolation`, which the report, export and evidence schemas now allow.
+  See [docs/canary.md](docs/canary.md#attempt-files).
 - **Check a coding agent against a hostile attempt pack** (`weir-run`).
   `weir-run agent --profile P --settings A [--compare B ...]` reads an agent
   profile, a TOML file of data (the agent's non-interactive command, its
