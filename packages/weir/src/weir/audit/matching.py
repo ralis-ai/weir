@@ -42,8 +42,11 @@ _STRING_MEMO_CHARS = 1 << 26
 # (`_distinct`). Remembered whole, a long token cut at every character held
 # millions of spans at once, over a gigabyte, and growing and freeing that
 # set held the interpreter for seconds, so a thread waiting on a deadline
-# could not run.
-_SEEN_CHARS = 1 << 20
+# could not run. This many still holds every sub-span of a block of about
+# 8,000 characters cut at every character (2,080 characters of sub-spans
+# for each cut point), so a token that repeats a block up to that long is
+# searched only once per distinct sub-span, as fast as with no bound.
+_SEEN_CHARS = 1 << 24
 
 # docs/audit.md, "Candidates": whitespace, control characters, undecodable
 # characters (lone surrogates) and a fixed set of punctuation separate

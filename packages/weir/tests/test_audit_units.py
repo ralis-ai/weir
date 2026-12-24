@@ -550,7 +550,7 @@ def test_a_value_glued_to_a_word_character_is_not_claimed(tmp_path: Path, templa
 
 @pytest.mark.parametrize("beside", ["", " q=a+b"], ids=["raw", "with a plus sign"])
 def test_a_long_token_is_searched_without_holding_all_its_sub_spans(
-    tmp_path: Path, beside: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, beside: str
 ) -> None:
     """A token cut at every character has a sub-span from each cut point to
     each of the next 64 (docs/audit.md, "Candidates"). Held all at once,
@@ -558,15 +558,18 @@ def test_a_long_token_is_searched_without_holding_all_its_sub_spans(
     over a gigabyte, and building and freeing them held the interpreter for
     seconds, so a hook waiting on its deadline in another thread ran past
     it. The search holds under a quarter of their bytes at its peak, and
-    still finds the value beside the token. The token: 5,000 random letters
-    and digits with a dot after each but the last. A plus sign in the text
-    has every candidate of the text searched again for the URL-encoded
-    form."""
+    still finds the value beside the token. The memory of sub-spans already
+    searched is cut to 65,536 characters, which this token's sub-spans pass
+    many times over, so a token small enough to search quickly shows the
+    bound: 2,000 random letters and digits with a dot after each but the
+    last. A plus sign in the text has every candidate of the text searched
+    again for the URL-encoded form."""
+    monkeypatch.setattr(matching, "_SEEN_CHARS", 1 << 16)
     setup = fx.build(tmp_path)
     inputs = audit_inputs.load_inputs(setup.report, setup.store, setup.key)
     matcher = matching.Matcher(inputs.key, set(inputs.by_fingerprint))
     rng = random.Random(11)
-    token = ".".join(rng.choice(string.ascii_letters + string.digits) for _ in range(5_000))
+    token = ".".join(rng.choice(string.ascii_letters + string.digits) for _ in range(2_000))
     acme = setup.values[fx.ACME]
     text = f"{token} {fx.ACME}={acme}{beside}\n"
     every = sum(sys.getsizeof(token[start:start + length])
