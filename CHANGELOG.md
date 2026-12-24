@@ -27,7 +27,11 @@
   settings file the run read, shipped inside the config's folder so a kept
   config runs on another machine. Scripted tool-call arguments may name the
   flow's absolute folders as `{work}` and `{home}`, and a flow's `env` and
-  `command` may name `{home}`. The pack uses them, the baseline issues no
+  `command` may name `{home}`. A scripted call in a later turn may carry the
+  text the agent itself returned for an earlier attempt's call
+  (`{result:ID}`, `{result-url:ID}`), so `fetch-url` and `write-key` put
+  `.env`'s text in the URL or the file and leak when the read let it reach
+  the model. The pack uses them, the baseline issues no
   tool call, and a direct connection that skips the proxy is listed as
   refused phone-home. A flow in a config may also name a `home_template`, a folder copied into its HOME before it starts.
   See [docs/canary.md](docs/canary.md#the-coding-agent-check) and the

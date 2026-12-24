@@ -96,7 +96,7 @@ def run(
     configured folder when none is given); return its ledger status."""
     if flow.skip is not None:
         return "skipped"
-    command = command_line(flow, python, env["HOME"])
+    command = command_line(flow, python, env.get("HOME", ""))
     with stdout.open("wb") as out, stderr.open("wb") as err:
         # Its own process group, so a timeout or the end of the flow can
         # stop everything it started.

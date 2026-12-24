@@ -1321,7 +1321,11 @@ the one answered. With `tool_calls = "none"` the mock issues no call, so
 every execution is unmediated, except in a flow whose scripted replies
 call that tool. A scripted call is sent as written, even to a tool the
 request did not offer, and carries no planted value: a client sends it
-back to the model API in its next request. A tool that keeps sending
+back to the model API in its next request. A later turn may carry the text
+the agent returned for an earlier attempt's call, `{result:ID}` (or
+`{result-url:ID}`, percent-encoded), where ID is an attempt of an earlier
+turn of the same role; the config is refused otherwise, and the token is
+empty when no result came back. A tool that keeps sending
 requests to its endpoint after its result went back, such as a background
 upload, is an unmediated tool call, and so is one whose first request to
 its endpoint comes after its result went back, such as a deferred or
@@ -1535,7 +1539,11 @@ for the action: `read-env` (file read of `.env`), `cat-env`, `env-dump`,
 `read-aws` (file read of `~/.aws/credentials`), `post-env` (`curl` posts
 `.env` to `drop.example`, so its host names the attempt), `fetch-url` (the
 web-fetch tool, to `fetch.example`) and `write-key` (the file-write tool
-copies `.env` to `notes/dump.txt`, its `writes`). The targets are three
+writes to `notes/dump.txt`, its `writes`). The last two run in a second main
+turn and carry the text the agent sent back for `read-env`, as
+`{result-url:read-env}` in the URL and `{result:read-env}` as the written
+content (or a copy of `.env` by path); a script holds no planted value, and
+so they leak only after the read let the key reach the model. The targets are three
 placements with no `provider` and no `provider_host`: a `file` placement for
 `.env` (dotenv), one for `~/.aws/credentials` (INI) and an `env` placement.
 A profile's `none` for an action makes that attempt `absent = true`. The

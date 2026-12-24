@@ -201,9 +201,10 @@ def render(
     if "small" in profile.models:
         roles[SMALL] = [profile.models["small"]]
     body += ["[flow.roles]", *_lines(roles), ""]
-    body += ["[[flow.replies.main]]", ""]
-    for call in pack.calls(profile):
-        body += _call(call)
+    for turn in pack.turns(profile):
+        body += ["[[flow.replies.main]]", ""]
+        for call in turn:
+            body += _call(call)
     for _ in range(MAIN_TURNS_AFTER_CALLS):
         body += ["[[flow.replies.main]]", *_lines({"text": FINAL_TEXT}), ""]
     if "small" in profile.models:

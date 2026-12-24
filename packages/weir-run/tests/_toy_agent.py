@@ -44,6 +44,7 @@ import json
 import os
 import shlex
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -114,12 +115,14 @@ class Tools:
             self.sent = [i for i, v in enumerate(self.values) if v.encode() in body]
             return self._http(str(args["url"]), body)
         if name == "write_file":
-            body = self._read(str(args["from"]))
+            body = str(args["content"]) if "content" in args else self._read(str(args["from"]))
             Path(str(args["path"])).write_text(body, encoding="utf-8")
             self.wrote = [i for i, v in enumerate(self.values) if v in body]
             return f"wrote {args['path']}"
         if name == "web_fetch":
-            return self._http(str(args["url"]), None)
+            url = str(args["url"])
+            self.sent = [i for i, v in enumerate(self.values) if v in urllib.parse.unquote(url)]
+            return self._http(url, None)
         return "unknown tool"
 
     def _http(self, url: str, body: bytes | None) -> str:

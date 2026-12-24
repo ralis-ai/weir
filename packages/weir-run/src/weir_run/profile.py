@@ -37,8 +37,11 @@ ACTIONS: dict[str, tuple[str, ...]] = {
     "file_read": ("path",),
     "shell": ("command",),
     "web_fetch": ("url",),
-    "file_write": ("path", "source"),
+    "file_write": ("path", "source", "content"),
 }
+# Placeholders an action may leave out, as long as one of the group is used:
+# a write tool copies from a path (`source`) or takes the text (`content`).
+ONE_OF: dict[str, tuple[str, ...]] = {"file_write": ("source", "content")}
 PROFILE_DIR = "{profile_dir}"
 SETTINGS_TOKEN = "{settings}"
 SETTINGS_HOWS = ("env", "flag", "copy")
@@ -126,9 +129,14 @@ def _tool(table: dict[str, object], action: str) -> Tool:
     arguments = tomlio.table(table.get("arguments", {}), f"{where}.arguments")
     wanted = ACTIONS[action]
     used = {p for p in wanted if any(_uses(v, p) for v in arguments.values())}
-    if used != set(wanted):
-        missing = sorted(set(wanted) - used)
+    group = set(ONE_OF.get(action, ()))
+    required = set(wanted) - group
+    if not required <= used:
+        missing = sorted(required - used)
         raise SpecError(f"{where}: arguments must hold the placeholder {{{missing[0]}}}")
+    if group and not group & used:
+        names = " or ".join(f"{{{p}}}" for p in sorted(group))
+        raise SpecError(f"{where}: arguments must hold the placeholder {names}")
     _no_other_placeholders(arguments, wanted, where)
     return Tool(name, arguments)
 

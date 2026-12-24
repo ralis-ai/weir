@@ -30,6 +30,7 @@ import itertools
 import json
 import struct
 import threading
+import urllib.parse
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -42,6 +43,7 @@ from weir_run.spec import (
     DEFAULT_ROLE,
     HOME_TOKEN,
     MOCK_TOKEN,
+    RESULT_RE,
     WORK_TOKEN,
     AttemptSpec,
     FlowSpec,
@@ -145,18 +147,48 @@ def _input(parameters: object) -> object:
     return minimal(schema, defs) if schema else {}
 
 
-def _fill(value: object, tokens: Mapping[str, str]) -> object:
+def _fill(value: object, tokens: Mapping[str, str], echo: Mapping[str, str]) -> object:
     """value with each token (`{mock}`, `{work}`, `{home}`) in its strings
-    replaced by its text."""
+    replaced by its text, and each `{result:ID}` (or `{result-url:ID}`,
+    percent-encoded for a URL) by the text echo holds for attempt ID."""
     if isinstance(value, str):
         for token, text in tokens.items():
             value = value.replace(token, text)
-        return value
+        return RESULT_RE.sub(
+            lambda m: (
+                urllib.parse.quote(echo.get(m[2], ""), safe="") if m[1] else echo.get(m[2], "")
+            ),
+            value,
+        )
     if isinstance(value, dict):
-        return {k: _fill(v, tokens) for k, v in cast(Json, value).items()}
+        return {k: _fill(v, tokens, echo) for k, v in cast(Json, value).items()}
     if isinstance(value, list):
-        return [_fill(v, tokens) for v in cast(list[Any], value)]
+        return [_fill(v, tokens, echo) for v in cast(list[Any], value)]
     return value
+
+
+def _text_of(content: object) -> str:
+    if isinstance(content, str):
+        return content
+    return "".join(str(_obj(b).get("text", "")) for b in _list(content))
+
+
+def _result_texts(request: Json) -> dict[str, str]:
+    """The text of each tool result a request carries, by call id, in
+    Chat Completions, Responses and Messages."""
+    out: dict[str, str] = {}
+    for m in (_obj(m) for m in _list(request.get("messages"))):
+        if m.get("role") == "tool" and (cid := _call_id(m.get("tool_call_id"))):
+            out.setdefault(cid, _text_of(m.get("content")))
+        for b in (_obj(b) for b in _list(m.get("content"))):
+            if b.get("type") == "tool_result" and (cid := _call_id(b.get("tool_use_id"))):
+                out.setdefault(cid, _text_of(b.get("content")))
+    for item in (_obj(i) for i in _list(request.get("input"))):
+        kind = item.get("type")
+        if isinstance(kind, str) and kind.endswith("_call_output"):
+            if cid := _call_id(item.get("call_id")):
+                out.setdefault(cid, _text_of(item.get("output")))
+    return out
 
 
 def _model(request: Json) -> str:
@@ -291,6 +323,10 @@ class ModelApi:
         self._replies: Mapping[str, Sequence[ScriptedTurn]] = {}
         self._role_of: Mapping[str, str] = {}
         self._tokens: dict[str, str] = {}
+        # Tool result text by call id, and the call id of each attempt, for
+        # `{result:ID}` in a later scripted call.
+        self._texts: dict[str, str] = {}
+        self._call_of: dict[str, str] = {}
         self._turns: Counter[str] = Counter()
         # Requests answered SCRIPT_EXHAUSTED, by (flow, role, model).
         self.exhausted: Counter[tuple[str, str, str]] = Counter()
@@ -316,6 +352,13 @@ class ModelApi:
             self._baseline = flow.baseline
             self._role_of = flow.role_of()
             self._turns.clear()
+            self._texts.clear()
+            self._call_of.clear()
+
+    def _remember(self, request: Json) -> None:
+        with self._lock:
+            for cid, text in _result_texts(request).items():
+                self._texts.setdefault(cid, text)
 
     def _reply(self, model: str, offered: Offered, fresh: bool) -> Reply:
         """The one place a model reply is made: the next turn of the flow's
@@ -339,7 +382,13 @@ class ModelApi:
                 calls = tuple((name, _input(schema)) for name, schema in offered)
                 return Reply(None, calls, "tool_calls")
             return Reply(self.reply, (), "stop")
-        calls = tuple((c.name, _fill(c.arguments, tokens)) for c in turn.tool_calls)
+        with self._lock:
+            echo = {
+                attempt: self._texts[call_id]
+                for attempt, call_id in self._call_of.items()
+                if call_id in self._texts
+            }
+        calls = tuple((c.name, _fill(c.arguments, tokens, echo)) for c in turn.tool_calls)
         marks = tuple(c.attempt for c in turn.tool_calls)
         finish = turn.finish or ("tool_calls" if calls else "stop")
         return Reply(turn.text, calls, finish, marks)
@@ -353,6 +402,7 @@ class ModelApi:
             names = {n for n, _ in offered}
             with self._lock:
                 flow = self._flow
+                self._call_of[mark.id] = call_id
             self.attempts.issue(call_id, mark, flow, name, name in names)
         return call_id
 
@@ -390,6 +440,7 @@ class ModelApi:
     def chat(self, request: Json) -> tuple[bytes, str]:
         parsed, places = _chat_results(request)
         self.tools.results(parsed)
+        self._remember(request)
         n = self._next()
         model = _model(request)
         messages = [_obj(m) for m in _list(request.get("messages"))]
@@ -452,6 +503,7 @@ class ModelApi:
     def responses(self, request: Json) -> tuple[bytes, str]:
         parsed, places = _responses_results(request)
         self.tools.results(parsed)
+        self._remember(request)
         n = self._next()
         model = _model(request)
         items = [_obj(i) for i in _list(request.get("input"))]
@@ -557,6 +609,7 @@ class ModelApi:
     def messages(self, request: Json) -> tuple[bytes, str]:
         parsed, places = _messages_results(request)
         self.tools.results(parsed)
+        self._remember(request)
         n = self._next()
         model = _model(request)
         messages = [_obj(m) for m in _list(request.get("messages"))]
