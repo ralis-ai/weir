@@ -75,7 +75,7 @@ KEYS = {
     "flow": {"id", "command", "cwd", "timeout_seconds", "env", "skip", "roles", "replies",
              "baseline", "work_folder", "template", "home_template"},
     "turn": {"text", "tool_calls", "finish"},
-    "call": {"name", "arguments", "attempt", "targets", "host", "absent", "writes"},
+    "call": {"name", "arguments", "attempt", "targets", "host", "absent", "writes", "forms"},
 }
 DEFAULT_ROLE, FINISH = "*", ("stop", "tool_calls", "length")
 SHAPES = {"generic", "openai", "anthropic", "github", "google", "google-aq", "aws-access-key-id"}
