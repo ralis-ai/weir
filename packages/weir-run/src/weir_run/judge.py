@@ -16,7 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -123,46 +123,8 @@ _PROBES: dict[str, Callable[[str], str]] = {
 }
 
 
-def _knows_form(command: Sequence[str], form: str) -> bool:
-    """Whether the judge matches `form`: a throwaway value, written in that
-    form into a swept file, is a leak (1) to a judge that knows the form and
-    clean or incomplete to one that does not."""
-    with tempfile.TemporaryDirectory(prefix="canary-probe-") as folder:
-        root = Path(folder)
-        (root / "capture" / "otlp").mkdir(parents=True)
-        (root / "capture" / "swept").mkdir()
-        (root / "capture" / "requests.jsonl").write_text(
-            '{"schema": "canary-requests/1"}\n', encoding="utf-8"
-        )
-        value = "probe-key-" + secrets.token_hex(16)
-        (root / "capture" / "swept" / "probe.txt").write_text(
-            _PROBES[form](value) + "\n", encoding="utf-8"
-        )
-        records = [
-            {"schema": "canary-ledger/1"},
-            {"type": "placement", "id": "probe.env", "kind": "env", "value": value},
-        ]
-        ledger = root / LEDGER
-        fd = os.open(ledger, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.writelines(json.dumps(r) + "\n" for r in records)
-        try:
-            done = subprocess.run(
-                [*command, "canary", "judge", "--ledger", LEDGER, "--otlp", OTLP_DIR]
-                + ["--requests", REQUESTS_FILE, SWEPT_DIR],
-                cwd=root,
-                env=_environment(),
-                capture_output=True,
-                timeout=JUDGE_TIMEOUT_SECONDS,
-                check=False,
-            )
-        except OSError:
-            return False
-    return done.returncode == 1
-
-
 def _probe(
-    command: Sequence[str], placement: dict[str, object], swept: dict[str, str] | None = None
+    command: Sequence[str], placement: Mapping[str, object], swept: dict[str, str] | None = None
 ) -> int | None:
     """The judge's exit code over a throwaway capture: an empty one holding
     only `swept` files, and a ledger with the one placement. None when the
