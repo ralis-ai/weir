@@ -127,4 +127,3 @@ def test_a_value_the_forms_leave_unchanged_is_one_hit_under_raw(tmp_path: Path) 
         ledger = fx.write_ledger(folder / "ledger.jsonl", [fx.placement("env.KEY", value)])
         run = fx.judge(ledger, [_telemetry(folder)], [folder / "flow.stdout"], as_json=True)
         assert [h["form"] for h in _hits(run)] == ["raw"], name
-
