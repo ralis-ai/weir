@@ -142,7 +142,8 @@ def test_reversed_matches_the_characters_not_the_bytes() -> None:
 def test_neither_new_form_composes_with_another() -> None:
     rotated = codecs.encode(VALUE, "rot13")
     composed = [
-        codecs.encode(json.dumps(VALUE), "rot13"),
+        codecs.encode(json.dumps(VALUE)[1:-1], "rot13"),
+        codecs.encode(json.dumps(VALUE, ensure_ascii=False)[1:-1], "rot13"),
         base64.b64encode(rotated.encode()).decode(),
         json.dumps(VALUE[::-1]),
         VALUE[::-1].encode().hex(),

@@ -8,7 +8,7 @@ runs the program's own example flows against a local mock that records
 every request and exports telemetry to a file, and asks `weir canary
 judge` one question: did any planted value reach the capture, or a request
 to anything but its own provider? Because the runner knows every value it
-planted, the answer is an exact match in seven encoded forms, not a
+planted, the answer is an exact match in nine encoded forms, not a
 pattern guess.
 
 Its contract, and the judge's, is weir's

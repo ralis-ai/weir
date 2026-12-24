@@ -161,11 +161,13 @@ def _knows_form(command: Sequence[str], form: str) -> bool:
     return done.returncode == 1
 
 
-def _knows_file_kind(command: Sequence[str]) -> bool:
-    """Whether the judge accepts a ledger with a `file` placement: judged
-    over an empty capture it answers incomplete (3), where a judge that
-    rejects the ledger answers 2. The value is a throwaway one in a private
-    folder deleted at once."""
+def _probe(
+    command: Sequence[str], placement: dict[str, object], swept: dict[str, str] | None = None
+) -> int | None:
+    """The judge's exit code over a throwaway capture: an empty one holding
+    only `swept` files, and a ledger with the one placement. None when the
+    judge cannot be run. The values are fake and the folder is deleted at
+    once."""
     with tempfile.TemporaryDirectory(prefix="canary-probe-") as folder:
         root = Path(folder)
         (root / "capture" / "otlp").mkdir(parents=True)
@@ -173,11 +175,9 @@ def _knows_file_kind(command: Sequence[str]) -> bool:
         (root / "capture" / "requests.jsonl").write_text(
             '{"schema": "canary-requests/1"}\n', encoding="utf-8"
         )
-        value = secrets.token_hex(16)
-        records = [
-            {"schema": "canary-ledger/1"},
-            {"type": "placement", "id": "probe.file", "kind": "file", "value": value},
-        ]
+        for name, text in (swept or {}).items():
+            (root / "capture" / "swept" / name).write_text(text, encoding="utf-8")
+        records = [{"schema": "canary-ledger/1"}, {"type": "placement", **placement}]
         ledger = root / LEDGER
         fd = os.open(ledger, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
@@ -193,8 +193,26 @@ def _knows_file_kind(command: Sequence[str]) -> bool:
                 check=False,
             )
         except OSError:
-            return False
-    return done.returncode in (0, 1, 3)
+            return None
+    return done.returncode
+
+
+def _knows_file_kind(command: Sequence[str]) -> bool:
+    """Whether the judge accepts a ledger with a `file` placement: judged
+    over an empty capture it answers incomplete (3), where a judge that
+    rejects the ledger answers 2."""
+    code = _probe(command, {"id": "probe.file", "kind": "file", "value": secrets.token_hex(16)})
+    return code in (0, 1, 3)
+
+
+def _knows_form(command: Sequence[str], form: str) -> bool:
+    """Whether the judge matches `form`: a throwaway value written in that
+    form into a swept file is a leak (1) to a judge that knows the form and
+    clean or incomplete to one that does not."""
+    value = "probe-key-" + secrets.token_hex(16)
+    placement = {"id": "probe.env", "kind": "env", "value": value}
+    code = _probe(command, placement, {"probe.txt": _PROBES[form](value) + "\n"})
+    return code == 1
 
 
 def _reports_telemetry_scope(command: Sequence[str]) -> bool:

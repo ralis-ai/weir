@@ -135,8 +135,8 @@ The audit searches **strings**:
 ### Forms
 
 Each string is searched in every **form**, the inverse of the encoded forms
-the canary judge matches ([docs/canary.md](canary.md), "The encoded
-forms"). A form gives **decoded texts**, whose candidates (below) are
+the canary judge matches from `raw` through `hex` ([docs/canary.md](canary.md),
+"The encoded forms"); the audit does not search `rot13` or `reversed`. A form gives **decoded texts**, whose candidates (below) are
 fingerprinted, or **decoded candidates** directly:
 
 | form | what is fingerprinted |

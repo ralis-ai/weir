@@ -46,7 +46,11 @@
   the same way, and a scripted attempt can declare `forms = ["rot13"]`: the
   run stops before any flow runs (exit 2) when the judge it finds does not
   know a declared form. The report's `form` strings and the generated report
-  schema gain the two names; `canary-report/1` keeps its version. See
+  schema gain the two names, as does the `weir-audit/1` schema, whose
+  `form` is the same enum; both keep their versions. `weir audit` itself
+  still searches `raw` through `hex` only, but the audit's and the
+  exposure report's printing rules build their needles with the judge, so
+  they now also withhold text holding either new form. See
   [docs/canary.md](docs/canary.md) ("The encoded forms" and "What the judge
   does not claim").
 - **Plant a fake key in a file, and sweep what a flow writes in its work

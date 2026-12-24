@@ -24,9 +24,6 @@ _FORMS: dict[str, Callable[[str], str]] = {
     "reversed": lambda value: value[::-1],
 }
 
-# Letters, digits, and the characters that make every other form differ.
-_VALUE = fx.fake_value("rr", 20) + '"/é~'
-
 
 def _planted(tmp_path: Path, value: str) -> Path:
     return fx.write_ledger(tmp_path / "ledger.jsonl", [fx.placement("env.KEY", value)])

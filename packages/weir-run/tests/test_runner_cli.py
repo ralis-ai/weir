@@ -155,6 +155,29 @@ def test_a_rotated_or_reversed_key_is_redacted_in_relayed_output(
     assert f"form={form}" in result.stdout
 
 
+@pytest.mark.parametrize("mode", ["auth-rotated", "auth-reversed"])
+def test_a_rotated_or_reversed_key_in_its_credential_field_is_exercised_not_leaked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], mode: str
+) -> None:
+    """The flow sends the key rot13'd or reversed as its bearer token. The
+    mock holds it to be the key in the model API's credential field, so the
+    judge sees an exercised placement and no unexpected credential, as for
+    the other forms (docs/canary.md, "Runtime values")."""
+    config, side = _setup(tmp_path, mode)
+    report = tmp_path / "report.json"
+    result = _run(monkeypatch, judge, config, "--report", str(report))
+    value = side.read_text()
+    assert result.exit_code == 0, result.output
+    placement = json.loads(report.read_text(encoding="utf-8"))["judge"]["placements"][0]
+    assert (placement["id"], placement["state"], placement["evidence"]) == (
+        "env.APP_KEY",
+        "exercised",
+        ["request"],
+    )
+    assert "unexpected" not in result.output
+    assert value not in result.output
+
+
 @pytest.mark.parametrize("shape", sorted(SHAPES))
 def test_a_slice_of_the_key_is_never_relayed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], shape: str
