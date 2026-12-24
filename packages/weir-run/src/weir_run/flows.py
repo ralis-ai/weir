@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from weir_run.isolation import Jail
-from weir_run.spec import MOCK_TOKEN, FlowSpec
+from weir_run.spec import HOME_TOKEN, MOCK_TOKEN, FlowSpec
 
 PYTHON_TOKEN = "{python}"
 
@@ -66,12 +66,21 @@ def flow_environment(
             if name in os.environ:
                 env[name] = os.environ[name]
     env.update(planted)
-    env.update({k: v.replace(MOCK_TOKEN, mock_url) for k, v in extra.items()})
+    env.update(
+        {
+            k: v.replace(MOCK_TOKEN, mock_url).replace(HOME_TOKEN, str(home))
+            for k, v in extra.items()
+        }
+    )
     return env
 
 
-def command_line(flow: FlowSpec, python: str) -> list[str]:
-    return [python if part == PYTHON_TOKEN else part for part in flow.command]
+def command_line(flow: FlowSpec, python: str, home: str) -> list[str]:
+    """The flow's command with `{home}` filled in, so a kept config can name a
+    file it ships in `home_template` without a machine's absolute path."""
+    return [
+        python if part == PYTHON_TOKEN else part.replace(HOME_TOKEN, home) for part in flow.command
+    ]
 
 
 def run(
@@ -87,7 +96,7 @@ def run(
     configured folder when none is given); return its ledger status."""
     if flow.skip is not None:
         return "skipped"
-    command = command_line(flow, python)
+    command = command_line(flow, python, env.get("HOME", ""))
     with stdout.open("wb") as out, stderr.open("wb") as err:
         # Its own process group, so a timeout or the end of the flow can
         # stop everything it started.

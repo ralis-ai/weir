@@ -2,8 +2,9 @@
 work folder" and "Placements and kinds").
 
 Before a flow starts, the runner makes its work folder (empty, or a copy of
-a template folder) and writes every `file` placement into it or into the
-flow's HOME. It then fingerprints the work folder. After the flow, every
+a template folder; a flow's HOME may start as a copy of `home_template`) and
+writes every `file` placement into it or into the flow's HOME. It then
+fingerprints the work folder. After the flow, every
 file it created or changed there is a swept capture file named by its path;
 HOME is never swept.
 """

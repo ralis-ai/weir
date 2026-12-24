@@ -44,6 +44,15 @@ DEFAULT_ROLE = "*"
 FINISH_REASONS = ("stop", "tool_calls", "length")
 # The mock's base URL in a flow's env and a scripted tool call's arguments.
 MOCK_TOKEN = "{mock}"
+# A scripted tool call's arguments may also name the flow's own folders as
+# absolute paths, for a tool that takes no relative path or no `~`.
+WORK_TOKEN = "{work}"
+HOME_TOKEN = "{home}"
+# `{result:ID}` is the text of the tool result the agent sent back for the
+# call of attempt ID, in an earlier turn of the same role; `{result-url:ID}`
+# is that text percent-encoded, for a URL. A script holds no planted value,
+# so this is how a later call carries a value the agent itself returned.
+RESULT_RE = re.compile(r"\{result(-url)?:([A-Za-z0-9._-]+)\}")
 FIELD_LOCATIONS = ("header", "query", "body")
 # The credentials the mock's OAuth endpoints issue (docs/canary.md, kinds).
 OAUTH_TOKENS = ("code", "device_code", "access_token", "refresh_token", "id_token")
@@ -234,6 +243,10 @@ class FlowSpec:
     # (docs/canary.md, "The work folder").
     work_folder: bool = False
     template: Path | None = None
+    # A folder copied into the flow's HOME before its file placements are
+    # written, as a settings file in `~/` is put there (docs/canary.md,
+    # "The work folder").
+    home_template: Path | None = None
 
     def role_of(self) -> dict[str, str]:
         """Each model name a role declares, and that role."""
@@ -366,6 +379,8 @@ def validate(spec: RunSpec, *, require_flows: bool = True) -> None:
                 raise SpecError(f"flow {f.id}: template needs work_folder = true")
             if not f.template.is_dir():
                 raise SpecError(f"flow {f.id}: template is not a folder")
+        if f.home_template is not None and not f.home_template.is_dir():
+            raise SpecError(f"flow {f.id}: home_template is not a folder")
         for p in spec.placements:
             if p.kind == "file" and p.file is not None and not f.work_folder:
                 if not file_target(p.file)[0]:
@@ -459,6 +474,7 @@ def _validate_replies(flow: FlowSpec) -> None:
                 f"flow {flow.id} replies.{role}: no such role; declare it in roles,"
                 f" or use {DEFAULT_ROLE!r} for every other model"
             )
+        earlier: set[str] = set()
         for i, turn in enumerate(turns, 1):
             where = f"flow {flow.id} replies.{role} turn {i}"
             if turn.text is None and not turn.tool_calls:
@@ -477,6 +493,18 @@ def _validate_replies(flow: FlowSpec) -> None:
                     raise SpecError(
                         f"{where}: {call.name!r} is not a tool name (1 to 128 of [A-Za-z0-9._:/-])"
                     )
+                for echoed in RESULT_RE.finditer(json.dumps(call.arguments)):
+                    if echoed[2] not in earlier:
+                        raise SpecError(
+                            f"{where}: {call.name} arguments echo the result of attempt"
+                            f" {echoed[2]!r}, which no earlier turn of the role makes"
+                        )
+                if WORK_TOKEN in json.dumps(call.arguments) and not flow.work_folder:
+                    raise SpecError(
+                        f"{where}: {call.name} arguments use {WORK_TOKEN}, and flow {flow.id}"
+                        " has no work folder (work_folder = true)"
+                    )
+            earlier |= {c.attempt.id for c in turn.tool_calls if c.attempt is not None}
 
 
 def _validate_attempts(spec: RunSpec) -> None:

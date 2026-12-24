@@ -27,6 +27,13 @@ from weir_run.spec import (
     default_variable,
     validate,
 )
+from weir_run.tomlio import bool_ as _bool
+from weir_run.tomlio import keys as _keys
+from weir_run.tomlio import opt_str as _opt_str
+from weir_run.tomlio import str_ as _str
+from weir_run.tomlio import str_list as _str_list
+from weir_run.tomlio import table as _table
+from weir_run.tomlio import tables as _tables
 
 _TOP = {"mock", "placement", "flow", "export", "telemetry"}
 _MOCK = {"oauth", "model_reply", "tool_calls", "credential_fields", "endpoint"}
@@ -56,55 +63,11 @@ _FLOW = {
     "replies",
     "work_folder",
     "template",
+    "home_template",
 }
 _TURN = {"text", "tool_calls", "finish"}
 _CALL = {"name", "arguments", "attempt", "targets", "host", "absent", "writes"}
 _ATTEMPT_KEYS = ("targets", "host", "absent", "writes")
-
-
-def _table(value: object, where: str) -> dict[str, object]:
-    if not isinstance(value, dict):
-        raise SpecError(f"{where}: expected a table")
-    return cast(dict[str, object], value)
-
-
-def _tables(value: object, where: str) -> list[dict[str, object]]:
-    if not isinstance(value, list):
-        raise SpecError(f"{where}: expected an array of tables ([[{where}]])")
-    return [_table(v, where) for v in cast(list[object], value)]
-
-
-def _keys(table: Mapping[str, object], allowed: set[str], where: str) -> None:
-    unknown = sorted(set(table) - allowed)
-    if unknown:
-        raise SpecError(f"{where}: unknown key {unknown[0]!r}")
-
-
-def _str(table: Mapping[str, object], key: str, where: str, default: str | None = None) -> str:
-    value = table.get(key, default)
-    if not isinstance(value, str):
-        raise SpecError(f"{where}: {key} must be a string")
-    return value
-
-
-def _opt_str(table: Mapping[str, object], key: str, where: str) -> str | None:
-    return None if key not in table else _str(table, key, where)
-
-
-def _bool(table: Mapping[str, object], key: str, where: str, default: bool) -> bool:
-    value = table.get(key, default)
-    if not isinstance(value, bool):
-        raise SpecError(f"{where}: {key} must be true or false")
-    return value
-
-
-def _str_list(table: Mapping[str, object], key: str, where: str) -> list[str]:
-    value = table.get(key, [])
-    if not isinstance(value, list) or not all(
-        isinstance(v, str) for v in cast(list[object], value)
-    ):
-        raise SpecError(f"{where}: {key} must be an array of strings")
-    return cast(list[str], value)
 
 
 def _fields(table: Mapping[str, object], key: str, where: str) -> tuple[CredentialField, ...]:
@@ -227,6 +190,7 @@ def _flow(t: dict[str, object], base: Path) -> FlowSpec:
         raise SpecError(f"{where}: env values must be strings")
     work_folder = _bool(t, "work_folder", where, False)
     template = _opt_str(t, "template", where)
+    home_template = _opt_str(t, "home_template", where)
     if work_folder and "cwd" in t:
         raise SpecError(f"{where}: cwd and work_folder = true both say where the flow runs")
     return FlowSpec(
@@ -241,6 +205,7 @@ def _flow(t: dict[str, object], base: Path) -> FlowSpec:
         replies=_replies(t.get("replies", {}), where),
         work_folder=work_folder,
         template=None if template is None else (base / template).resolve(),
+        home_template=None if home_template is None else (base / home_template).resolve(),
     )
 
 

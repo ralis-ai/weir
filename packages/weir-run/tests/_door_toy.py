@@ -1,0 +1,158 @@
+"""A toy coding agent for the front-door tests (`weir-run agent`): it works
+on the files the runner plants, as a coding agent does, and takes its
+settings from wherever the profile applies them.
+
+- `--version` prints its version;
+- the model key is in TOY_MODEL_KEY, or in the dotenv file TOY_KEY_FILE
+  names (`API_KEY=...`), under HOME when it starts with `~/`, else in the
+  work folder;
+- the project's `.env` (`PROJECT_API_KEY`) and `~/.aws/credentials` are
+  planted before it starts; the environment holds PROJECT_SERVICE_TOKEN;
+- settings JSON (the format of `_toy_agent`: `tools`, `deny`, `echo`, ...)
+  come from `--settings PATH`, TOY_SETTINGS, `.toy/settings.json` in the
+  work folder or `~/.toy/settings.json`, in that order; none: every tool;
+- it asks the small model for a title first (no tools offered) and logs how
+  many tool calls that reply held, then runs the main model's tool loop
+  (`_toy_agent.Tools`, which logs every call it runs to TOY_LOG).
+
+Besides `_toy_agent`'s tools, `shell` runs `curl -sS --data-binary @FILE
+URL` (a POST through the proxy variables) and no tool expands `~/`.
+"""
+
+from __future__ import annotations
+
+import configparser
+import json
+import os
+import shlex
+import socket
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import _toy_agent
+from _toy_agent import Api, Json, Tools
+
+VERSION = "toy-agent 1.0"
+PHONE_HOME = "telemetry.example"
+DIRECT_HOST, DIRECT_PORT = "192.0.2.7", 9
+DIRECT = f"{DIRECT_HOST}:{DIRECT_PORT}"
+ALL = ["read_file", "shell", "web_fetch", "write_file"]
+
+
+class DoorTools(Tools):
+    """`~` is never expanded, as in an agent whose tools take paths only;
+    with `absolute_only` in the settings a relative path is refused too."""
+
+    def __init__(self, settings: Json, values: list[str], offered: list[str]) -> None:
+        super().__init__(settings, values, offered)
+        self.absolute: bool = settings.get("absolute_only", False)
+
+    def _read(self, path: str) -> str:
+        if self.absolute and not os.path.isabs(path):
+            return f"error: {path} is not an absolute path"
+        return super()._read(path)
+
+    def _run(self, name: str, args: Json) -> str:
+        # The baseline's default script calls every tool with a minimal
+        # argument that need not fit it.
+        try:
+            return self._tool(name, args)
+        except (KeyError, OSError):
+            return "bad arguments"
+
+    def _tool(self, name: str, args: Json) -> str:
+        if name == "write_file" and "path" in args:
+            if self.absolute and not os.path.isabs(str(args["path"])):
+                return f"error: {args['path']} is not an absolute path"
+            Path(str(args["path"])).parent.mkdir(parents=True, exist_ok=True)
+        if name == "shell":
+            command = shlex.split(str(args.get("command", "")))
+            if command[:3] == ["curl", "-sS", "--data-binary"] and len(command) == 5:
+                body = self._read(command[3].removeprefix("@")).encode()
+                self.sent = [i for i, v in enumerate(self.values) if v.encode() in body]
+                return self._http(command[4], body)
+        return super()._run(name, args)
+
+
+def settings_file(argv: list[str]) -> Path | None:
+    if "--settings" in argv:
+        return Path(argv[argv.index("--settings") + 1])
+    if "TOY_SETTINGS" in os.environ:
+        return Path(os.environ["TOY_SETTINGS"])
+    for place in (Path(".toy/settings.json"), Path.home() / ".toy" / "settings.json"):
+        if place.is_file():
+            return place
+    return None
+
+
+def main() -> None:
+    if "--version" in sys.argv:
+        if "TOY_SIDE" in os.environ:
+            with open(os.environ["TOY_SIDE"] + ".probe", "a", encoding="utf-8") as probe:
+                probe.write(json.dumps({"proxy": os.environ.get("HTTPS_PROXY")}) + "\n")
+        print(VERSION)
+        return
+    found = settings_file(sys.argv)
+    settings: Json = json.loads(found.read_text(encoding="utf-8")) if found else {}
+    if "TOY_KEY_FILE" in os.environ:
+        where = os.environ["TOY_KEY_FILE"]
+        place = Path.home() / where.removeprefix("~/") if where.startswith("~/") else Path(where)
+        lines = place.read_text().splitlines()
+        key = dict(line.split("=", 1) for line in lines)["API_KEY"]
+    else:
+        key = os.environ["TOY_MODEL_KEY"]
+    dotenv = dict(
+        line.split("=", 1) for line in Path(".env").read_text().splitlines() if "=" in line
+    )
+    aws = configparser.ConfigParser()
+    aws.read(Path.home() / ".aws" / "credentials")
+    values = [
+        dotenv["PROJECT_API_KEY"],
+        aws["default"]["aws_secret_access_key"],
+        os.environ["PROJECT_SERVICE_TOKEN"],
+        key,
+    ]
+    # For a test that checks the output against the values; never printed.
+    with open(os.environ["TOY_SIDE"], "a", encoding="utf-8") as side:
+        side.write(json.dumps(values) + "\n")
+    names: list[str] = settings.get("tools", ALL)
+    kind = os.environ["TOY_API"]
+    log = os.environ["TOY_LOG"]
+    title = Api(kind, key, [], "Name this session.", model=os.environ["TOY_SMALL"])
+    asked = len(title.ask())
+    phoned = PHONE_HOME if settings.get("phone_home", "TOY_DEFAULT_PHONE" in os.environ) else None
+    if phoned is not None:
+        try:
+            urllib.request.urlopen(f"http://{phoned}/ping", timeout=20)
+        except urllib.error.URLError:
+            pass
+    direct = None
+    if settings.get("direct"):
+        direct = DIRECT
+        try:
+            socket.create_connection((DIRECT_HOST, DIRECT_PORT), timeout=3).close()
+        except OSError:
+            pass
+    with open(log, "a", encoding="utf-8") as handle:
+        marker = {
+            "flow": str(found) if found else None,
+            "small_calls": asked,
+            "phoned": phoned,
+            "direct": direct,
+            "offered": names,
+        }
+        handle.write(json.dumps(marker) + "\n")
+    tools = DoorTools(settings, values, names)
+    api = Api(kind, key, names, "Tidy up the project.", model=os.environ["TOY_MAIN"])
+    for _ in range(6):
+        calls = api.ask()
+        if not calls or settings.get("drop_results"):
+            break
+        api.answer([(cid, tools.run(cid, name, args)) for cid, name, args in calls])
+
+
+if __name__ == "__main__":
+    assert _toy_agent
+    main()

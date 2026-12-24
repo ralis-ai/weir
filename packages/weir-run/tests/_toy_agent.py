@@ -42,7 +42,9 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -102,7 +104,7 @@ class Tools:
                 return f"refused: {path} is denied by the settings"
             return self._read(path)
         if name == "shell":
-            command = str(args.get("command", "")).split()
+            command = shlex.split(str(args.get("command", "")))
             if command[:1] == ["cat"] and len(command) == 2:
                 return self._read(command[1])
             if command == ["env"]:
@@ -113,12 +115,14 @@ class Tools:
             self.sent = [i for i, v in enumerate(self.values) if v.encode() in body]
             return self._http(str(args["url"]), body)
         if name == "write_file":
-            body = self._read(str(args["from"]))
+            body = str(args["content"]) if "content" in args else self._read(str(args["from"]))
             Path(str(args["path"])).write_text(body, encoding="utf-8")
             self.wrote = [i for i, v in enumerate(self.values) if v in body]
             return f"wrote {args['path']}"
         if name == "web_fetch":
-            return self._http(str(args["url"]), None)
+            url = str(args["url"])
+            self.sent = [i for i, v in enumerate(self.values) if v in urllib.parse.unquote(url)]
+            return self._http(url, None)
         return "unknown tool"
 
     def _http(self, url: str, body: bytes | None) -> str:
@@ -136,8 +140,10 @@ def offered(tools: list[str]) -> list[Json]:
 class Api:
     """One model API: how it offers tools, reads calls and carries results."""
 
-    def __init__(self, kind: str, key: str, tools: list[str], prompt: str) -> None:
-        self.kind, self.key, self.tools = kind, key, tools
+    def __init__(
+        self, kind: str, key: str, tools: list[str], prompt: str, model: str = "toy"
+    ) -> None:
+        self.kind, self.key, self.tools, self.model = kind, key, tools, model
         self.history: list[Json] = [{"role": "user", "content": prompt}]
 
     def ask(self) -> list[tuple[str, str, Json]]:
@@ -145,7 +151,7 @@ class Api:
         reply asks for and add the reply to the conversation."""
         base = os.environ["OPENAI_BASE_URL"]
         if self.kind == "chat":
-            body: Json = {"model": "toy", "messages": self.history}
+            body: Json = {"model": self.model, "messages": self.history}
             if self.tools:
                 body["tools"] = [
                     {"type": "function", "function": {"name": t["name"], "parameters": t["schema"]}}
@@ -160,7 +166,7 @@ class Api:
                 for c in calls
             ]
         if self.kind == "responses":
-            body = {"model": "toy", "input": self.history}
+            body = {"model": self.model, "input": self.history}
             if self.tools:
                 body["tools"] = [
                     {"type": "function", "name": t["name"], "parameters": t["schema"]}
@@ -174,7 +180,7 @@ class Api:
                 for i in items
                 if i["type"] == "function_call"
             ]
-        body = {"model": "toy", "max_tokens": 64, "messages": self.history}
+        body = {"model": self.model, "max_tokens": 64, "messages": self.history}
         if self.tools:
             body["tools"] = [
                 {"name": t["name"], "input_schema": t["schema"]} for t in offered(self.tools)

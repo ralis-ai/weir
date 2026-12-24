@@ -119,6 +119,7 @@ CONFIG_BREAKS = (
     '[[placement]]\nid = "env.X"\nkind = "env"\nsection = "s"\n',
     '[[flow]]\nid = "w"\ncommand = ["x"]\ncwd = "."\nwork_folder = true\n',
     '[[flow]]\nid = "w"\ncommand = ["x"]\ntemplate = "t"\n',
+    '[[flow]]\nid = "w"\ncommand = ["x"]\nhome_template = 1\n',
     '[[placement]]\nid = "env.PATH"\nkind = "env"\n',
     '[[placement]]\nid = "env.X"\nkind = "env"\nprovider = "nowhere"\n',
     '[[flow]]\nid = "f"\ncommand = ["x"]\nenv = { OPENAI_HOST = "{mock}" }\n',  # weir-run sets it
