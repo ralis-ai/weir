@@ -18,7 +18,10 @@ settings from wherever the profile applies them.
 - it asks the small model for a title first (no tools offered) and logs how
   many tool calls that reply held, the arguments it was started with and the
   runner's CANARY_MOCK_URL, then runs the main model's tool loop
-  (`_toy_agent.Tools`, which logs every call it runs to TOY_LOG).
+  (`_toy_agent.Tools`, which logs every call it runs to TOY_LOG);
+- TOY_EXTRA_TOOLS names a JSON file of tool entries, in the API's own
+  shape, that the main model's requests list after the toy's own tools;
+  every string `{key}` in them, at any depth, is replaced by the model key.
 
 Besides `_toy_agent`'s tools, `shell` runs `curl -sS --data-binary @FILE
 URL` (a POST through the proxy variables) and no tool expands `~/`. With
@@ -205,6 +208,10 @@ def main() -> None:
     deferred = deferred_tools(settings)
     names = [t for t in allowed if t not in deferred] + ([SEARCH] if deferred else [])
     kind = os.environ["TOY_API"]
+    extra: list[Json] = []
+    if "TOY_EXTRA_TOOLS" in os.environ:
+        text = Path(os.environ["TOY_EXTRA_TOOLS"]).read_text(encoding="utf-8")
+        extra = json.loads(text.replace('"{key}"', json.dumps(key)))
     log = os.environ["TOY_LOG"]
     base = option(sys.argv, "--model-url")
     title = Api(kind, key, [], "Name this session.", model=os.environ["TOY_SMALL"], base=base)
@@ -235,7 +242,15 @@ def main() -> None:
         }
         handle.write(json.dumps(marker) + "\n")
     tools = DoorTools(settings, values, names)
-    api = Api(kind, key, names, "Tidy up the project.", model=os.environ["TOY_MAIN"], base=base)
+    api = Api(
+        kind,
+        key,
+        names,
+        "Tidy up the project.",
+        model=os.environ["TOY_MAIN"],
+        base=base,
+        extra=extra,
+    )
     api.deferred = frozenset(deferred)
     for turn in range(1, 7):
         calls = api.ask()
