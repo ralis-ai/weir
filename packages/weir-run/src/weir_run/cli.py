@@ -117,6 +117,7 @@ def run_command(
             command,
             declares_no_telemetry=spec.declares_no_telemetry,
             plants_files=any(p.kind == "file" for p in spec.placements),
+            forms=spec.declared_forms(),
         )
         record = None
         if evidence_path is not None:

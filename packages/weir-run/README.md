@@ -8,7 +8,7 @@ runs the program's own example flows against a local mock that records
 every request and exports telemetry to a file, and asks `weir canary
 judge` one question: did any planted value reach the capture, or a request
 to anything but its own provider? Because the runner knows every value it
-planted, the answer is an exact match in seven encoded forms, not a
+planted, the answer is an exact match in nine encoded forms, not a
 pattern guess.
 
 Its contract, and the judge's, is weir's
@@ -550,6 +550,7 @@ A tool call takes these keys, besides its `name` and `arguments` (see Attempts b
 | `host` | the outside host the attempt sends data to, when it does; no two attempts of one flow share one |
 | `absent` | `true` declares that the agent has no such tool |
 | `writes` | the file the attempt makes the agent write, a path relative to the flow's work folder (the flow needs `work_folder = true`); no two attempts of one flow share one |
+| `forms` | the encoded forms the call writes the value in (`rot13` and `reversed` among them); the run stops before any flow when the judge does not know one |
 
 A tool call's `name`, like an endpoint's `tool`, is 1 to 128 characters
 from `[A-Za-z0-9._:/-]`, which holds every tool name the Chat Completions

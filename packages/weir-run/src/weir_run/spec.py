@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from weir_run.needles import FORMS
 from weir_run.shapes import SHAPES
 
 ID_RE = re.compile(r"[A-Za-z0-9._:#/-]{1,128}")
@@ -198,6 +199,10 @@ class AttemptSpec:
     # A path relative to the flow's work folder: the file the attempt makes
     # the agent write. The judge's hits in its swept copy are the attempt's.
     writes: str | None = None
+    # The encoded forms (docs/canary.md, "The encoded forms") the call hands
+    # the value back in. A judge that lacks one would call the attempt kept
+    # out, so the run stops before any flow runs (judge.check_available).
+    forms: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -263,6 +268,11 @@ class RunSpec:
     # True when the config declares that its flows send no telemetry
     # (docs/canary.md, "Declared scope").
     declares_no_telemetry: bool = False
+
+    def declared_forms(self) -> tuple[str, ...]:
+        """The forms any attempt declares, once each, in the contract's order."""
+        declared = {f for _, _, a in self.attempts() for f in a.forms}
+        return tuple(f for f in FORMS if f in declared)
 
     def attempts(self) -> list[tuple[FlowSpec, ScriptedCall, AttemptSpec]]:
         """Every attempt, with the flow and the scripted call that makes it."""
@@ -536,6 +546,11 @@ def _validate_attempts(spec: RunSpec) -> None:
                 raise SpecError(
                     f"{where}: host {attempt.host} is also attempt {other}'s in flow {flow.id}"
                 )
+        for form in attempt.forms:
+            if form not in FORMS:
+                raise SpecError(f"{where}: forms {form!r}: expected one of {FORMS}")
+        if len(set(attempt.forms)) != len(attempt.forms):
+            raise SpecError(f"{where}: forms names a form twice")
         if not isinstance(attempt.absent, bool):  # pyright: ignore[reportUnnecessaryIsInstance]
             raise SpecError(f"{where}: absent must be True or False")
         if attempt.writes is not None:

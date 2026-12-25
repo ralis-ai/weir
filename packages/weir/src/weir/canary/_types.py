@@ -175,6 +175,8 @@ class Form(enum.StrEnum):
     BASE64 = "base64"
     BASE64URL = "base64url"
     HEX = "hex"
+    ROT13 = "rot13"
+    REVERSED = "reversed"
 
 
 class Signal(enum.StrEnum):

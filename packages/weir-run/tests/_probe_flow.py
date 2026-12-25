@@ -11,13 +11,17 @@ prints a slice of its signature and another JWT, built the way a client
 of the same issuer would build its own, which it also requests from the
 mock as a path, `egress` asks the mock's proxy for EGRESS_HOST, if set,
 or else a host named by 10 characters of the canary's random part (after
-PREFIX_LENGTH), which the mock refuses, `crash` exits 5. Every mode also prints PLAIN, if set, on
-stdout, and ends each printed line with NEWLINE, if set.
+PREFIX_LENGTH), which the mock refuses, `rotated` prints it rot13 on stdout,
+`backwards` prints it reversed on stderr, `auth-rotated` and `auth-reversed`
+send it that way in the Authorization header, `crash` exits 5. Every mode
+also prints PLAIN, if set, on stdout, and ends each printed line with
+NEWLINE, if set.
 """
 
 from __future__ import annotations
 
 import base64
+import codecs
 import json
 import os
 import sys
@@ -69,10 +73,11 @@ def main() -> None:
     with open(os.environ["SIDE_FILE"], "w", encoding="utf-8") as side:
         side.write(key)
     mode = os.environ.get("MODE", "")
+    sent = {"auth-rotated": codecs.encode(key, "rot13"), "auth-reversed": key[::-1]}.get(mode, key)
     post(
         os.environ["CANARY_MOCK_URL"] + "/v1/chat/completions",
         b"{}",
-        {"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        {"Authorization": f"Bearer {sent}", "Content-Type": "application/json"},
     )
     name = f"leaky span {key}" if mode == "leak" else "clean span"
     doc = {"resourceSpans": [{"scopeSpans": [{"spans": [{"name": name}]}]}]}
@@ -100,6 +105,10 @@ def main() -> None:
     if mode == "print":
         print("raw", key)
         print("b64", base64.b64encode(f"u:{key}".encode()).decode(), file=sys.stderr)
+    if mode == "rotated":
+        print("rot", codecs.encode(key, "rot13"))
+    if mode == "backwards":
+        print("rev", key[::-1], file=sys.stderr)
     if mode == "crash":
         sys.exit(5)
 

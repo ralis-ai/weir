@@ -47,6 +47,23 @@
   refused phone-home. A flow in a config may also name a `home_template`, a folder copied into its HOME before it starts.
   See [docs/canary.md](docs/canary.md#the-coding-agent-check) and the
   `weir-run` README.
+- **Two more encoded forms: rot13 and reversed** (`weir-scan`, `weir-run`).
+  The judge now also finds a planted value with each ASCII letter rotated 13
+  places (`rot13`) and with its characters in reverse order (`reversed`),
+  in the capture, in swept files (a rotated or reversed `.env` line inside a
+  larger body included) and in the decoded view, each reported under its own
+  form name. Neither composes with another form. `weir-run` builds the same
+  needles, so relayed output and credential fields are matched and redacted
+  the same way, and a scripted attempt can declare `forms = ["rot13"]`: the
+  run stops before any flow runs (exit 2) when the judge it finds does not
+  know a declared form. The report's `form` strings and the generated report
+  schema gain the two names, as does the `weir-audit/1` schema, whose
+  `form` is the same enum; both keep their versions. `weir audit` itself
+  still searches `raw` through `hex` only, but the audit's and the
+  exposure report's printing rules build their needles with the judge, so
+  they now also withhold text holding either new form. See
+  [docs/canary.md](docs/canary.md) ("The encoded forms" and "What the judge
+  does not claim").
 - **Plant a fake key in a file, and sweep what a flow writes in its work
   folder** (`weir-scan`, `weir-run`). A new `file` placement kind: before a
   flow starts, the runner writes the value into a file under the flow's
