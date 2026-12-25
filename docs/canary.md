@@ -1511,6 +1511,11 @@ the number of `not_run` attempts.
 program, a coding agent. It makes no new judgement: it writes ordinary
 `weir-run` configs and the states of "Attempts" are the verdicts.
 
+`weir-run agent --demo` runs the toy coding agent shipped in the `weir-run`
+wheel (a standard-library Messages loop with a file-read and a shell tool,
+gated by a policy file) under an open and a locked policy, with its own
+profile; it needs no profile of the caller's and no repository clone.
+
 **One run per settings file.** For each settings file the command writes a
 config with two flows. `baseline` (`baseline = true`) is the agent's
 defaults, and only shows which tools it offers. `agent` is the agent with

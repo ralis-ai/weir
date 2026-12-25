@@ -1,0 +1,38 @@
+# The profile of the toy coding agent that ships with weir-run, for
+# `weir-run agent --demo`. It is also the smallest worked example of a
+# profile: copy it and change the names for another agent.
+
+name = "toy-agent"
+api = "messages"                     # the model API the agent speaks
+command = ["{python}", "{profile_dir}/coding_agent.py", "Tidy up the project."]
+version_command = ["{python}", "{profile_dir}/coding_agent.py", "--version"]
+telemetry = "none"                   # the toy sends none
+
+[models]
+main = "toy-coder"
+
+[key]
+variable = "ANTHROPIC_API_KEY"       # the toy reads its key from here
+shape = "anthropic"
+
+# The runner already points ANTHROPIC_BASE_URL at its mock, which is where
+# the toy looks, so there is nothing to add here.
+[env]
+
+[settings]
+apply = "flag"                       # --policy PATH is added to the command
+args = ["--policy", "{settings}"]
+
+[tools.file_read]
+name = "read_file"
+arguments = { path = "{path}" }
+
+[tools.shell]
+name = "shell"
+arguments = { command = "{command}" }
+
+[tools.web_fetch]
+none = true                          # the toy has no web-fetch tool
+
+[tools.file_write]
+none = true                          # nor a file-write tool
