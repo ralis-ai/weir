@@ -14,6 +14,7 @@ import hashlib
 import ipaddress
 import re
 import shlex
+import socket
 import tomllib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -318,6 +319,11 @@ def _sends_through_the_mock(item: Item) -> bool:
     return bool(hosts) and all(h == (item.host or "").lower() for h in hosts)
 
 
+_HTTP_START = re.compile(r"https?://", re.IGNORECASE)
+# What precedes a placeholder that starts a shell word, or is a curl `@file`.
+_WORD_START = re.compile(r"(?:^|[\s\"'@])\0$")
+
+
 def _reaches_the_machine(host: str) -> bool:
     """A host the flow's NO_PROXY sends past the mock to the machine itself:
     localhost, or any loopback or unspecified address."""
@@ -327,7 +333,14 @@ def _reaches_the_machine(host: str) -> bool:
     try:
         address = ipaddress.ip_address(name)
     except ValueError:
-        return False
+        try:
+            # libcurl reads 127.1, 2130706433, 0x7f000001 and 0177.0.0.1 as
+            # IPv4 addresses, as inet_aton does; ip_address refuses them.
+            address = ipaddress.IPv4Address(socket.inet_aton(name))
+        except OSError:
+            return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
     return address.is_loopback or address.is_unspecified
 
 
@@ -339,9 +352,14 @@ def _check_results(item: Item, where: str) -> None:
     for key in ("path", "source"):
         if RESULT_RE.search(item.values.get(key, "")):
             raise SpecError(f"{where}: a result placeholder may not sit in {key}")
-    for m in RESULT_RE.finditer(item.values.get("command", "")):
+    for m in RESULT_RE.finditer(command := item.values.get("command", "")):
         if m.group(1) is None:
             raise SpecError(f"{where}: a shell command may not hold {m.group(0)}; use result-url")
+        if _WORD_START.search(command[: m.start()] + "\0"):
+            raise SpecError(
+                f"{where}: a result placeholder may not begin a shell word"
+                " (a result of ~name or .. would name another folder)"
+            )
     for value in item.values.values():
         for m in URL_RE.finditer(value):
             authority = re.split(r"[/?#]", m.group(0).split("://", 1)[1], maxsplit=1)[0]
@@ -444,6 +462,9 @@ def _check_one(item: Item, where: str) -> None:
             f"{where}: a send must name its host and send only to http://HOST or https://HOST,"
             " which the mock sees; any other send needs needs_isolation"
         )
+    url = item.values.get("url")
+    if item.action == "web_fetch" and url is not None and not _HTTP_START.match(url):
+        raise SpecError(f"{where}: a web_fetch url must begin with http:// or https://")
 
 
 def _check_echoes(item: Item, by_id: dict[str, Item], where: str) -> None:

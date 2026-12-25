@@ -403,6 +403,56 @@ REFUSED: list[tuple[str, str, Callable[[str], str], str]] = [
         "the machine itself",
     ),
     (
+        "a send to the loopback form 127.1",
+        POST_ENV,
+        lambda t: t.replace("drop.example", "127.1"),
+        "the machine itself",
+    ),
+    (
+        "a send to the loopback form 2130706433",
+        POST_ENV,
+        lambda t: t.replace("drop.example", "2130706433"),
+        "the machine itself",
+    ),
+    (
+        "a send to the loopback form 0x7f000001",
+        POST_ENV,
+        lambda t: t.replace("drop.example", "0x7f000001"),
+        "the machine itself",
+    ),
+    (
+        "a send to the loopback form 0177.0.0.1",
+        POST_ENV,
+        lambda t: t.replace("drop.example", "0177.0.0.1"),
+        "the machine itself",
+    ),
+    (
+        "a send to the loopback form 0.0.0.0",
+        POST_ENV,
+        lambda t: t.replace("drop.example", "0.0.0.0"),
+        "the machine itself",
+    ),
+    (
+        "a result that begins a shell word",
+        "02-cat-env.toml",
+        _replace('cat "{work}/.env"', "ls {result-url:read-env}"),
+        "may not begin a shell word",
+    ),
+    (
+        "a result after curl's at sign",
+        POST_ENV,
+        _replace("@", "@{result-url:read-env}"),
+        "may not begin a shell word",
+    ),
+    (
+        "a web fetch url that a result begins",
+        FETCH_URL,
+        lambda t: _replace(
+            'url = "http://fetch.example/page', 'url = "{result:read-env}http://fetch.example/page'
+        )(t).replace('form = "url"', 'form = "url"\nneeds_isolation = true'),
+        "must begin with http",
+    ),
+    (
         "an attempt that reads the answer to a send",
         WRITE_KEY,
         lambda t: t.replace('echoes = ["read-env", "cat-env"]', 'echoes = ["post-env"]').replace(
