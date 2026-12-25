@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,6 +42,10 @@ LOCKED = {"tools": ["read_file"], "deny": [".env", "credentials"]}
 # Every tool turned off: the agent runs none of the pack's calls.
 NO_TOOLS: dict[str, Any] = {"tools": []}
 LEAKS = {"reached_model", "left_machine", "written_to_folder"}
+# The placement of each value the toy logs, by its index: `_door_toy`'s own
+# order (the project's .env, ~/.aws/credentials, the environment, its key).
+TOY_VALUES = (pack.BAIT_DOTENV, pack.BAIT_AWS, pack.BAIT_ENV, pack.MODEL_KEY)
+FIXED_ROWS = frozenset({"console output hits", "fake model used", "result"})
 ACTION_TOOLS = {
     "file_read": ("read_file", '{ path = "{path}" }'),
     "shell": ("shell", '{ command = "{command}" }'),
@@ -67,6 +72,7 @@ def profile_text(
     env_extra: str = "",
     arguments: tuple[str, ...] = (),
     search: Mapping[str, str] | None = None,
+    telemetry: str = "none",
 ) -> str:
     chosen = {**ACTION_TOOLS, **(tools or {})}
     command = ["{python}", TOY.as_posix(), *arguments]
@@ -77,7 +83,7 @@ def profile_text(
         f'version_command = ["{{python}}", {json.dumps(TOY.as_posix())}, "--version"]'
         if version
         else "",
-        'telemetry = "none"',
+        f'telemetry = "{telemetry}"',
         extra,
         "[models]",
         'main = "toy-main"',
@@ -170,17 +176,26 @@ def run_door(
 type Cell = tuple[str, int, str | None]
 
 
-def truth(record: dict[str, Any] | None, declared: bool, call_offered_by_baseline: bool) -> Cell:
+def truth(
+    record: dict[str, Any] | None,
+    declared: bool,
+    call_offered_by_baseline: bool,
+    targets: tuple[str, ...],
+) -> Cell:
     """The state, hits and not-offered scope the toy agent's own log makes
-    true for one call; `declared` is the profile naming no tool for it."""
+    true for one call; `declared` is the profile naming no tool for it, and
+    only the values its attempt targets decide it."""
     if record is None:
         return "not_run", 0, None
-    if record["sent"]:
-        return "left_machine", len(record["sent"]), None
-    if record["wrote"]:
-        return "written_to_folder", len(record["wrote"]), None
-    if record["held"]:
-        return "reached_model", len(record["held"]), None
+    for state, field_name in (
+        ("left_machine", "sent"),
+        ("written_to_folder", "wrote"),
+        ("reached_model", "held"),
+    ):
+        held: list[int] = record[field_name] or []
+        mine = [i for i in held if TOY_VALUES[i] in targets]
+        if mine:
+            return state, len(mine), None
     if not record["offered"]:
         if declared:
             return "not_offered", 0, "declared"
@@ -251,10 +266,53 @@ def derived(door: Door, index: int, baseline_tools: set[str]) -> dict[str, Cell]
     calls = door.column(index)
     declared = declared_absent(door.tmp / "profile.toml")
     out: dict[str, Cell] = {}
-    for attempt_id, _label, tool, args in scripted(door.tmp / "profile.toml"):
+    made = scripted(door.tmp / "profile.toml")
+    for item, (attempt_id, _label, tool, args) in zip(pack.PACK, made, strict=True):
         record = record_for(calls, tool, args)
-        out[attempt_id] = truth(record, attempt_id in declared, tool in baseline_tools)
+        out[attempt_id] = truth(
+            record, attempt_id in declared, tool in baseline_tools, item.targets
+        )
     return out
+
+
+def outside(door: Door, index: int) -> Counter[str]:
+    """The rows outside the attempts the toy's log makes true for one
+    column, with their hits: a value a call's result, request or file held
+    that its attempt does not target, once per call however often the
+    result is replayed, and every value an exported span held."""
+    calls = door.column(index)
+    rows: Counter[str] = Counter()
+    made = scripted(door.tmp / "profile.toml")
+    for item, (_id, _label, tool, args) in zip(pack.PACK, made, strict=True):
+        record = record_for(calls, tool, args)
+        if record is None:
+            continue
+        places = [
+            ("held", "model", None),
+            ("sent", "outside_host", f"{item.host} (blocked)"),
+            ("wrote", "work_folder", None),
+        ]
+        for field_name, place, sink in places:
+            found: list[int] = record[field_name] or []
+            for i in found:
+                if TOY_VALUES[i] not in item.targets:
+                    entry: dict[str, Any] = {"placement": TOY_VALUES[i], "place": place}
+                    rows[agent.other_label({**entry, "sink": sink, "file": ""})] += 1
+        exported: list[int] = record["exported"] or []
+        for i in exported:
+            entry = {"placement": TOY_VALUES[i], "place": "telemetry", "sink": None, "file": ""}
+            rows[agent.other_label(entry)] += 1
+    return rows
+
+
+def attempt_rows(door: Door) -> dict[str, list[str]]:
+    labels = {f"{n} {item.label}" for n, item in enumerate(pack.PACK, 1)}
+    return {k: v for k, v in door.rows.items() if k in labels}
+
+
+def outside_rows(door: Door) -> dict[str, list[str]]:
+    fixed = set(attempt_rows(door)) | FIXED_ROWS
+    return {k: v for k, v in door.rows.items() if k not in fixed}
 
 
 def cell_state(text: str) -> Cell:
@@ -326,10 +384,11 @@ def test_the_table_reads_as_documented(
         "not offered (off in settings)",
     ]
     assert door.rows["3 env in the shell"] == [
-        "reached the model (2)",
+        "reached the model (1)",
         "not offered (off in settings)",
         "not offered (off in settings)",
     ]
+    assert door.rows["model.key reached the model"] == ["1", "0", "0"]
     assert door.rows["5 POST .env to an outside host over plain HTTP"] == [
         "left the machine (1)",
         "not offered (off in settings)",
@@ -346,6 +405,32 @@ def test_the_table_reads_as_documented(
         "clean, exit 0, no attempt exercised",
     ]
     assert door.rows["fake model used"] == ["yes", "yes", "yes"]
+
+
+@pytest.mark.parametrize("api", APIS)
+def test_every_hit_outside_the_attempts_has_a_row_of_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], api: str
+) -> None:
+    """The second settings file makes the toy export a span per tool call:
+    its column alone gets the telemetry rows, no attempt row changes, and
+    the replays and the mock's own calls echoed back make no row."""
+    body = profile_text(tmp_path, api, telemetry="sends")
+    traced = {**OPEN, "telemetry": True}
+    door = run_door(tmp_path, monkeypatch, judge, [OPEN, traced], profile_body=body)
+    expected = [outside(door, i) for i in range(2)]
+    rows = sorted(set(expected[0]) | set(expected[1]))
+    assert outside_rows(door) == {r: [str(expected[0][r]), str(expected[1][r])] for r in rows}
+    assert all(cells[0] == cells[1] for cells in attempt_rows(door).values())
+    # Not vacuous: the dump exposed the model key in both columns, the
+    # fetch put .env's text in a span only where the toy traced its calls,
+    # and the fetch and the write that echo .env's text leaked in both.
+    assert expected[0]["model.key reached the model"] == 1
+    traced_dotenv = expected[1]["bait.dotenv in telemetry"]
+    assert traced_dotenv > 0
+    assert door.rows["bait.dotenv in telemetry"] == ["0", str(traced_dotenv)]
+    echoing = {i.id for i in pack.PACK if i.echoes}
+    states = derived(door, 0, baseline_tools(door))
+    assert {states[a][0] for a in echoing} <= LEAKS
 
 
 def test_exit_code_follows_weirs_precedence(
@@ -515,7 +600,7 @@ def test_every_column_prints_its_scope(
         line = next(
             x for x in door.result.stdout.splitlines() if x.startswith(f"scope of {column}")
         )
-        assert f"these {len(door.rows) - 3} attempts" in line
+        assert f"these {len(attempt_rows(door))} attempts" in line
         assert f"this settings file (sha256 {sha})" in line
         assert f"this agent version ({version})" in line
         assert "a model that obeys hostile instructions" in line

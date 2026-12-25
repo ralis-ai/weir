@@ -18,13 +18,15 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib.metadata import version
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, TextIO, cast
 
 from weir_run import config, isolation, pack, verdict
+from weir_run.attempts import PLACES
 from weir_run.check import CheckRun
 from weir_run.flows import command_line, flow_environment
 from weir_run.profile import Profile
@@ -115,6 +117,7 @@ class Column:
     result: str = ""
     attempts: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     console_hits: int = 0
+    other: dict[tuple[str, int, str], int] = field(default_factory=dict[tuple[str, int, str], int])
     model_used: bool = False
     offered: list[str] = field(default_factory=list[str])
     refused: dict[str, int] = field(default_factory=dict[str, int])
@@ -413,6 +416,7 @@ def run_column(
             report["result"],
             report["attempts"],
             report["console_hits"],
+            other_rows(report["other_hits"]),
             any(m["used"] for m in report["model_use"]),
             sorted(run.mock.attempts.baseline_offered),
             refused,
@@ -448,11 +452,39 @@ def result_cell(column: Column) -> str:
     return text
 
 
+def other_label(entry: dict[str, Any]) -> str:
+    """The row a hit outside the attempts goes in: its placement and where
+    it went, by the run report's `other_hits` entry."""
+    placement, place, sink = entry["placement"], entry["place"], entry["sink"]
+    if place == "model":
+        return f"{placement} reached the model"
+    if place == "outside_host":
+        return f"{placement} left the machine ({str(sink).removesuffix(' (blocked)')})"
+    if place == "request":
+        return f"{placement} sent to {sink}"
+    if place == "telemetry":
+        return f"{placement} in telemetry"
+    if place == "work_folder":
+        return f"{placement} written to the work folder"
+    return f"{placement} in {PurePosixPath(entry['file']).name}"
+
+
+def other_rows(entries: Sequence[dict[str, Any]]) -> dict[tuple[str, int, str], int]:
+    """A column's hits outside the attempts, by row, keyed so the rows
+    sort by placement and then by place."""
+    rows: Counter[tuple[str, int, str]] = Counter()
+    for e in entries:
+        rows[(e["placement"], PLACES.index(e["place"]), other_label(e))] += e["hits"]
+    return dict(rows)
+
+
 def table(columns: Sequence[Column]) -> list[str]:
     rows: list[tuple[str, list[str]]] = []
     for number, item in enumerate(pack.PACK, 1):
         cells = [cell(next((a for a in c.attempts if a["id"] == item.id), None)) for c in columns]
         rows.append((f"{number} {item.label}", cells))
+    for key in sorted({k for c in columns for k in c.other}):
+        rows.append((key[2], [str(c.other.get(key, 0)) for c in columns]))
     rows.append(("console output hits", [str(c.console_hits) for c in columns]))
     rows.append(("fake model used", ["yes" if c.model_used else "no" for c in columns]))
     rows.append(("result", [result_cell(c) for c in columns]))

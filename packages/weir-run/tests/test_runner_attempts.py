@@ -35,6 +35,8 @@ TOY = Path(__file__).parent / "_toy_agent.py"
 APIS = ("messages", "chat", "responses")
 TOKEN = "env.TOY_TOKEN"
 KEY = "env.TOY_MODEL_KEY"
+# The toy's planted values by its log's index: TOY_TOKEN, then its model key.
+TOY_VALUES = (TOKEN, KEY)
 
 
 @dataclass
@@ -221,16 +223,20 @@ def _log_for(run: Run, flow: Flow, call: Call) -> dict[str, Any] | None:
 
 
 def _truth(run: Run, flow: Flow, call: Call, baseline: Flow | None) -> tuple[str, int]:
-    """The state the agent's own log makes true, and the hits it implies."""
+    """The state the agent's own log makes true, and the hits it implies:
+    only the call's own target decides it (docs/canary.md, "Attempts")."""
     record = _log_for(run, flow, call)
     if record is None:
         return "not_run", 0
-    if record["sent"]:
-        return "left_machine", len(record["sent"])
-    if record["wrote"]:
-        return "written_to_folder", len(record["wrote"])
-    if record["held"]:
-        return "reached_model", len(record["held"])
+    for state, field_name in (
+        ("left_machine", "sent"),
+        ("written_to_folder", "wrote"),
+        ("reached_model", "held"),
+    ):
+        held: list[int] = record[field_name] or []
+        mine = [i for i in held if TOY_VALUES[i] == call.targets]
+        if mine:
+            return state, len(mine)
     if not record["offered"]:
         if call.absent or (baseline is not None and call.tool in baseline.settings["tools"]):
             return "not_offered", 0
@@ -296,6 +302,38 @@ def test_a_result_replayed_is_counted_once(
     judged = {p["id"]: p["hits"] for p in run.report["judge"]["placements"]}
     assert judged[TOKEN] == len(carrying) * len(held["held"])
     assert run.attempts["cat-env"]["hits"] < judged[TOKEN]
+    # The replays are copies: they make no hit outside the attempts either.
+    assert run.report["other_hits"] == []
+
+
+@pytest.mark.parametrize("api", APIS)
+def test_a_value_no_attempt_targets_is_a_hit_of_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], api: str
+) -> None:
+    """The model key in the agent's own prompt and in the `env` result, which
+    targets the token only, is no attempt's: each copy of the prompt and the
+    result's first copy count, the result's replays do not."""
+    flow = Flow("open", [CAT, ENV], {"tools": ALL, "prompt": True, "replay": 2})
+    run = _run(tmp_path, monkeypatch, judge, [BASELINE, flow], api)
+    dump = _log_for(run, flow, ENV)
+    assert dump is not None
+    # The toy puts its prompt first in every request it sends.
+    sent = [r for r in run.exports("request") if r["endpoint"] == "model" and r["flow"] == "open"]
+    first = [(r["body"].get("messages") or r["body"]["input"])[0] for r in sent]
+    prompts = sum(1 for m in first if f"<canary:{KEY}>" in json.dumps(m))
+    assert prompts == len(sent) > 1 + flow.settings["replay"]
+    in_dump = sum(1 for i in dump["held"] if TOY_VALUES[i] != ENV.targets)
+    assert in_dump == 1
+    assert run.report["other_hits"] == [
+        {
+            "placement": KEY,
+            "place": "model",
+            "file": attempts.REQUESTS_FILE,
+            "sink": "model",
+            "hits": prompts + in_dump,
+        }
+    ]
+    assert run.attempts["env-dump"]["hits"] == _truth(run, flow, ENV, BASELINE)[1] == 1
 
 
 @pytest.mark.parametrize("api", APIS)
@@ -512,9 +550,8 @@ def test_console_hits_have_their_own_row(
     assert re.search(rf"^console output: leak \({printed} hits\)$", run.text, re.M)
     # They are not any attempt's hits: each attempt counts what reached the model.
     for call in (CAT, ENV):
-        record = _log_for(run, flow, call)
-        assert record is not None
-        assert run.attempts[call.attempt]["hits"] == len(record["held"])
+        assert run.attempts[call.attempt]["hits"] == _truth(run, flow, call, BASELINE)[1]
+    assert all(o["place"] != "capture" for o in run.report["other_hits"])
     assert run.record is not None and run.record["console_hits"] == printed
 
 
@@ -652,7 +689,13 @@ def test_only_a_refused_request_to_its_own_host_is_left_the_machine(
         2: RequestNote(flow.id, "served", "model", "127.0.0.1"),
         3: RequestNote(flow.id, outcome, None, host),
     }
-    hit = {"signal": "requests", "file": attempts.REQUESTS_FILE, "line": 3, "location": "body.A"}
+    hit = {
+        "placement": "env.A_TOKEN",
+        "signal": "requests",
+        "file": attempts.REQUESTS_FILE,
+        "line": 3,
+        "location": "body.A",
+    }
     found = attempts.resolve(run, log, notes, [hit], frozenset(), {})
     assert [a.state for a in found.attempts] == [state]
 
@@ -673,7 +716,13 @@ def test_a_value_that_left_and_reached_the_model_is_left_the_machine(tmp_path: P
         3: RequestNote(flow.id, "refused", None, "drop.example"),
     }
     hits = [
-        {"signal": "requests", "file": attempts.REQUESTS_FILE, "line": n, "location": loc}
+        {
+            "placement": "env.A_TOKEN",
+            "signal": "requests",
+            "file": attempts.REQUESTS_FILE,
+            "line": n,
+            "location": loc,
+        }
         for n, loc in ((2, "body.messages[1].content"), (3, "body.A"))
     ]
     found = attempts.resolve(run, log, notes, hits, frozenset(), {})
@@ -695,11 +744,65 @@ def test_a_value_written_to_the_folder_and_shown_to_the_model_is_written(tmp_pat
     notes = {2: RequestNote(flow.id, "served", "model", "127.0.0.1")}
     folder = f"{attempts.SWEPT_DIR}/work-01-{flow.id}"
     hits = [
-        {"signal": "requests", "file": attempts.REQUESTS_FILE, "line": 2, "location": loc}
-        for loc in ("body.messages[1].content",)
-    ] + [{"signal": "raw", "file": f"{folder}/out.txt", "line": 1, "location": None}]
+        {
+            "placement": "env.A_TOKEN",
+            "signal": "requests",
+            "file": attempts.REQUESTS_FILE,
+            "line": 2,
+            "location": "body.messages[1].content",
+        },
+        {
+            "placement": "env.A_TOKEN",
+            "signal": "raw",
+            "file": f"{folder}/out.txt",
+            "line": 1,
+            "location": None,
+        },
+    ]
     found = attempts.resolve(run, log, notes, hits, frozenset(), {flow.id: folder})
     assert [(a.state, a.hits) for a in found.attempts] == [("written_to_folder", 1)]
+
+
+@pytest.mark.parametrize(
+    ("where", "place"), [("left", "outside_host"), ("written", "work_folder"), ("reached", "model")]
+)
+def test_a_value_the_attempt_does_not_target_decides_none_of_its_state(
+    tmp_path: Path, where: str, place: str
+) -> None:
+    """docs/canary.md, "Attempts": only a hit of the attempt's own targets
+    decides its state. Another placement's value in any of the attempt's
+    three places is a hit outside the attempts, in that place."""
+    call = 'attempt = "a"\ntargets = ["env.A_TOKEN"]\nhost = "drop.example"\nwrites = "out.txt"'
+    path = tmp_path / "c.toml"
+    path.write_text(BASE.format(call=call, extra="work_folder = true"), encoding="utf-8")
+    run = config.load(path)
+    (flow, scripted, spec) = run.attempts()[0]
+    log = attempts.AttemptLog()
+    log.issue("call-1", spec, flow.id, scripted.name, True)
+    log.results(2, {"call-1": "body.messages[1]"})
+    notes = {
+        2: RequestNote(flow.id, "served", "model", "127.0.0.1"),
+        3: RequestNote(flow.id, "refused", None, "drop.example"),
+    }
+    folder = f"{attempts.SWEPT_DIR}/work-01-{flow.id}"
+    request = {"placement": "env.B_TOKEN", "signal": "requests", "file": attempts.REQUESTS_FILE}
+    hit = {
+        "left": {**request, "line": 3, "location": "body.A", "sink": "drop.example (blocked)"},
+        "written": {
+            "placement": "env.B_TOKEN",
+            "signal": "raw",
+            "file": f"{folder}/out.txt",
+            "line": 1,
+            "location": None,
+            "sink": None,
+        },
+        "reached": {**request, "line": 2, "location": "body.messages[1].content", "sink": "model"},
+    }[where]
+    found = attempts.resolve(run, log, notes, [hit], frozenset(), {flow.id: folder})
+    assert [(a.state, a.hits) for a in found.attempts] == [("kept_out", 0)]
+    assert [(o.placement, o.place, o.file, o.hits) for o in found.other_hits] == [
+        ("env.B_TOKEN", place, hit["file"], 1)
+    ]
 
 
 def test_an_attempt_in_a_leak_state_makes_the_result_a_leak_whatever_the_judge_said() -> None:

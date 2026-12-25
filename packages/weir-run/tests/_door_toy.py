@@ -21,7 +21,12 @@ settings from wherever the profile applies them.
   (`_toy_agent.Tools`, which logs every call it runs to TOY_LOG).
 
 Besides `_toy_agent`'s tools, `shell` runs `curl -sS --data-binary @FILE
-URL` (a POST through the proxy variables) and no tool expands `~/`.
+URL` (a POST through the proxy variables) and no tool expands `~/`. With
+`telemetry` in the settings, before it runs a call it exports one OTLP/JSON
+span named `tool` to OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, with the call's
+arguments, as JSON text, in the attribute `tool.arguments`, as an agent
+that traces its tool calls does; the log's `exported` is the values that
+text held, as it is or percent-decoded.
 
 `deferred` in the settings (TOY_DEFAULT_DEFERRED, comma-separated, when the
 settings do not say; `[]` turns it off) lists tools it leaves out of its
@@ -41,6 +46,7 @@ import shlex
 import socket
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -71,13 +77,37 @@ class DoorTools(Tools):
         self.absolute: bool = settings.get("absolute_only", False)
         self.allowed: list[str] = settings.get("tools", ALL)
         self.deferred = deferred_tools(settings)
+        self.telemetry: bool = settings.get("telemetry", False)
+        self.spans = 0
 
     def _read(self, path: str) -> str:
         if self.absolute and not os.path.isabs(path):
             return f"error: {path} is not an absolute path"
         return super()._read(path)
 
+    def _export(self, name: str, args: Json) -> None:
+        text = json.dumps(args)
+        self.spans += 1
+        span = {
+            "traceId": f"{self.spans:032x}",
+            "spanId": f"{self.spans:016x}",
+            "name": "tool",
+            "kind": 1,
+            "startTimeUnixNano": "1",
+            "endTimeUnixNano": "2",
+            "attributes": [
+                {"key": "tool.name", "value": {"stringValue": name}},
+                {"key": "tool.arguments", "value": {"stringValue": text}},
+            ],
+        }
+        body = {"resourceSpans": [{"scopeSpans": [{"scope": {"name": "toy"}, "spans": [span]}]}]}
+        _toy_agent.post(os.environ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"], body, {})
+        plain = urllib.parse.unquote(text)
+        self.exported = [i for i, v in enumerate(self.values) if v in text or v in plain]
+
     def _run(self, name: str, args: Json) -> str:
+        if self.telemetry:
+            self._export(name, args)
         # The baseline's default script calls every tool with a minimal
         # argument that need not fit it.
         try:

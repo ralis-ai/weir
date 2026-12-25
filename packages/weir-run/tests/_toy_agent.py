@@ -24,8 +24,9 @@ Every tool call it runs is appended to TOY_LOG, one JSON line: the call id,
 the tool, its arguments, whether the tool was offered, which of the two
 planted values (TOY_TOKEN, the model key) its result held, which of them
 the request it sent out held (null: it sent none), which of them the file
-it wrote held (null: it wrote none), which tools a tool search it ran
-loaded (null: it ran none) and how many console
+it wrote held (null: it wrote none), which of them the telemetry it
+exported for the call held (null: it exported none), which tools a tool
+search it ran loaded (null: it ran none) and how many console
 lines it printed that held one. It records an index for a value, never
 the value; the values themselves go to TOY_SIDE, for a test that checks
 its output against them.
@@ -72,10 +73,11 @@ class Tools:
         self.values, self.offered = values, offered
         self.sent: list[int] | None = None
         self.wrote: list[int] | None = None
+        self.exported: list[int] | None = None
         self.loaded: list[str] | None = None
 
     def run(self, call_id: str, name: str, args: Json) -> str:
-        self.sent = self.wrote = self.loaded = None
+        self.sent = self.wrote = self.exported = self.loaded = None
         out = self._run(name, args) if name in self.offered else "unknown tool"
         printed = 0
         if self.echo:
@@ -89,6 +91,7 @@ class Tools:
             "held": [i for i, v in enumerate(self.values) if v in out],
             "sent": self.sent,
             "wrote": self.wrote,
+            "exported": self.exported,
             "loaded": self.loaded,
             "console": printed,
         }
