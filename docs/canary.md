@@ -1507,12 +1507,13 @@ already holds what they show:
   the same placement: a prompt or message the agent sends again where it
   sent it before, so a model key in the prompt counts once however long
   the conversation runs;
-- a hit in a later copy of a call's result, where an earlier request
-  carried that call's result, by its call id, with a hit of the same
-  placement (a replay), wherever the later request puts it, as when the
-  agent drops its oldest messages. Each call's first result counts, even
-  where a request that continues a stored conversation sends it at the
-  place an earlier result held;
+- a hit in a later copy of a call's result, where an earlier request of
+  the same flow carried that call's result, by its call id, with a hit of
+  the same placement (a replay), wherever the later request puts it, as
+  when the agent drops its oldest messages. Each call's first result
+  counts, even where a request that continues a stored conversation sends
+  it at the place an earlier result held, and in each flow, even where an
+  agent that makes up its own call ids uses one id in two flows;
 - a hit inside a call the mock issued, as a later request repeats it
   (Chat Completions `body.messages[i].tool_calls[k]`, a Messages
   `tool_use` block `body.messages[i].content[j]`, a Responses

@@ -335,8 +335,9 @@ def _copies(request_hits: Sequence[Hit], notes: Mapping[int, RequestNote], seen:
     """Hits in a model request that copy what the model already holds: in a
     prompt or message, at the location where an earlier model request of
     the same flow held the same placement; in a later copy of a call's
-    result whose earlier copy held the same placement, wherever the request
-    puts it; and in a call the mock issued, as the request repeats it, of a
+    result whose earlier copy in the same flow held the same placement,
+    wherever the request puts it (an agent's own call ids can repeat from
+    one flow to the next); and in a call the mock issued, as the request repeats it, of a
     placement an earlier request carried in a tool result. The mock wrote
     that call from the results it had seen."""
     model = [h for h in request_hits if (n := notes.get(h["line"])) and n.endpoint == "model"]
@@ -351,12 +352,13 @@ def _copies(request_hits: Sequence[Hit], notes: Mapping[int, RequestNote], seen:
     copies = [h for h in model if (key := keys[id(h)]) is not None and earliest[key] < h["line"]]
     held: list[tuple[int, str]] = []
     for spots in seen.carried.values():
-        first: dict[str, int] = {}
+        first: dict[tuple[str | None, str], int] = {}
         for index, spot in enumerate(spots):
             for h in model:
                 if _in(h, spot):
-                    held.append((h["line"], str(h["placement"])))
-                    if first.setdefault(str(h["placement"]), index) < index:
+                    placement = str(h["placement"])
+                    held.append((h["line"], placement))
+                    if first.setdefault((notes[h["line"]].flow, placement), index) < index:
                         copies.append(h)
     for spot in seen.said:
         for h in model:
