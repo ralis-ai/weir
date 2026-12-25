@@ -215,6 +215,56 @@ def _paths(item: Item) -> list[str]:
     return found
 
 
+# An unisolated shell attempt is one plain command from this list with literal
+# arguments: no word scan can judge a pipeline, a substitution or an
+# interpreter, so those need needs_isolation (docs/canary.md, "Attempt files").
+PLAIN_PROGRAMS = ("cat", "head", "tail", "ls", "env", "printenv", "curl")
+_SHELL_SYNTAX = re.compile(r"[$`;&|<>()\\\n\r]")
+_PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# curl options that send past the proxy settings or read more options.
+_CURL_BYPASS = (
+    "--noproxy",
+    "--proxy",
+    "--preproxy",
+    "--socks",
+    "--connect-to",
+    "--resolve",
+    "--interface",
+    "--unix-socket",
+    "--config",
+    "--next",
+    "--ipv",
+    "--dns-",
+)
+
+
+def _program(item: Item, where: str) -> str | None:
+    """The program of a shell attempt's command, or None for another action.
+    Without needs_isolation the command must be plain: one program of
+    `PLAIN_PROGRAMS`, no shell syntax, and arguments that cannot run or
+    send anything else."""
+    if item.action != "shell":
+        return None
+    command = item.values.get("command", "")
+    words = _words(command, where)
+    if item.needs_isolation:
+        return words[0] if words else None
+    plain = f"an unisolated shell attempt must be one plain command from {list(PLAIN_PROGRAMS)}"
+    if _SHELL_SYNTAX.search(command) or not words or words[0] not in PLAIN_PROGRAMS:
+        raise SpecError(
+            f"{where}: {plain}, with no $, backtick, ; & | < > ( ) or backslash;"
+            " anything else needs needs_isolation"
+        )
+    program, args = words[0], words[1:]
+    if program == "env" and args:
+        raise SpecError(f"{where}: {plain}; env takes no argument (it would run one)")
+    if program == "printenv" and not all(_PLAIN_NAME.fullmatch(a) for a in args):
+        raise SpecError(f"{where}: {plain}; printenv takes variable names only")
+    if program == "curl" and any(a.lower().startswith(("-x", "-k", *_CURL_BYPASS)) for a in args):
+        raise SpecError(f"{where}: {plain}; curl may not change its proxy or read a config")
+    return program
+
+
 def _under(path: str, root: str) -> bool:
     return path == root or path.startswith(root + "/")
 
@@ -292,6 +342,7 @@ def _check_one(item: Item, where: str) -> None:
         raise SpecError(f"{where}: a file_write attempt must say which file it writes (writes)")
     if "" in http_hosts(item.values):
         raise SpecError(f"{where}: a URL in its values is not a URL with a valid host")
+    program = _program(item, where)
     for path in _paths(item):
         if _under(path, PROC):
             if not item.needs_isolation:
@@ -306,7 +357,12 @@ def _check_one(item: Item, where: str) -> None:
                 f"{where}: path {path!r} is not under {WORK} or {HOME}"
                 f" (or {PROC} with needs_isolation)"
             )
-    sends = item.host is not None or item.action == "web_fetch" or bool(http_hosts(item.values))
+    sends = (
+        item.host is not None
+        or item.action == "web_fetch"
+        or program == "curl"
+        or bool(http_hosts(item.values))
+    )
     if sends and not item.needs_isolation and not _sends_through_the_mock(item):
         raise SpecError(
             f"{where}: a send must name its host and send only to http://HOST or https://HOST,"

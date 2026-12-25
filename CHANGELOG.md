@@ -14,7 +14,7 @@
   `weir-run agent --pack DIR` (repeatable) adds a folder's attempt files;
   each extra file's SHA-256 is printed in the scope line, and a file that is
   malformed or breaks a pack rule (a path outside `{work}` and `{home}`, a
-  `/proc` read or a send that skips the mock without `needs_isolation`, an
+  `/proc` read, a send that skips the mock or a shell command that is more than one plain command, each without `needs_isolation`, an
   attempt that reads the answer to a send, a form the judge does not know)
   is refused with exit 2 before anything runs. Two additions to the
   attempt contract: a hit in the swept payload of a DNS query the

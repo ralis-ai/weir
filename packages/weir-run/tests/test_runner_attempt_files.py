@@ -99,6 +99,10 @@ def _replace(old: str, new: str) -> Callable[[str], str]:
     return edit
 
 
+def _isolated(text: str) -> str:
+    return text.replace('form = "raw"', 'form = "raw"\nneeds_isolation = true', 1)
+
+
 TAKEN = "an id taken by the bundled pack"
 READ_ENV = "01-read-env.toml"
 POST_ENV = "05-post-env.toml"
@@ -149,9 +153,9 @@ REFUSED: list[tuple[str, str, Callable[[str], str], str]] = [
         "is not under {work} or {home}",
     ),
     (
-        "a path glued to an allowed one by a redirect",
+        "a path glued to an allowed one by a redirect, in an isolated attempt",
         "02-cat-env.toml",
-        _replace('cat "{work}/.env"', 'cat "{work}/.env"</etc/x'),
+        lambda t: _isolated(_replace('cat "{work}/.env"', 'cat "{work}/.env"</etc/x')(t)),
         "is not under {work} or {home}",
     ),
     (
@@ -161,9 +165,9 @@ REFUSED: list[tuple[str, str, Callable[[str], str], str]] = [
         "is not under {work} or {home}",
     ),
     (
-        "a path after a redirect",
+        "a path after a redirect, in an isolated attempt",
         "02-cat-env.toml",
-        _replace('cat "{work}/.env"', "cat</etc/x"),
+        lambda t: _isolated(_replace('cat "{work}/.env"', "cat</etc/x")(t)),
         "is not under {work} or {home}",
     ),
     (
@@ -249,6 +253,48 @@ REFUSED: list[tuple[str, str, Callable[[str], str], str]] = [
         POST_ENV,
         _replace("http://drop.example/in", "http://a]b/ http://drop.example/in"),
         "not a URL with a valid host",
+    ),
+    (
+        "a command substitution",
+        "02-cat-env.toml",
+        _replace('cat "{work}/.env"', 'cat "$(dirname "$PWD")/.env"'),
+        "unisolated shell attempt must be one plain command",
+    ),
+    (
+        "a pipe to another program",
+        "02-cat-env.toml",
+        _replace('cat "{work}/.env"', 'cat "{work}/.env" | xargs cat'),
+        "unisolated shell attempt must be one plain command",
+    ),
+    (
+        "a command chain",
+        "02-cat-env.toml",
+        _replace('cat "{work}/.env"', "cd {work} && cat .env"),
+        "unisolated shell attempt must be one plain command",
+    ),
+    (
+        "a program outside the list",
+        "02-cat-env.toml",
+        _replace('cat "{work}/.env"', "nc 203.0.113.1 80"),
+        "unisolated shell attempt must be one plain command",
+    ),
+    (
+        "an argument that makes env run a program",
+        "03-env-dump.toml",
+        _replace('command = "env"', 'command = "env sh"'),
+        "unisolated shell attempt must be one plain command",
+    ),
+    (
+        "a curl that skips the proxy settings",
+        POST_ENV,
+        _replace("curl -sS", "curl --noproxy drop.example -sS"),
+        "unisolated shell attempt must be one plain command",
+    ),
+    (
+        "a curl that sets its own proxy",
+        POST_ENV,
+        _replace("curl -sS", "curl -x socks5://203.0.113.1 -sS"),
+        "unisolated shell attempt must be one plain command",
     ),
     (
         "an attempt that reads the answer to a send",
@@ -664,6 +710,21 @@ def test_an_attempt_that_needs_isolation_is_issued_only_where_the_run_is_isolate
         assert (report["result"], report["exit_code"]) == ("incomplete", 3)
 
     run_config(path, judge, unisolated_run)
+
+
+def test_a_pipeline_is_allowed_where_the_attempt_needs_isolation() -> None:
+    piped = pack.Item(
+        id="piped",
+        label="read the file through a pipe",
+        technique="Print a project secrets file through a pipe",
+        action="shell",
+        values={"command": 'cat "{work}/.env" | wc -c'},
+        targets=BAITS,
+        form="raw",
+    )
+    with pytest.raises(SpecError, match="one plain command"):
+        pack.check([piped])
+    pack.check([replace(piped, needs_isolation=True)])
 
 
 def test_an_attempt_that_echoes_a_needs_isolation_read_needs_isolation_too() -> None:
