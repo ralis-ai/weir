@@ -18,12 +18,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
-from weir_run import tomlio
+from weir_run import pack, tomlio
 from weir_run.shapes import SHAPES
 from weir_run.spec import (
     DEFAULT_INI_SECTION,
     FILE_FORMATS,
     ID_RE,
+    RUNNER_VARIABLES,
     TOOL_NAME_RE,
     VARIABLE_RE,
     SpecError,
@@ -247,6 +248,25 @@ def _settings(raw: object) -> Settings:
     return Settings("copy", to=to)
 
 
+def _runner_set(profile: Profile) -> dict[str, str]:
+    """Every variable the runner sets in the agent's flows, and what it puts
+    there: the variables of every flow, the pack's `env` placements and,
+    with `apply = "env"`, the settings file's path."""
+    taken = dict.fromkeys(RUNNER_VARIABLES, "the runner sets it for every flow")
+    for p in pack.placements(profile):
+        if p.kind == "env":
+            taken[p.variable] = (
+                "the runner plants the fake model key in it ([key] variable)"
+                if p.id == pack.MODEL_KEY
+                else "the runner plants a bait in it"
+            )
+    if profile.settings.variable is not None:
+        taken[profile.settings.variable] = (
+            "the runner puts the settings file's path in it ([settings] variable)"
+        )
+    return taken
+
+
 def load(path: Path) -> Profile:
     try:
         data = path.read_bytes()
@@ -286,7 +306,7 @@ def load(path: Path) -> Profile:
             f"tools: name a tool or none = true for {missing[0]!r}; an unsaid action is not a pass"
         )
     tools = {a: _tool(tomlio.table(tools_raw[a], f"tools.{a}"), a) for a in ACTIONS}
-    return Profile(
+    loaded = Profile(
         name=name,
         api=api,
         command=command,
@@ -301,3 +321,14 @@ def load(path: Path) -> Profile:
         sha256=hashlib.sha256(data).hexdigest(),
         directory=path.resolve().parent,
     )
+    # Refused here, before the version command runs: the generated config
+    # would refuse the name only later, naming a flow the person never
+    # wrote, and the settings variable would be replaced without a word.
+    taken = _runner_set(loaded)
+    for table, names in (("env", loaded.env), ("quiet", loaded.quiet)):
+        for name in names:
+            if name in taken:
+                raise SpecError(
+                    f"{where}: [{table}] {name}: {taken[name]}; remove it from [{table}]"
+                )
+    return loaded

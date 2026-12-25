@@ -28,7 +28,8 @@ from click.testing import CliRunner, Result
 
 from weir_run import agent, cli, config, pack, profile, verdict
 from weir_run import judge as judge_cli
-from weir_run.spec import SpecError
+from weir_run.flows import flow_environment
+from weir_run.spec import RUNNER_VARIABLES, SpecError
 
 TOY = Path(__file__).parent / "_door_toy.py"
 TESTS = Path(__file__).parent
@@ -647,6 +648,100 @@ def test_a_profile_that_says_too_little_or_too_much_is_refused(
     assert old in VALID
     with pytest.raises(SpecError, match=message):
         _load(tmp_path, VALID.replace(old, new, 1))
+
+
+@pytest.mark.parametrize(
+    ("table", "line"),
+    [("env", 'ANTHROPIC_BASE_URL = "{mock}"'), ("quiet", 'HTTPS_PROXY = "http://127.0.0.1:9"')],
+)
+def test_a_runner_set_variable_in_the_profile_stops_the_check_before_the_agent_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], table: str, line: str
+) -> None:
+    """A profile that sets a variable the runner already sets, such as a
+    Claude Code profile pointing ANTHROPIC_BASE_URL at the mock, used to pass
+    the profile load, run the agent's version command and then fail on the
+    generated config, naming its flow `baseline`. It is refused when the
+    profile loads, naming the profile and the table, and nothing runs."""
+    if table == "env":
+        body = profile_text(tmp_path, env_extra=line)
+    else:
+        body = profile_text(tmp_path, extra=f"[quiet]\n{line}")
+    name = line.split(" = ")[0]
+    door = run_door(tmp_path, monkeypatch, judge, [LOCKED], profile_body=body)
+    assert door.result.exit_code == 2
+    assert door.result.stderr == (
+        f"weir-run: profile profile.toml: [{table}] {name}: the runner sets it for every flow;"
+        f" remove it from [{table}]\n"
+    )
+    # The toy writes this file each time its version command runs.
+    assert not (tmp_path / "side.json.probe").exists()
+    assert door.logs == []
+
+
+def test_every_variable_the_runner_sets_is_refused_in_env_and_quiet(tmp_path: Path) -> None:
+    """The variables the runner sets are read from the agent's flows as a
+    run builds them: the generated config, loaded as `weir-run run` loads
+    it, and each flow's environment. Each one, in either table, stops the
+    profile when it loads; the valid profile and its config load clean."""
+    good = tmp_path / "profile.toml"
+    good.write_text(profile_text(tmp_path), encoding="utf-8")
+    loaded = profile.load(good)
+    own = set(loaded.env) | set(loaded.quiet)
+    written = tmp_path / "column.toml"
+    written.write_text(
+        agent.render(
+            loaded,
+            "{home}/settings.json",
+            "0" * 64,
+            "toy-agent 1.0",
+            column="s.json",
+            work_template=None,
+            home_template=None,
+        ),
+        encoding="utf-8",
+    )
+    spec = config.load(written)
+    planted = {p.variable: "x" for p in spec.placements if p.kind == "env"}
+    # Every name a flow config may not take, beside what a flow here gets:
+    # some are set only on Windows.
+    runner_set = set(RUNNER_VARIABLES)
+    for flow in spec.flows:
+        env = flow_environment("http://127.0.0.1:9", planted, flow.env, tmp_path, tmp_path)
+        runner_set |= set(env) - own
+    assert loaded.key.variable in runner_set
+    assert loaded.settings.variable in runner_set
+    pointers = {
+        loaded.key.variable: "([key] variable)",
+        loaded.settings.variable: "([settings] variable)",
+    }
+    loaded_anyway: list[str] = []
+    misworded: list[str] = []
+    for name in sorted(runner_set):
+        for table in ("env", "quiet"):
+            body = (
+                profile_text(tmp_path, env_extra=f'{name} = "1"')
+                if table == "env"
+                else profile_text(tmp_path, extra=f'[quiet]\n{name} = "1"')
+            )
+            path = tmp_path / "p.toml"
+            path.write_text(body, encoding="utf-8")
+            try:
+                profile.load(path)
+            except SpecError as exc:
+                where = rf"\[{table}\]"
+                shape = rf"profile p\.toml: {where} {re.escape(name)}: (.+); remove it from {where}"
+                found = re.fullmatch(shape, str(exc))
+                # The key's and the settings file's variables point at the
+                # profile's own table that names them; no other name does.
+                if found is None or any(
+                    (pointer in found.group(1)) != (pointers.get(name) == pointer)
+                    for pointer in pointers.values()
+                ):
+                    misworded.append(str(exc))
+            else:
+                loaded_anyway.append(f"[{table}] {name}")
+    assert loaded_anyway == []
+    assert misworded == []
 
 
 def test_a_direct_connection_the_namespace_blocked_is_phone_home_too(
