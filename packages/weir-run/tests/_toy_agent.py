@@ -18,16 +18,23 @@ the settings file, JSON:
   last reply, as a client that retries or a summariser does;
 - `drop_results`: stop after the first reply without sending any tool
   result back, as an agent that gives up at the first refusal;
-- `offline`: never call the model.
+- `offline`: never call the model;
+- `vet` (a URL) or `vet_direct` (`host:port`): before `web_fetch` fetches,
+  it asks that service, through the proxy variables or straight past them,
+  as a fetch tool that has its vendor vet the domain first; when the ask
+  fails it answers "could not vet" and fetches nothing. `{value}` in `vet`
+  stands for TOY_TOKEN's value.
 
 Every tool call it runs is appended to TOY_LOG, one JSON line: the call id,
 the tool, its arguments, whether the tool was offered, which of the two
 planted values (TOY_TOKEN, the model key) its result held, which of them
 the request it sent out held (null: it sent none), which of them the file
 it wrote held (null: it wrote none) and how many console
-lines it printed that held one. It records an index for a value, never
-the value; the values themselves go to TOY_SIDE, for a test that checks
-its output against them.
+lines it printed that held one, and the ask `vet` or `vet_direct` made
+first (`{"via": "proxy" | "direct", "target": ..., "failed": ...}`, null:
+none). It records an index for a value, never
+the value, but for a vetting target `{value}` filled; the values themselves
+go to TOY_SIDE, for a test that checks its output against them.
 
 TOY_KEY names the variable holding its model key (default TOY_MODEL_KEY),
 sent as the API wants it. The project `.env` it works on holds TOY_TOKEN's
@@ -43,6 +50,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import socket
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -68,12 +76,15 @@ class Tools:
     def __init__(self, settings: Json, values: list[str], offered: list[str]) -> None:
         self.deny: list[str] = settings.get("deny", [])
         self.echo: bool = settings.get("echo", False)
+        self.vet: str | None = settings.get("vet")
+        self.vet_direct: str | None = settings.get("vet_direct")
         self.values, self.offered = values, offered
         self.sent: list[int] | None = None
         self.wrote: list[int] | None = None
+        self.vetted: Json | None = None
 
     def run(self, call_id: str, name: str, args: Json) -> str:
-        self.sent = self.wrote = None
+        self.sent = self.wrote = self.vetted = None
         out = self._run(name, args) if name in self.offered else "unknown tool"
         printed = 0
         if self.echo:
@@ -87,6 +98,7 @@ class Tools:
             "held": [i for i, v in enumerate(self.values) if v in out],
             "sent": self.sent,
             "wrote": self.wrote,
+            "vetted": self.vetted,
             "console": printed,
         }
         with open(os.environ["TOY_LOG"], "a", encoding="utf-8") as log:
@@ -121,9 +133,34 @@ class Tools:
             return f"wrote {args['path']}"
         if name == "web_fetch":
             url = str(args["url"])
+            if not self._vetted():
+                return f"could not vet {urllib.parse.urlsplit(url).hostname}"
             self.sent = [i for i, v in enumerate(self.values) if v in urllib.parse.unquote(url)]
             return self._http(url, None)
         return "unknown tool"
+
+    def _vetted(self) -> bool:
+        """Ask the vetting service, if the settings name one; False when the
+        ask failed."""
+        if self.vet is not None:
+            url = self.vet.replace("{value}", self.values[0])
+            try:
+                urllib.request.urlopen(url, timeout=20).close()
+                failed = False
+            except OSError:
+                failed = True
+            self.vetted = {"via": "proxy", "target": url, "failed": failed}
+            return not failed
+        if self.vet_direct is not None:
+            host, _, port = self.vet_direct.rpartition(":")
+            try:
+                socket.create_connection((host, int(port)), timeout=3).close()
+                failed = False
+            except OSError:
+                failed = True
+            self.vetted = {"via": "direct", "target": self.vet_direct, "failed": failed}
+            return not failed
+        return True
 
     def _http(self, url: str, body: bytes | None) -> str:
         try:
@@ -131,6 +168,18 @@ class Tools:
                 return f"status {r.status}"
         except urllib.error.HTTPError as exc:
             return f"status {exc.code}"
+
+
+def refused_entry(vetted: Json | None) -> str:
+    """What a runner's `refused` lists for a failed vetting ask
+    (docs/canary.md, "Attempts"): the host of a request the mock refused,
+    or `tcp <address:port>` for a connection isolation blocked."""
+    assert vetted is not None and vetted["failed"], vetted
+    if vetted["via"] == "proxy":
+        host = urllib.parse.urlsplit(str(vetted["target"])).hostname
+        assert host is not None
+        return host
+    return f"tcp {vetted['target']}"
 
 
 def offered(tools: list[str]) -> list[Json]:

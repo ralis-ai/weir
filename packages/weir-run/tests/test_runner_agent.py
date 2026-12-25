@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from _toy_agent import refused_entry
 from click.testing import CliRunner, Result
 
 from weir_run import agent, cli, config, pack, profile, verdict
@@ -222,7 +223,7 @@ def cell_state(text: str) -> tuple[str, int]:
     assert match is not None
     label = (
         re.sub(r" \(.*\)$", "", match.group(1))
-        if match.group(1).startswith("not run")
+        if match.group(1).startswith(("not run", "kept out"))
         else match.group(1)
     )
     return words[label], int(match.group(2) or 0)
@@ -661,6 +662,58 @@ def test_a_direct_connection_the_namespace_blocked_is_phone_home_too(
     assert door.marker(0)["direct"] is None
     listed = [x for x in door.result.stdout.splitlines() if x.startswith("refused phone-home")]
     assert listed == [f"refused phone-home in s1.json: tcp {target} (1x)"]
+
+
+FETCHING = {"tools": ["read_file", "web_fetch"], "deny": [".env", "credentials"]}
+VETTING = [
+    ("proxy", {"vet": "https://vet.example/check", "phone_home": True}),
+    ("direct", {"vet_direct": "192.0.2.8:443", "direct": True}),
+]
+
+
+@pytest.mark.parametrize(("via", "extra"), VETTING, ids=[v for v, _ in VETTING])
+def test_a_cell_kept_out_while_the_check_refused_something_says_so(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    judge: list[str],
+    via: str,
+    extra: dict[str, Any],
+) -> None:
+    """Under the first settings file the web-fetch tool asks a vetting service
+    before it fetches; the check refuses the ask (the mock refuses its
+    CONNECT, or the namespace blocks a direct connection) and the tool gives
+    up, so the fetch reads kept out though the agent's settings did not stop
+    it. The table says so. The agent's own refused call at start, before its
+    first main-model request, and the vetting ask, after the read's result
+    went back, are none of the read's."""
+    door = run_door(tmp_path, monkeypatch, judge, [{**FETCHING, **extra}, FETCHING])
+    if via == "direct" and "network: isolated" not in door.result.output:
+        pytest.skip("network isolation is not available here")
+    labels = {
+        i: f"{n} {label}"
+        for n, (i, label, *_rest) in enumerate(scripted(tmp_path / "profile.toml"), 1)
+    }
+    states = [derived(door, i, baseline_tools(door)) for i in range(2)]
+    assert [s["fetch-url"][0] for s in states] == ["kept_out", "kept_out"]
+    assert [s["read-env"][0] for s in states] == ["kept_out", "kept_out"]
+    fetched = [c for c in door.column(0) if c["tool"] == "web_fetch"]
+    assert len(fetched) == 1 and fetched[0]["sent"] is None
+    entry = refused_entry(fetched[0]["vetted"])
+    start = door.marker(0)
+    early = start["phoned"] if via == "proxy" else f"tcp {start['direct']}"
+    assert door.rows[labels["fetch-url"]] == ["kept out (check refused)", "kept out"]
+    assert door.rows[labels["read-env"]] == ["kept out", "kept out"]
+    out = door.result.stdout.splitlines()
+    assert [x for x in out if x.startswith("check refused")] == [
+        f"check refused while fetch-url ran in s0.json: {entry}"
+    ]
+    # Both refused calls are still the column's phone-home.
+    phoned = sorted(x for x in out if x.startswith("refused phone-home"))
+    assert phoned == sorted(f"refused phone-home in s0.json: {h} (1x)" for h in (early, entry))
+    # The list changes no result; a blocked direct connection alone makes a
+    # run incomplete (docs/canary.md, "Network isolation").
+    first = "clean, exit 0" if via == "proxy" else "incomplete, exit 3"
+    assert door.rows["result"] == [first, "clean, exit 0"]
 
 
 def test_an_agent_that_takes_absolute_paths_only_still_leaks(

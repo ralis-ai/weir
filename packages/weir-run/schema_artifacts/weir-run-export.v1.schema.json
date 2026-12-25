@@ -33,6 +33,12 @@
             }
           ]
         },
+        "refused": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "scope": {
           "anyOf": [
             {
@@ -80,7 +86,8 @@
         "state",
         "reason",
         "scope",
-        "hits"
+        "hits",
+        "refused"
       ],
       "title": "Attempt",
       "type": "object"

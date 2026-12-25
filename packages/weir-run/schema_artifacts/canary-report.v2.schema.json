@@ -2,7 +2,7 @@
   "$defs": {
     "Attempt": {
       "additionalProperties": false,
-      "description": "One attempt as the run's JSON report prints it. `hits` are the\n    judge's hits in the one place its state names, counted at the first\n    request that carried the result; `reason` is set for `not_run` only\n    and `scope` for `not_offered` only.",
+      "description": "One attempt as the run's JSON report prints it. `hits` are the\n    judge's hits in the one place its state names, counted at the first\n    request that carried the result; `reason` is set for `not_run` only\n    and `scope` for `not_offered` only. `refused`, for `kept_out` only, is\n    what the check refused in the flow while the call ran, sorted.",
       "properties": {
         "flow": {
           "pattern": "^[A-Za-z0-9._:#/-]{1,128}$",
@@ -29,6 +29,12 @@
               "type": "null"
             }
           ]
+        },
+        "refused": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "scope": {
           "anyOf": [
@@ -73,7 +79,8 @@
         "state",
         "reason",
         "scope",
-        "hits"
+        "hits",
+        "refused"
       ],
       "title": "Attempt",
       "type": "object"

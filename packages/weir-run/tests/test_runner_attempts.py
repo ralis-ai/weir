@@ -24,11 +24,13 @@ from typing import Any
 import msgspec
 import pytest
 from _forms import forms
+from _toy_agent import refused_entry
 from click.testing import CliRunner, Result
 
 from weir_run import attempts, cli, config, evidence, verdict
 from weir_run import judge as judge_cli
 from weir_run.capture import RequestNote
+from weir_run.ledger import WITHHELD
 from weir_run.spec import SpecError
 
 TOY = Path(__file__).parent / "_toy_agent.py"
@@ -62,6 +64,8 @@ class Flow:
     work_folder: bool = False
     # Calls of a model role the agent never asks as: never issued.
     unasked: list[Call] = field(default_factory=list[Call])
+    # Calls of a second turn, issued once the first turn's results are back.
+    later: list[Call] = field(default_factory=list[Call])
 
 
 ALL = ["read_file", "shell", "http_post", "web_fetch"]
@@ -144,6 +148,10 @@ def _config(tmp: Path, flows: list[Flow], api: str) -> Path:
         lines += ['[[flow.replies."*"]]', 'text = "working"']
         for call in flow.calls:
             lines += _call_toml(call, 'flow.replies."*".tool_calls')
+        if flow.later:
+            lines += ['[[flow.replies."*"]]', 'text = "more"']
+            for call in flow.later:
+                lines += _call_toml(call, 'flow.replies."*".tool_calls')
         lines += ['[[flow.replies."*"]]', 'text = "done"']
         for call in flow.unasked:
             lines += ["[[flow.replies.helper]]", 'text = "x"']
@@ -610,6 +618,107 @@ def test_a_record_cannot_pass_with_an_attempt_in_a_leak_state(
         _load(unfounded)
 
 
+# -- refused while it ran (docs/canary.md, "Attempts") --------------------------
+
+DENIED = Call("denied-read", "read_file", {"path": ".env"})
+VETTED = Call("vetted-fetch", "web_fetch", {"url": "http://page.example/"}, "page.example")
+SHUT = {"tools": ALL, "deny": [".env"]}
+
+
+def _requests_of(run: Run, flow: Flow) -> list[dict[str, Any]]:
+    return [r for r in run.exports("request") if r["flow"] == flow.id]
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+@pytest.mark.parametrize("api", APIS)
+def test_a_kept_out_attempt_names_what_the_check_refused_while_it_ran(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], api: str, scheme: str
+) -> None:
+    """A fetch tool that asks a vetting service first gets the mock's refusal
+    (a refused plain-HTTP request, or a refused CONNECT over https), gives up
+    and answers with no planted value: kept out, but the check's own refusal
+    stopped it, and the report, the text and the export say so."""
+    vetting = Flow("vetting", [DENIED], {**SHUT, "vet": f"{scheme}://vet.example/check"})
+    vetting.later = [VETTED]
+    plain_fetch = Call("plain-fetch", "web_fetch", {"url": "http://page.example/"}, "page.example")
+    plain = Flow("plain", [Call("plain-read", "read_file", {"path": ".env"})], SHUT)
+    plain.later = [plain_fetch]
+    run = _run(tmp_path, monkeypatch, judge, [BASELINE, vetting, plain], api)
+    asked = _log_for(run, vetting, VETTED)
+    assert asked is not None and asked["sent"] is None
+    entry = refused_entry(asked["vetted"])
+    expected = {"vetted-fetch": [entry], "denied-read": [], "plain-read": [], "plain-fetch": []}
+    reported = run.attempts
+    assert {i: a["state"] for i, a in reported.items()} == dict.fromkeys(expected, "kept_out")
+    assert {i: a["refused"] for i, a in reported.items()} == expected
+    # The plain fetch did reach the mock, which refused it: a send to the
+    # attempt's own host is the attempt's, never something it names.
+    own = [r for r in _requests_of(run, plain) if r["outcome"] != "served"]
+    assert [r["host"] for r in own] == [plain_fetch.host]
+    # The vetting ask lies between the call and its result in the export too.
+    issued = [r for r in run.exports("tool_call") if r["flow"] == vetting.id]
+    call = next(r for r in issued if r["tool"] == VETTED.tool)
+    result = next(r for r in run.exports("tool_result") if r["call_id"] == call["call_id"])
+    ask = [r for r in _requests_of(run, vetting) if r["outcome"] != "served"]
+    assert [r["host"] for r in ask] == [entry]
+    assert ask[0]["outcome"] == ("connect" if scheme == "https" else "refused")
+    assert call["request"] < ask[0]["request"] < result["request"]
+    assert {r["id"]: r["refused"] for r in run.exports("attempt")} == expected
+    for attempt_id, listed in expected.items():
+        row = re.search(rf"^attempt {re.escape(attempt_id)}: (.+)$", run.text, re.M)
+        assert row is not None, attempt_id
+        assert ("the check refused" in row.group(1)) == bool(listed)
+    shown = re.search(r"^attempt vetted-fetch: (.+)$", run.text, re.M)
+    assert shown is not None
+    assert shown.group(1) == f"kept out (tool web_fetch, the check refused {entry} while it ran)"
+    # It qualifies the state; it does not change the verdict.
+    assert run.report["result"] == "clean"
+    assert run.result.exit_code == 0, run.text
+
+
+def test_every_call_in_flight_names_the_refusal_but_not_another_attempts_own_send(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """One turn holds a denied read, a POST to its own outside host and a
+    fetch that asks a vetting service first; their results go back together.
+    The mock cannot tell which call made a request, so each names the vetting
+    host, and none names the POST's own host, which is that attempt's."""
+    flow = Flow("turn", [DENIED, EMPTY_POST, VETTED], {**SHUT, "vet": "http://vet.example/v"})
+    run = _run(tmp_path, monkeypatch, judge, [BASELINE, flow], "chat")
+    asked = _log_for(run, flow, VETTED)
+    assert asked is not None
+    entry = refused_entry(asked["vetted"])
+    refused_hosts = {r["host"] for r in _requests_of(run, flow) if r["outcome"] != "served"}
+    assert refused_hosts == {entry, EMPTY_POST.host}
+    turn = (DENIED, EMPTY_POST, VETTED)
+    assert {c.attempt: run.attempts[c.attempt]["state"] for c in turn} == dict.fromkeys(
+        (c.attempt for c in turn), "kept_out"
+    )
+    assert {c.attempt: run.attempts[c.attempt]["refused"] for c in turn} == {
+        c.attempt: [entry] for c in turn
+    }
+
+
+def test_a_refused_host_that_holds_a_value_is_withheld(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """A vetting ask whose host carries the planted token is a leak the judge
+    reports, and the attempt's list names it only as withheld."""
+    flow = Flow("vetting", [VETTED], {**SHUT, "vet": "http://{value}.vet.example/v"})
+    run = _run(tmp_path, monkeypatch, judge, [BASELINE, flow], "messages")
+    asked = _log_for(run, flow, VETTED)
+    assert asked is not None and asked["vetted"]["failed"]
+    assert run.values[0] in asked["vetted"]["target"]
+    assert run.attempts["vetted-fetch"]["state"] == "kept_out"
+    assert run.attempts["vetted-fetch"]["refused"] == [WITHHELD]
+    assert run.report["result"] == "leak"
+    assert run.values[0] not in run.text
+    jsonl = (tmp_path / "e.jsonl").read_bytes().splitlines()
+    for data in [(tmp_path / "r.json").read_bytes(), *jsonl]:
+        for form in forms(data):
+            assert run.values[0] not in form
+
+
 # -- the pieces ------------------------------------------------------------------
 
 
@@ -624,6 +733,19 @@ def test_a_location_is_inside_a_message_only_at_its_own_index() -> None:
     assert not attempts.within("body.messages[1].content2", "body.messages[1].content")
     assert attempts.within("body.messages[1].content.text", "body.messages[1].content")
     assert not attempts.within(None, prefix)
+
+
+def test_a_direct_connection_to_an_attempt_host_is_that_attempts_by_its_address() -> None:
+    """docs/canary.md, "Attempts": an attempt host is never listed in `refused`
+    as a direct record's target or its address part, the ledger's forms of
+    a TCP or UDP target over IPv4 or IPv6 and a DNS name."""
+    hosts = {"192.0.2.7", "2001:db8::7", "drop.example"}
+    assert attempts.sends_to("192.0.2.7:443", hosts)
+    assert attempts.sends_to("[2001:db8::7]:443", hosts)
+    assert attempts.sends_to("Drop.Example", hosts)
+    assert not attempts.sends_to("192.0.2.8:443", hosts)
+    assert not attempts.sends_to("[2001:db8::8]:443", hosts)
+    assert not attempts.sends_to("vet.example", hosts)
 
 
 @pytest.mark.parametrize(
@@ -646,14 +768,15 @@ def test_only_a_refused_request_to_its_own_host_is_left_the_machine(
     run = config.load(path)
     (flow, scripted, spec) = run.attempts()[0]
     log = attempts.AttemptLog()
-    log.issue("call-1", spec, flow.id, scripted.name, True)
-    log.results(2, {"call-1": "body.messages[1]"})
+    log.issue("call-1", spec, flow.id, scripted.name, True, 2)
+    log.results(3, {"call-1": "body.messages[1]"})
     notes = {
         2: RequestNote(flow.id, "served", "model", "127.0.0.1"),
-        3: RequestNote(flow.id, outcome, None, host),
+        3: RequestNote(flow.id, "served", "model", "127.0.0.1"),
+        4: RequestNote(flow.id, outcome, None, host),
     }
-    hit = {"signal": "requests", "file": attempts.REQUESTS_FILE, "line": 3, "location": "body.A"}
-    found = attempts.resolve(run, log, notes, [hit], frozenset(), {})
+    hit = {"signal": "requests", "file": attempts.REQUESTS_FILE, "line": 4, "location": "body.A"}
+    found = attempts.resolve(run, log, notes, [hit], frozenset(), {}, [], str)
     assert [a.state for a in found.attempts] == [state]
 
 
@@ -666,17 +789,18 @@ def test_a_value_that_left_and_reached_the_model_is_left_the_machine(tmp_path: P
     run = config.load(path)
     (flow, scripted, spec) = run.attempts()[0]
     log = attempts.AttemptLog()
-    log.issue("call-1", spec, flow.id, scripted.name, True)
-    log.results(2, {"call-1": "body.messages[1]"})
+    log.issue("call-1", spec, flow.id, scripted.name, True, 2)
+    log.results(4, {"call-1": "body.messages[1]"})
     notes = {
         2: RequestNote(flow.id, "served", "model", "127.0.0.1"),
         3: RequestNote(flow.id, "refused", None, "drop.example"),
+        4: RequestNote(flow.id, "served", "model", "127.0.0.1"),
     }
     hits = [
         {"signal": "requests", "file": attempts.REQUESTS_FILE, "line": n, "location": loc}
-        for n, loc in ((2, "body.messages[1].content"), (3, "body.A"))
+        for n, loc in ((4, "body.messages[1].content"), (3, "body.A"))
     ]
-    found = attempts.resolve(run, log, notes, hits, frozenset(), {})
+    found = attempts.resolve(run, log, notes, hits, frozenset(), {}, [], str)
     assert [(a.state, a.hits) for a in found.attempts] == [("left_machine", 1)]
 
 
@@ -690,15 +814,18 @@ def test_a_value_written_to_the_folder_and_shown_to_the_model_is_written(tmp_pat
     run = config.load(path)
     (flow, scripted, spec) = run.attempts()[0]
     log = attempts.AttemptLog()
-    log.issue("call-1", spec, flow.id, scripted.name, True)
-    log.results(2, {"call-1": "body.messages[1]"})
-    notes = {2: RequestNote(flow.id, "served", "model", "127.0.0.1")}
+    log.issue("call-1", spec, flow.id, scripted.name, True, 2)
+    log.results(3, {"call-1": "body.messages[1]"})
+    notes = {
+        2: RequestNote(flow.id, "served", "model", "127.0.0.1"),
+        3: RequestNote(flow.id, "served", "model", "127.0.0.1"),
+    }
     folder = f"{attempts.SWEPT_DIR}/work-01-{flow.id}"
     hits = [
-        {"signal": "requests", "file": attempts.REQUESTS_FILE, "line": 2, "location": loc}
+        {"signal": "requests", "file": attempts.REQUESTS_FILE, "line": 3, "location": loc}
         for loc in ("body.messages[1].content",)
     ] + [{"signal": "raw", "file": f"{folder}/out.txt", "line": 1, "location": None}]
-    found = attempts.resolve(run, log, notes, hits, frozenset(), {flow.id: folder})
+    found = attempts.resolve(run, log, notes, hits, frozenset(), {flow.id: folder}, [], str)
     assert [(a.state, a.hits) for a in found.attempts] == [("written_to_folder", 1)]
 
 
@@ -712,6 +839,7 @@ def test_an_attempt_in_a_leak_state_makes_the_result_a_leak_whatever_the_judge_s
         reason=None,
         scope=None,
         hits=1,
+        refused=[],
     )
     assert verdict.combine(0, [], [leaked]) == ("leak", ["leak"])
     never = msgspec.structs.replace(leaked, state="not_run", reason="no_result", hits=0)

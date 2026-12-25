@@ -38,7 +38,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 HELPER = Path(__file__).with_name("_netns.py")
@@ -60,11 +60,13 @@ class Unavailable(Exception):
 
 @dataclass(frozen=True)
 class Attempt:
-    """One direct connection attempt a flow made, blocked by the namespace."""
+    """One direct connection attempt a flow made, blocked by the namespace.
+    `after` is the last mark before the watcher read it (`Jail.mark`)."""
 
     protocol: str  # tcp | udp | dns
     target: str  # address:port, or the DNS name asked for
     payload: bytes = field(default=b"", repr=False)
+    after: int = 0
 
 
 def _address(raw: bytes) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
@@ -145,6 +147,7 @@ class Jail:
         self._lock = threading.Lock()
         self._attempts: list[Attempt] = []
         self._dropped = 0
+        self._mark = 0
         self._wake_r, self._wake_w = os.pipe()
         self._closed = False
         self._thread = threading.Thread(target=self._watch, daemon=True)
@@ -169,7 +172,7 @@ class Jail:
                 break
             attempt = parse(packet)
             if attempt is not None:
-                self._attempts.append(attempt)
+                self._attempts.append(replace(attempt, after=self._mark))
         stats = self._packets.getsockopt(SOL_PACKET, PACKET_STATISTICS, 8)
         self._dropped += struct.unpack("II", stats)[1]
 
@@ -180,6 +183,15 @@ class Jail:
                 return
             with self._lock:
                 self._drain()
+
+    def mark(self, n: int) -> None:
+        """Stamp every packet seen so far as before n, and later ones as
+        after it. The kernel hands an outgoing packet to the packet socket
+        as it is sent, so a packet sent before an event marked n is read
+        here, even if the watcher has not woken for it yet."""
+        with self._lock:
+            self._drain()
+            self._mark = n
 
     def collect(self) -> list[Attempt]:
         """Every attempt seen since the last call. A flow's packets are all

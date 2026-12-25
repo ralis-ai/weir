@@ -3,6 +3,23 @@
 ## [Unreleased]
 
 ### Added
+- **Say what the check refused while a kept-out call ran** (`weir-run`). A
+  tool that asks another service before it acts, such as a web-fetch tool
+  that first has the domain vetted, gets the mock's refusal and may give
+  up, so its attempt read `kept out` though the settings under test may not
+  be what stopped it. A `kept_out` attempt now lists in `refused` the host
+  of each request and `CONNECT` the mock refused, and each direct
+  connection isolation blocked, in its flow after the model request whose
+  reply issued the call and before the one that first carried its result,
+  apart from any attempt's own host. Isolation reads its packets before
+  each request is recorded, so a direct connection is placed among the
+  requests. The text row reads `kept out (tool web_fetch, the check refused
+  vet.example while it ran)`, `weir-run agent` prints `kept out (check
+  refused)` and a `check refused while ... ran in ...` line under the
+  column's scope line, and the JSON report and the capture export carry
+  the list, keeping `canary-report/2` and `weir-run-export/1`. States and
+  results do not change. Schemas are regenerated
+  ([docs/canary.md](docs/canary.md#attempts)).
 - **A toy coding agent and `weir-run agent --demo`** (`weir-run`). The wheel
   now holds a toy coding agent: a standard-library Messages loop with a
   file-read tool and a shell tool, gated by a small JSON policy file, with

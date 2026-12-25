@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -49,7 +50,16 @@ def safe_name(text: str) -> str:
 
 
 class Capture:
-    def __init__(self, root: Path, *, keep: bool = False) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        keep: bool = False,
+        before_line: Callable[[int], None] | None = None,
+    ) -> None:
+        """`before_line(n)` runs before the request capture's line n is
+        written, under the capture's lock, so whatever it orders against
+        the lines sees them one at a time and in order."""
         self.root = root
         self.otlp = root / "otlp"
         self.swept = root / "swept"
@@ -65,14 +75,18 @@ class Capture:
         # The request capture's lines written so far, the header the first,
         # and each request's line by number, as the judge reports a hit.
         self._written = 0
+        self._before_line = before_line
         self.notes: dict[int, RequestNote] = {}
         self._write_request({"schema": REQUESTS_SCHEMA})
 
     def _write_request(self, record: dict[str, object]) -> int:
         """Append one line; returns its 1-based line number."""
         line = json.dumps(record, ensure_ascii=False, separators=(", ", ": ")).encode()
-        with self._lock, self.requests.open("ab") as f:
-            f.write(line + b"\n")
+        with self._lock:
+            if self._before_line is not None:
+                self._before_line(self._written + 1)
+            with self.requests.open("ab") as f:
+                f.write(line + b"\n")
             self._written += 1
             return self._written
 

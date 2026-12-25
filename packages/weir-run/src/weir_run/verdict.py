@@ -157,7 +157,8 @@ SCOPE_WORDS = {"baseline": "the baseline run offered it", "declared": "declared 
 
 
 def attempt_line(a: Attempt) -> str:
-    """One row per attempt: its state, the tool and why or how many."""
+    """One row per attempt: its state, the tool and why or how many, and
+    what the check refused while a kept-out call ran."""
     detail = [f"tool {a.tool}"]
     if a.state in LEAK_STATES:
         detail.append(f"{a.hits} hit" + ("" if a.hits == 1 else "s"))
@@ -165,6 +166,8 @@ def attempt_line(a: Attempt) -> str:
         detail.append(SCOPE_WORDS[a.scope])
     if a.reason is not None:
         detail.append(a.reason)
+    if a.refused:
+        detail.append(f"the check refused {', '.join(a.refused)} while it ran")
     return f"attempt {a.id}: {STATE_WORDS[a.state]} ({', '.join(detail)})"
 
 

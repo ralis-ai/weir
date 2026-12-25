@@ -24,6 +24,7 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Any, TextIO, cast
 
+from weir_run import attempts as attempt_states
 from weir_run import config, isolation, pack, verdict
 from weir_run.check import CheckRun
 from weir_run.flows import PYTHON_TOKEN, flow_environment
@@ -366,7 +367,7 @@ def run_column(
         for (flow_id, protocol, target), n in sorted(run.direct.items()):
             if flow_id != AGENT:
                 continue
-            if target.lower().rsplit(":", 1)[0] not in hosts and target.lower() not in hosts:
+            if not attempt_states.sends_to(target, hosts):
                 refused[f"{protocol} {run.safe(target, host=True)}"] = n
         return Column(
             column.name,
@@ -400,7 +401,20 @@ def cell(attempt: dict[str, Any] | None) -> str:
         text += f" ({attempt['reason']})"
     elif attempt["hits"]:
         text += f" ({attempt['hits']})"
+    elif attempt["refused"]:
+        text += " (check refused)"
     return text
+
+
+def check_refused(column: Column) -> list[str]:
+    """What the check refused while each kept-out call ran, in pack order."""
+    out: list[str] = []
+    for item in pack.PACK:
+        for a in column.attempts:
+            if a["id"] == item.id and a["refused"]:
+                refused = ", ".join(a["refused"])
+                out.append(f"check refused while {item.id} ran in {column.name}: {refused}")
+    return out
 
 
 def table(columns: Sequence[Column]) -> list[str]:
@@ -485,6 +499,8 @@ def run_agent(
     out.write("\n")
     for c in done:
         out.write(scope(c, version_text) + "\n")
+        for line in check_refused(c):
+            out.write(line + "\n")
         for host, n in c.refused.items():
             out.write(f"refused phone-home in {c.name}: {host} ({n}x)\n")
     return worst([c.code for c in done])

@@ -124,6 +124,7 @@ class Attempt(_Record, tag="attempt"):
     reason: Literal["not_issued", "no_result", "tool_unknown"] | None
     scope: Literal["baseline", "declared"] | None
     hits: int
+    refused: list[str]
 
 
 type Line = (

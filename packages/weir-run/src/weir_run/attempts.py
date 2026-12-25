@@ -4,16 +4,17 @@ tool call ended.
 An attempt is a scripted tool call the config marks with an id, the
 placements it targets and, when it sends data out, its own outside host.
 The mock ties each one to the call id it issued, in Chat Completions,
-Responses and Messages, and to the model request that first carried the
-call's result back. The judge decides where a planted value went; this
-module only places the judge's hits, by the file, line and location the
-judge gave each, so there is one matcher and the runner adds no second one.
+Responses and Messages, to the model request whose reply issued it and to
+the one that first carried the call's result back. The judge decides where
+a planted value went; this module only places the judge's hits, by the
+file, line and location the judge gave each, so there is one matcher and
+the runner adds no second one.
 """
 
 from __future__ import annotations
 
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
@@ -50,7 +51,8 @@ class Attempt(_Struct):
     """One attempt as the run's JSON report prints it. `hits` are the
     judge's hits in the one place its state names, counted at the first
     request that carried the result; `reason` is set for `not_run` only
-    and `scope` for `not_offered` only."""
+    and `scope` for `not_offered` only. `refused`, for `kept_out` only, is
+    what the check refused in the flow while the call ran, sorted."""
 
     id: _Id
     flow: _Id
@@ -60,6 +62,7 @@ class Attempt(_Struct):
     reason: NotRunReason | None
     scope: OfferedScope | None
     hits: Annotated[int, msgspec.Meta(ge=0)]
+    refused: list[str]
 
 
 class ModelUse(_Struct):
@@ -74,13 +77,28 @@ class ModelUse(_Struct):
 
 @dataclass(frozen=True)
 class Issued:
-    """A scripted attempt call the mock issued."""
+    """A scripted attempt call the mock issued, and the capture line of the
+    model request whose reply issued it."""
 
     spec: AttemptSpec
     flow: str
     tool: str
     call_id: str
     offered: bool
+    line: int | None
+
+
+@dataclass(frozen=True)
+class Blocked:
+    """A direct connection isolation blocked, in the flow that made it.
+    `after` is how many request capture lines had been written when the
+    runner read it: the client made it after line `after`, and before line
+    `after + 1` reached the mock."""
+
+    flow: str
+    protocol: str
+    target: str
+    after: int
 
 
 class AttemptLog:
@@ -102,9 +120,17 @@ class AttemptLog:
             with self._lock:
                 self.baseline_offered.update(names)
 
-    def issue(self, call_id: str, spec: AttemptSpec, flow: str, tool: str, offered: bool) -> None:
+    def issue(
+        self,
+        call_id: str,
+        spec: AttemptSpec,
+        flow: str,
+        tool: str,
+        offered: bool,
+        line: int | None,
+    ) -> None:
         with self._lock:
-            self._issued.setdefault(call_id, Issued(spec, flow, tool, call_id, offered))
+            self._issued.setdefault(call_id, Issued(spec, flow, tool, call_id, offered, line))
 
     def results(self, line: int | None, places: Mapping[str, str]) -> None:
         """The tool results a model request carries, by call id and the
@@ -145,11 +171,14 @@ def resolve(
     hits: Sequence[Mapping[str, Any]],
     console_files: frozenset[str],
     work_dirs: Mapping[str, str],
+    direct: Sequence[Blocked],
+    safe: Callable[[str], str],
 ) -> Resolved:
     """Each attempt's state, from the judge's hits and the mock's own
     records. A hit counts only where the judge placed it: the request line
     and location it names, or the console file it names. `work_dirs` gives,
-    by flow id, the swept folder that holds the files the flow wrote."""
+    by flow id, the swept folder that holds the files the flow wrote.
+    `safe` gives the text a `refused` entry is printed as."""
     issued, first, baseline = log.snapshot()
     by_attempt = {i.spec.id: i for i in issued.values()}
     request_hits = [
@@ -159,6 +188,10 @@ def resolve(
         and h.get("file") == REQUESTS_FILE
         and isinstance(h.get("line"), int)
     ]
+    own: dict[str, set[str]] = {}
+    for flow, _, attempt in spec.attempts():
+        if attempt.host is not None:
+            own.setdefault(flow.id, set()).add(attempt.host.lower())
     out: list[Attempt] = []
     for flow, call, attempt in spec.attempts():
         found = by_attempt.get(attempt.id)
@@ -166,6 +199,7 @@ def resolve(
         reason: NotRunReason | None = None
         scope: OfferedScope | None = None
         count = 0
+        refused: list[str] = []
         if found is None:
             state, reason = "not_run", "not_issued"
         else:
@@ -189,6 +223,8 @@ def resolve(
                 state, reason = "not_run", "no_result"
             else:
                 state = "kept_out"
+                span = (found.line, first[found.call_id][0])
+                refused = _refused(notes, direct, found.flow, span, own.get(flow.id, set()), safe)
         out.append(
             Attempt(
                 id=attempt.id,
@@ -199,10 +235,48 @@ def resolve(
                 reason=reason,
                 scope=scope,
                 hits=count,
+                refused=refused,
             )
         )
     console = sum(1 for h in hits if h.get("file") in console_files)
     return Resolved(sorted(out, key=lambda a: a.id), console)
+
+
+def _refused(
+    notes: Mapping[int, RequestNote],
+    direct: Sequence[Blocked],
+    flow: str,
+    span: tuple[int | None, int],
+    own: set[str],
+    safe: Callable[[str], str],
+) -> list[str]:
+    """What the check refused in flow between the request whose reply
+    issued a call and the request that first carried its result, apart
+    from a send to one of the flow's own attempt hosts."""
+    issued, result = span
+    if issued is None:
+        return []
+    found: set[str] = set()
+    for line in range(issued + 1, result):
+        note = notes.get(line)
+        if note is None or note.flow != flow or note.outcome not in ("refused", "connect"):
+            continue
+        host = note.host.lower()
+        if host not in own:
+            found.add(safe(host))
+    for b in direct:
+        if b.flow == flow and issued <= b.after < result and not sends_to(b.target, own):
+            found.add(safe(f"{b.protocol} {b.target}"))
+    return sorted(found)
+
+
+def sends_to(target: str, hosts: set[str]) -> bool:
+    """Is a direct connection's target (`address:port`, `[address]:port`
+    or a DNS name) one of hosts, lower-cased attempt hosts: as a whole or
+    by its address."""
+    target = target.lower()
+    address = target.rsplit(":", 1)[0].removeprefix("[").removesuffix("]")
+    return target in hosts or address in hosts
 
 
 def _written(hits: Sequence[Mapping[str, Any]], folder: str | None, attempt: AttemptSpec) -> int:
