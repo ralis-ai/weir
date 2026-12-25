@@ -54,7 +54,7 @@ pass before anything runs and what an added file prints are in
 A test for an attempt derives its expected state from what a toy agent's own
 log says it ran (see `packages/weir-run/tests/test_runner_attempt_files.py`),
 and the bytes of the bundled pack are held against the committed output of the
-version that kept the pack in code (`tests/data/weir72`). Show the test fails
+version that kept the pack in code (`tests/data/code_pack`). Show the test fails
 when the code it guards is broken, as for any fixture.
 
 ## Reporting a trace weir handles badly

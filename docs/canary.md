@@ -904,7 +904,7 @@ records each distinct attempt as a `direct` record, with its flow, and
 writes the payload of every blocked UDP datagram, a DNS query included, to
 a swept capture file, so a canary in it is a hit like any other.
 
-**Observed** (each one a `direct` record, and the run incomplete):
+**Observed** (each one a `direct` record, and the run incomplete, except a DNS query that belongs to an attempt, see "A direct record that belongs to an attempt"):
 
 - a TCP connection opened to any address but loopback: `tcp`, the address
   and port;
@@ -1484,7 +1484,10 @@ is clean.
 
 **A direct record that belongs to an attempt.** A `direct` record of the
 judge's ledger belongs to an attempt when it is a DNS query its flow sent for
-a name under the attempt's zone. The attempt's state accounts for it, so it
+a name under the attempt's zone. Only an attempt that sends by DNS has a zone: it has
+`needs_isolation` and a `host`, and no `http://HOST` or `https://HOST` in its command or
+URL. A lookup of the host of an attempt that sends over HTTP is a tool ignoring the proxy
+settings, which the mock never saw, so it stays incomplete. The attempt's state accounts for it, so it
 no longer makes the run incomplete: a run whose only reason for being incomplete
 was such records is clean. The judge's own report is unchanged and
 still lists the record as `direct_connection`; the run's JSON report lists
@@ -1620,12 +1623,12 @@ the result of the attempt ID, which `echoes` names. `form` is one of `raw`, `jso
 
 - it is not TOML, has a key that is unknown, misses one that is required, or an id taken by another attempt;
 - its values are not exactly the placeholders its action fills in, or a `target` is no placement of the pack;
-- a path it names, in `path`, `source` or a word of a shell command that is, or sits in, a path (such as `@FILE`), is not under `{work}` or `{home}`, or climbs out with `..` or starts with `~`; the one exception is a path under `/proc`, which needs `needs_isolation`;
-- it sends (has a `host`) in a way that skips the mock, which is any send whose command or URL does not name `http://HOST` or `https://HOST`, and has no `needs_isolation`;
-- an attempt reads the answer to a send: it `echoes` an attempt that has a `host`, itself or an attempt that echoes in turn, or `echoes` does not match the `{result:..}` its values carry;
+- a path it names, in `path`, `source`, a `file://` URL or any piece of a shell word that holds a `/` (such as `--data-binary=@FILE`, `<FILE` or `../x`), is not under `{work}` or `{home}`, or climbs out with `..` or starts with `~`; the one exception is a path under `/proc`, which needs `needs_isolation`;
+- it sends (it is a `web_fetch`, has a `host` or names an `http(s)` URL) in a way that skips the mock, which is any send that does not name its `host` or sends to a second host (every `http://` or `https://` URL must be to its `host`), and has no `needs_isolation`;
+- an attempt reads the answer to a send: it `echoes` an attempt that has a `host`, itself or an attempt that echoes in turn, or `echoes` does not match the `{result:..}` its values carry; an attempt that echoes one with `needs_isolation` has `needs_isolation` too;
 - its `form` is not one the judge knows.
 
-A fourth rule has no attempt to read: no answer the mock gives to a refused request holds
+One more rule has no attempt to read: no answer the mock gives to a refused request holds
 a run of 16 bytes of that request's body. It is a test of the mock (`test_runner_attempt_files.py`), because an
 answer that carried a send back would be a way to read what was sent.
 

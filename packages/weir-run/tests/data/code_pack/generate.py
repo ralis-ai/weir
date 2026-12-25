@@ -1,13 +1,14 @@
-"""Writes the committed WEIR-72 reference: what `weir-run agent` produced for
-the toy agent under the pack as it stood when the pack was a Python tuple
-(`pack.py` at commit eecb355). Run once from that commit; the files beside
-this script are its output and are never edited by hand:
+"""Writes the committed reference: what `weir-run agent` produced for the toy
+agent under the pack as it stood when the pack was a Python tuple (`pack.py`
+at commit eecb355). It ran once, with this script and `tests/_code_pack.py`
+copied into that commit's tree, and cannot run on a later tree, which holds
+no Python pack. The files beside it are its output, never edited by hand:
 
-    uv run python packages/weir-run/tests/data/weir72/generate.py
+    uv run python packages/weir-run/tests/data/code_pack/generate.py
 
 For each model API it keeps the printed table and each column's generated
 config and record, with the run's own paths, profile hash and version
-written as the tokens `tests/_weir72.py` names.
+written as the tokens `tests/_code_pack.py` names.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ HERE = Path(__file__).resolve().parent
 TESTS = HERE.parent.parent
 sys.path.insert(0, str(TESTS))
 
-from _weir72 import normalize  # noqa: E402
+from _code_pack import normalize  # noqa: E402
 from test_runner_agent import APIS, LOCKED, OPEN, profile_text, run_door  # noqa: E402
 
 from weir_run.judge import resolve  # noqa: E402

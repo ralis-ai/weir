@@ -711,7 +711,9 @@ failed name lookup) instead of hanging, and the runner sees the attempt:
 | a UDP datagram sent to any address but loopback | `udp`, the address and port |
 | a DNS query sent to any address, loopback included | `dns`, the name asked for |
 
-Each distinct attempt makes the run incomplete, as
+Each distinct attempt makes the run incomplete, unless it is a DNS query
+that belongs to an attempt (a query for a name under the zone of an
+attempt that sends by DNS, sent by that attempt's flow), as
 `incomplete: direct_connection <flow>=<protocol>:<target>`: isolation
 stopped it, but what it would have sent was never seen. The runner's
 output lists them as `network: blocked direct ...` lines. A blocked

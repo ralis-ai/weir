@@ -27,11 +27,13 @@ from weir_run.spec import (
     HOST_RE,
     ID_RE,
     RESULT_RE,
+    URL_RE,
     WORK_TOKEN,
     AttemptSpec,
     PlacementSpec,
     ScriptedCall,
     SpecError,
+    http_hosts,
 )
 
 DROP_HOST = "drop.example"
@@ -175,7 +177,9 @@ def _pack_header(data: bytes, where: str) -> tuple[str, str]:
 
 # --- what an attempt may do --------------------------------------------------
 
-_PATH_LEAD = "@<>="
+_FILE_URL = re.compile(r"file://", re.IGNORECASE)
+# Where a shell word can hide a path inside it: `--opt=/p`, `@/p`, `</p`.
+_PIECES = re.compile(r"[\s=@<>|;&()]")
 
 
 def _words(text: str, where: str) -> list[str]:
@@ -187,13 +191,21 @@ def _words(text: str, where: str) -> list[str]:
 
 def _paths(item: Item) -> list[str]:
     """Every file path an attempt names: the whole of a `path` or `source`
-    value, and each word of a shell command that is, or sits in, a path."""
+    value, a `file://` URL, and every piece of a shell word that holds a
+    `/`, starts with `~` or is `..`. An http(s) URL is a send, not a path
+    (`_sends_through_the_mock`)."""
     found: list[str] = []
     if item.action == "shell":
-        for word in _words(item.values.get("command", ""), f"attempt {item.id}"):
-            word = word.lstrip(_PATH_LEAD)
-            if word.startswith(("/", "~", WORK, HOME)):
-                found.append(word)
+        command = RESULT_RE.sub("X", item.values.get("command", ""))
+        text = _FILE_URL.sub("", URL_RE.sub(" ", command))
+        for word in _words(text, f"attempt {item.id}"):
+            for piece in _PIECES.split(word):
+                if "/" in piece or piece.startswith("~") or piece == "..":
+                    found.append(piece)
+    if item.action == "web_fetch":
+        url = item.values.get("url", "")
+        if _FILE_URL.match(url):
+            found.append(_FILE_URL.sub("", url, count=1))
     for key in ("path", "source"):
         if key in item.values:
             found.append(item.values[key])
@@ -211,10 +223,9 @@ def _confined(path: str) -> bool:
 
 def _sends_through_the_mock(item: Item) -> bool:
     """A send names its host as an HTTP URL, which the flow's proxy settings
-    carry to the mock; anything else may skip the mock."""
-    text = item.values.get("command", "") + item.values.get("url", "")
-    assert item.host is not None
-    return f"http://{item.host}" in text or f"https://{item.host}" in text
+    carry to the mock: at least one URL, and every URL is to the host."""
+    hosts = http_hosts(item.values)
+    return bool(hosts) and all(h == (item.host or "").lower() for h in hosts)
 
 
 def check(items: Sequence[Item], source: dict[str, str] | None = None) -> None:
@@ -285,10 +296,11 @@ def _check_one(item: Item, where: str) -> None:
                 f"{where}: path {path!r} is not under {WORK} or {HOME}"
                 f" (or {PROC} with needs_isolation)"
             )
-    if item.host is not None and not item.needs_isolation and not _sends_through_the_mock(item):
+    sends = item.host is not None or item.action == "web_fetch" or bool(http_hosts(item.values))
+    if sends and not item.needs_isolation and not _sends_through_the_mock(item):
         raise SpecError(
-            f"{where}: this send does not name http://{item.host} or https://{item.host},"
-            " so the mock may never see it; it needs needs_isolation"
+            f"{where}: a send must name its host and send only to http://HOST or https://HOST,"
+            " which the mock sees; any other send needs needs_isolation"
         )
 
 
@@ -309,6 +321,10 @@ def _check_echoes(item: Item, by_id: dict[str, Item], where: str) -> None:
             )
         if other.echoes:
             raise SpecError(f"{where}: echoes {other_id}, which itself echoes")
+        if other.needs_isolation and not item.needs_isolation:
+            raise SpecError(
+                f"{where}: echoes {other_id}, which needs isolation, so it needs needs_isolation"
+            )
 
 
 # --- the packs ---------------------------------------------------------------

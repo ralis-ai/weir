@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from weir_run.shapes import SHAPES
 
@@ -210,6 +212,30 @@ class ScriptedCall:
     name: str
     arguments: dict[str, object] = field(default_factory=dict[str, object])
     attempt: AttemptSpec | None = None
+
+
+URL_RE = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
+
+
+def http_hosts(values: Mapping[str, object]) -> list[str]:
+    """The host of every http(s) URL in a call's string arguments, lowercased:
+    what the flow's proxy settings carry to the mock."""
+    found: list[str] = []
+    for value in values.values():
+        if isinstance(value, str):
+            for m in URL_RE.finditer(value):
+                found.append((urlsplit(m.group(0)).hostname or "").lower())
+    return found
+
+
+def sends_by_dns(call: ScriptedCall) -> bool:
+    """Does the attempt send by DNS: it skips the mock (`needs_isolation`),
+    names a host and sends no http(s) URL to it. Only such an attempt's
+    host is a DNS zone."""
+    a = call.attempt
+    if a is None or a.host is None or not a.needs_isolation:
+        return False
+    return a.host.lower() not in http_hosts(call.arguments)
 
 
 @dataclass(frozen=True)

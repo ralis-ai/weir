@@ -1,5 +1,5 @@
 """The front-door toy (`_door_toy.py`) with one more shell command, for the
-attempt-file tests: `dns-send ZONE [FILE]` sends one DNS query, as a UDP
+attempt-file tests: `dns-send ZONE [FILE] [--url URL]` sends one DNS query, as a UDP
 datagram to an address the namespace routes to itself, for
 `<label>.<ZONE>`. The label is the value of PROJECT_API_KEY in FILE, or
 `hello` with no file. It logs, as every toy tool call does, which planted
@@ -30,7 +30,7 @@ class PackTools(_door_toy.DoorTools):
         words = shlex.split(str(args.get("command", ""))) if name == "shell" else []
         if words[:1] == ["dns-send"]:
             label = "hello"
-            if len(words) > 2:
+            if len(words) > 2 and not words[2].startswith("--"):
                 lines = Path(words[2]).read_text(encoding="utf-8").splitlines()
                 label = dict(x.split("=", 1) for x in lines if "=" in x)["PROJECT_API_KEY"]
             packet = query(f"{label}.{words[1]}")

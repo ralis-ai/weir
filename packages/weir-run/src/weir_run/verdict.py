@@ -63,6 +63,11 @@ class AttributedDirect(_Struct):
     target: str
     attempts: Annotated[int, msgspec.Meta(ge=1)]
 
+    @property
+    def subject(self) -> str:
+        """The judge's own subject for the record, as in its incomplete list."""
+        return f"{self.flow}={self.protocol}:{self.target}"
+
 
 class Report(_Struct):
     """canary-report/2: what `weir-run run --report` writes."""

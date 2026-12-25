@@ -22,7 +22,7 @@ import msgspec
 from weir_run.capture import RequestNote
 from weir_run.judge import REQUESTS_FILE as REQUESTS_FILE
 from weir_run.judge import SWEPT_DIR as SWEPT_DIR
-from weir_run.spec import ID_RE, TOOL_NAME_RE, AttemptSpec, RunSpec
+from weir_run.spec import ID_RE, TOOL_NAME_RE, AttemptSpec, RunSpec, ScriptedCall, sends_by_dns
 
 State = Literal[
     "reached_model",
@@ -187,7 +187,7 @@ def resolve(
             state, reason = "not_run", "needs_isolation" if attempt.id in withheld else "not_issued"
         else:
             left = _left(request_hits, notes, attempt, found) + _queried(
-                hits, direct_files, attempt, found
+                hits, direct_files, call, found
             )
             model = _reached(request_hits, notes, first.get(found.call_id))
             wrote = _written(hits, work_dirs.get(flow.id), attempt)
@@ -255,10 +255,15 @@ def _left(
     return count
 
 
-def owns(attempt: AttemptSpec, flow: str, record_flow: str, protocol: str, target: str) -> bool:
+def owns(call: ScriptedCall, flow: str, record_flow: str, protocol: str, target: str) -> bool:
     """Does a direct record belong to the attempt: a DNS query its own flow
-    sent for a name under its zone, the host or any name below it."""
-    if attempt.host is None or protocol != "dns" or record_flow != flow:
+    sent for a name under its zone, the host or any name below it. Only an
+    attempt that sends by DNS has a zone: a lookup of the host of one that
+    sends over HTTP is a tool ignoring the proxy, never seen by the mock."""
+    attempt = call.attempt
+    if attempt is None or attempt.host is None or not sends_by_dns(call):
+        return False
+    if protocol != "dns" or record_flow != flow:
         return False
     zone, name = attempt.host.lower().rstrip("."), target.lower().rstrip(".")
     return name == zone or name.endswith("." + zone)
@@ -267,7 +272,7 @@ def owns(attempt: AttemptSpec, flow: str, record_flow: str, protocol: str, targe
 def _queried(
     hits: Sequence[Mapping[str, Any]],
     direct_files: Mapping[str, tuple[str, str, str]],
-    attempt: AttemptSpec,
+    call: ScriptedCall,
     found: Issued,
 ) -> int:
     """Hits in the swept payload of a DNS query the attempt's flow sent for
@@ -276,7 +281,7 @@ def _queried(
     count = 0
     for h in hits:
         record = direct_files.get(str(h.get("file")))
-        if record is not None and owns(attempt, found.flow, record[0], record[1], record[2]):
+        if record is not None and owns(call, found.flow, record[0], record[1], record[2]):
             count += 1
     return count
 

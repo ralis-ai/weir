@@ -237,15 +237,17 @@ def run_record(
             for r, n in sorted(unmediated.items())
         ]
         # A direct record an attempt accounts for is no reason of its own.
+        # The report names the judge's own subjects, so the same entries go.
         owned = doc.get("attributed_direct", [])
+        subjects = {f"{d['flow']}={d['protocol']}:{d['target']}" for d in owned}
         reasons = Counter(
             r if r in RUN_REASONS else "judge_other"
-            for r in (str(i["reason"]) for i in judged["incomplete"])
+            for r in (
+                str(i["reason"])
+                for i in judged["incomplete"]
+                if not (i["reason"] == "direct_connection" and i["subject"] in subjects)
+            )
         )
-        if owned:
-            reasons["direct_connection"] -= len(owned)
-            if reasons["direct_connection"] <= 0:
-                del reasons["direct_connection"]
         attempts = [
             {k: a[k] for k in ("id", "state", "reason", "scope", "hits")}
             for a in doc.get("attempts", [])

@@ -293,7 +293,7 @@ class CheckRun:
         unmediated = self.unmediated()
         resolved = self._resolve(as_json)
         self.resolved = resolved
-        owned = self._owned()
+        owned = self._owned(as_json)
         judge_code = self._without_owned(judged.code, as_json, owned)
         result, findings = verdict.combine(judge_code, unmediated, resolved.attempts)
         code = verdict.EXIT_CODES[result]
@@ -320,20 +320,24 @@ class CheckRun:
             self.json_verdict = judge_cli.Verdict(code, data, as_json.stderr)
         return self.verdict
 
-    def _owned(self) -> list[verdict.AttributedDirect]:
-        """The direct records that belong to an attempt (docs/canary.md,
-        "Attempts"): a DNS query its flow sent for a name under its zone."""
+    def _owned(self, as_json: judge_cli.Verdict | None) -> list[verdict.AttributedDirect]:
+        """The judge's direct records that belong to an attempt (docs/canary.md,
+        "Attempts"): a DNS query its flow sent for a name under its zone.
+        Decided once, from the entries the judge reports (its own display of
+        a target), so what the run drops is what the report lists."""
+        if as_json is None or as_json.code not in verdict.JUDGE_RESULTS:
+            return []
         out: list[verdict.AttributedDirect] = []
-        for (flow_id, protocol, target), count in sorted(self.direct.items()):
-            for flow, _call, attempt in self.spec.attempts():
-                if attempt_states.owns(attempt, flow.id, flow_id, protocol, target):
+        for d in json.loads(as_json.stdout)["network"]["direct"]:
+            for flow, call, attempt in self.spec.attempts():
+                if attempt_states.owns(call, flow.id, d["flow"], d["protocol"], d["target"]):
                     out.append(
                         verdict.AttributedDirect(
                             attempt=attempt.id,
-                            flow=flow_id,
+                            flow=d["flow"],
                             protocol="dns",
-                            target=self.safe(target, host=True),
-                            attempts=count,
+                            target=d["target"],
+                            attempts=d["attempts"],
                         )
                     )
                     break
@@ -341,10 +345,10 @@ class CheckRun:
 
     @staticmethod
     def _incomplete_line(owned: verdict.AttributedDirect) -> str:
-        return f"incomplete: direct_connection {owned.flow}={owned.protocol}:{owned.target}"
+        return f"incomplete: direct_connection {owned.subject}"
 
+    @staticmethod
     def _without_owned(
-        self,
         code: int,
         as_json: judge_cli.Verdict | None,
         owned: Sequence[verdict.AttributedDirect],
@@ -353,11 +357,10 @@ class CheckRun:
         for are not counted: incomplete (3) with no other reason is clean."""
         if code != 3 or not owned or as_json is None:
             return code
-        subjects = {f"{d.flow}={d.protocol}:{d.target}" for d in owned}
-        report = json.loads(as_json.stdout)
+        subjects = {d.subject for d in owned}
         rest = [
             i
-            for i in report["incomplete"]
+            for i in json.loads(as_json.stdout)["incomplete"]
             if not (i["reason"] == "direct_connection" and i["subject"] in subjects)
         ]
         return 3 if rest else 0
