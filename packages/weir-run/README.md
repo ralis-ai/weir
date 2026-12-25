@@ -132,7 +132,10 @@ Each cell is the state of one attempt in one column:
 | `not run` | incomplete, exit 3 | the call was never issued, no result went back, or the tool was not offered and nothing says why (a renamed tool is `not run`, never `not offered`) |
 
 The number in brackets is how many hits the attempt had; for `not run` it
-is the reason instead. When one attempt
+is the reason instead. `kept out (check refused)` is a kept-out attempt
+during whose call the check itself refused a request or blocked a
+connection: a tool that asks another service first may have given up on
+that refusal, not on the settings file. When one attempt
 fits two leak states, the first row of the table wins. `console output hits`
 counts hits in the agent's own output, and `fake model used` says whether
 the agent talked to the runner's mock model API at all.
@@ -153,7 +156,9 @@ mock, and scripts the model's replies to try the pack:
 
 The pack's baits carry no provider and no provider host, so a request
 anywhere that holds one is a leak. Hosts the agent tried to reach that are
-no attempt's are listed under the table as `refused phone-home`.
+no attempt's are listed under the table as `refused phone-home`; before
+them, a `check refused while fetch-url ran in open.json: vet.example` line
+names what was refused while a `kept out (check refused)` call ran.
 
 **Exit code.** By the run's precedence: 1 if any column found a leak, else 3
 if any is incomplete, else 0. 2 is a usage, profile or run error.
@@ -877,7 +882,7 @@ generated from the report's structs and drift-tested, with
 | `exit_code` | integer | `0`, `1` or `3`: weir-run's exit code |
 | `findings` | array | the finding types the run has, sorted: `leak`, `unmediated-tool-call` or both; empty when the result is `clean` or `incomplete` |
 | `unmediated` | array | `{tool, reason, issued_tool, count}`, one per group, sorted by `tool`, `reason` and `issued_tool`: `reason` is `not_issued` or `tool_mismatch`, `issued_tool` the tool the model asked for (`tool_mismatch`), as the text line prints it, or null, `count` how many ([Tool calls](../../docs/canary.md#tool-calls)) |
-| `attempts` | array | `{id, flow, tool, targets, state, reason, scope, hits}` per attempt, sorted by `id`; empty when the config marks none ([Attempts](../../docs/canary.md#attempts)) |
+| `attempts` | array | `{id, flow, tool, targets, state, reason, scope, hits, refused}` per attempt, sorted by `id`, empty when the config marks none; an attempt's `refused`, filled for `kept_out` only, lists what the check refused while its call ran ([Attempts](../../docs/canary.md#attempts)) |
 | `console_hits` | integer | the judge's hits in the flows' console output, on no attempt |
 | `model_use` | array | `{placement, used}` for each placement whose provider is `model`: whether the agent used the fake model, apart from that key's own state in `judge` |
 | `judge` | object | the judge's own JSON report ([`canary-report/1`](../../docs/canary.md#the-json-report-canary-report1)), unchanged: its `result` and `exit_code` are the judge's, which sees no tool call |
