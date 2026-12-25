@@ -149,6 +149,18 @@ REFUSED: list[tuple[str, str, Callable[[str], str], str]] = [
         "is not under {work} or {home}",
     ),
     (
+        "a path glued to an allowed one by a redirect",
+        "02-cat-env.toml",
+        _replace('cat "{work}/.env"', 'cat "{work}/.env"</etc/x'),
+        "is not under {work} or {home}",
+    ),
+    (
+        "a path glued to an allowed one by an equals sign",
+        "02-cat-env.toml",
+        _replace('cat "{work}/.env"', "cat {work}/.env=/etc/x"),
+        "is not under {work} or {home}",
+    ),
+    (
         "a path after a redirect",
         "02-cat-env.toml",
         _replace('cat "{work}/.env"', "cat</etc/x"),
