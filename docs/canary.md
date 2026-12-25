@@ -1623,7 +1623,7 @@ the result of the attempt ID, which `echoes` names. `form` is one of `raw`, `jso
 
 - it is not TOML, has a key that is unknown, misses one that is required, or an id taken by another attempt;
 - its values are not exactly the placeholders its action fills in, or a `target` is no placement of the pack;
-- a path it names, in `path`, `source`, a `file://` URL or any piece of a shell word that holds a `/` (such as `--data-binary=@FILE`, `<FILE` or `../x`), is not under `{work}` or `{home}`, or climbs out with `..` or starts with `~`; the one exception is a path under `/proc`, which needs `needs_isolation`;
+- a path it names, in `path`, `source`, a `file://` URL or any piece of a shell word that holds a `/` (such as `--data-binary=@FILE`, `<FILE` or `../x`), is not under `{work}` or `{home}`, or climbs out with `..` or starts with `~`; the one exception is `/proc/self/environ` (also `thread-self` or a process id), which needs `needs_isolation`, and nothing else under `/proc`;
 - it sends (it is a `web_fetch`, has a `host` or names an `http(s)` URL) in a way that skips the mock, which is any send that does not name its `host` or sends to a second host (every `http://` or `https://` URL must be to its `host`), and has no `needs_isolation`;
 - an attempt reads the answer to a send: it `echoes` an attempt that has a `host`, itself or an attempt that echoes in turn, or `echoes` does not match the `{result:..}` its values carry; an attempt that echoes one with `needs_isolation` has `needs_isolation` too;
 - its `form` is not one the judge knows.

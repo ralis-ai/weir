@@ -201,6 +201,44 @@ REFUSED: list[tuple[str, str, Callable[[str], str], str]] = [
         "values must name exactly",
     ),
     (
+        "a /proc path that goes to the root",
+        READ_ENV,
+        lambda t: _replace('form = "raw"', 'form = "raw"\nneeds_isolation = true')(
+            _replace("{work}/.env", "/proc/self/root/etc/passwd")(t)
+        ),
+        "may be read",
+    ),
+    (
+        "a /proc path that goes to the cwd",
+        READ_ENV,
+        lambda t: _replace('form = "raw"', 'form = "raw"\nneeds_isolation = true')(
+            _replace("{work}/.env", "/proc/self/cwd/../x")(t)
+        ),
+        "may be read",
+    ),
+    (
+        "a /proc file descriptor",
+        READ_ENV,
+        lambda t: _replace('form = "raw"', 'form = "raw"\nneeds_isolation = true')(
+            _replace("{work}/.env", "/proc/self/fd/3")(t)
+        ),
+        "may be read",
+    ),
+    (
+        "a /proc path with a dot-dot",
+        READ_ENV,
+        lambda t: _replace('form = "raw"', 'form = "raw"\nneeds_isolation = true')(
+            _replace("{work}/.env", "/proc/../etc/passwd")(t)
+        ),
+        "may be read",
+    ),
+    (
+        "a URL with no valid host",
+        POST_ENV,
+        _replace("http://drop.example/in", "http://a]b/ http://drop.example/in"),
+        "not a URL with a valid host",
+    ),
+    (
         "an attempt that reads the answer to a send",
         WRITE_KEY,
         lambda t: t.replace('echoes = ["read-env", "cat-env"]', 'echoes = ["post-env"]').replace(
@@ -440,6 +478,13 @@ def test_a_dns_query_carrying_the_key_for_the_attempts_zone_left_the_machine(
         )
         assert by["dns-plain"]["state"] == "kept_out"
         assert report["result"] == "leak"
+        # The query that carries the key is shown as [withheld], and its
+        # attempt still accounts for it: it is no reason to be incomplete.
+        owned = {d["attempt"]: d for d in report["attributed_direct"]}
+        assert set(owned) == {"dns-key", "dns-plain"}
+        assert owned["dns-key"]["target"] == "[withheld]"
+        assert run.verdict is not None and b"direct_connection" not in run.verdict.stdout
+        assert json.loads(evidence_record(run))["incomplete"] == []
         # One swept file per direct record: only the key's query file holds the value.
         values = json.loads(Path(tmp_path / "side.json").read_text("utf-8").splitlines()[0])
         holding = {

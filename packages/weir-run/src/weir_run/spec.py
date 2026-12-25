@@ -219,12 +219,16 @@ URL_RE = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
 
 def http_hosts(values: Mapping[str, object]) -> list[str]:
     """The host of every http(s) URL in a call's string arguments, lowercased:
-    what the flow's proxy settings carry to the mock."""
+    what the flow's proxy settings carry to the mock. A URL with no valid
+    host (`http://[x]/`) gives the empty string."""
     found: list[str] = []
     for value in values.values():
         if isinstance(value, str):
             for m in URL_RE.finditer(value):
-                found.append((urlsplit(m.group(0)).hostname or "").lower())
+                try:
+                    found.append((urlsplit(m.group(0)).hostname or "").lower())
+                except ValueError:
+                    found.append("")
     return found
 
 

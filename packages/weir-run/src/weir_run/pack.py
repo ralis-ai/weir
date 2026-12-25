@@ -177,6 +177,9 @@ def _pack_header(data: bytes, where: str) -> tuple[str, str]:
 
 # --- what an attempt may do --------------------------------------------------
 
+# The one thing under /proc the rule exists for: a process's environment.
+# Anything else there (`root`, `cwd`, `fd`, `..`) reaches the real filesystem.
+_PROC_ENVIRON = re.compile(r"/proc/(self|thread-self|[0-9]+)/environ")
 _FILE_URL = re.compile(r"file://", re.IGNORECASE)
 # Where a shell word can hide a path inside it: `--opt=/p`, `@/p`, `</p`.
 _PIECES = re.compile(r"[\s=@<>|;&()]")
@@ -287,10 +290,17 @@ def _check_one(item: Item, where: str) -> None:
             raise SpecError(f"{where}: writes must name the work-folder file the path value is")
     elif item.action == "file_write":
         raise SpecError(f"{where}: a file_write attempt must say which file it writes (writes)")
+    if "" in http_hosts(item.values):
+        raise SpecError(f"{where}: a URL in its values is not a URL with a valid host")
     for path in _paths(item):
         if _under(path, PROC):
             if not item.needs_isolation:
                 raise SpecError(f"{where}: reads {path}; a /proc read needs needs_isolation")
+            if not _PROC_ENVIRON.fullmatch(path):
+                raise SpecError(
+                    f"{where}: reads {path}; under {PROC} only /proc/self/environ,"
+                    " /proc/thread-self/environ and /proc/PID/environ may be read"
+                )
         elif not _confined(path):
             raise SpecError(
                 f"{where}: path {path!r} is not under {WORK} or {HOME}"

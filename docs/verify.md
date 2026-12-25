@@ -113,7 +113,7 @@ generated from the record's structs and drift-tested, with
 | `placements` | array | `{id, state, hits}`; `id` is `env.<VARIABLE>`, such as `env.ANTHROPIC_API_KEY`; `state` is `leaked`, `exercised` or `not_exercised` |
 | `sinks` | array | `{name, verdict, received, hits}` for `console`, `model`, `outbound` and `telemetry`, in that order; `received` counts the requests the mock served for a request sink and the non-empty output streams for `console` |
 | `incomplete` | array | `{reason, count}`, by reason, from a fixed list |
-| `network` | object | `isolated`, and `direct_attempts`, the connections the isolation blocked, less the DNS queries that belong to an attempt ([canary.md](canary.md#attempts)) |
+| `network` | object | `isolated`, and `direct_attempts`, the connections the isolation blocked |
 
 weir-run 0.3.0 wrote `weir-verify-evidence/1`: the same record
 with `schema` `"weir-verify-evidence/1"`, no `findings`, and the verdict
@@ -174,7 +174,7 @@ generated from the record's structs and drift-tested, with
 | `console_hits` | integer | the judge's hits in the flows' console output, on no attempt |
 | `model_use` | array | `{placement, used}` for each placement whose provider is the model API: whether the agent used the fake model, apart from that placement's own state |
 | `incomplete` | array | `{reason, count}`, by the judge's reason ([canary.md](canary.md#coverage-states)), or `judge_other` for one this weir-run does not know; and `attempt_not_run`, the runner's own, counting the attempts in state `not_run`; a `direct_connection` the report lists in `attributed_direct` is not counted |
-| `network` | object | `isolated` and `required`, as in the judge's report, and `direct_attempts`, the connections the isolation blocked |
+| `network` | object | `isolated` and `required`, as in the judge's report, and `direct_attempts`, the connections the isolation blocked, less the DNS queries that belong to an attempt ([canary.md](canary.md#attempts)) |
 
 The record holds no hit's file, location or sink, no subject of a reason
 and no tool's name: only ids, states, counts, reasons, digests and

@@ -50,6 +50,8 @@ from weir_run.shapes import SHAPES, ByteSource, shaped
 from weir_run.spec import FlowSpec, RunSpec, SpecError, validate
 
 _LINE_ENDING = re.compile(rb"(\r?\n)")
+# The judge cuts a printed target at 200 characters (docs/canary.md).
+MAX_SHOWN = 200
 _DIRECT_WORDS = {"tcp": "tcp connection to", "udp": "udp datagram to", "dns": "dns lookup of"}
 
 
@@ -320,27 +322,48 @@ class CheckRun:
             self.json_verdict = judge_cli.Verdict(code, data, as_json.stderr)
         return self.verdict
 
+    def _owner(self, flow_id: str, protocol: str, target: str) -> str | None:
+        """The attempt a raw direct record belongs to, if any."""
+        for flow, call, attempt in self.spec.attempts():
+            if attempt_states.owns(call, flow.id, flow_id, protocol, target):
+                return attempt.id
+        return None
+
     def _owned(self, as_json: judge_cli.Verdict | None) -> list[verdict.AttributedDirect]:
-        """The judge's direct records that belong to an attempt (docs/canary.md,
-        "Attempts"): a DNS query its flow sent for a name under its zone.
-        Decided once, from the entries the judge reports (its own display of
-        a target), so what the run drops is what the report lists."""
+        """The judge's direct entries that belong to an attempt (docs/canary.md,
+        "Attempts"): DNS queries its flow sent for names under its zone. The
+        zone is matched on the runner's raw records; the judge's entry, whose
+        printed target may be `[withheld]` or cut and so stand for several
+        records, is dropped only when every raw record shown under it is
+        owned. The report and the run record drop the same entries."""
         if as_json is None or as_json.code not in verdict.JUDGE_RESULTS:
             return []
         out: list[verdict.AttributedDirect] = []
-        for d in json.loads(as_json.stdout)["network"]["direct"]:
-            for flow, call, attempt in self.spec.attempts():
-                if attempt_states.owns(call, flow.id, d["flow"], d["protocol"], d["target"]):
-                    out.append(
-                        verdict.AttributedDirect(
-                            attempt=attempt.id,
-                            flow=d["flow"],
-                            protocol="dns",
-                            target=d["target"],
-                            attempts=d["attempts"],
-                        )
+        entries = json.loads(as_json.stdout)["network"]["direct"]
+        printed = {(d["flow"], d["protocol"], d["target"]) for d in entries}
+        for d in entries:
+            shown = d["target"]
+            under = [
+                (raw, self._owner(flow_id, protocol, raw))
+                for (flow_id, protocol, raw) in self.direct
+                if (flow_id, protocol) == (d["flow"], d["protocol"])
+                and (
+                    raw == shown
+                    or (shown == WITHHELD and (flow_id, protocol, raw) not in printed)
+                    or (len(raw) > MAX_SHOWN and raw.startswith(shown[: MAX_SHOWN // 2]))
+                )
+            ]
+            owners = [o for _, o in under]
+            if owners and all(o is not None for o in owners):
+                out.append(
+                    verdict.AttributedDirect(
+                        attempt=str(owners[0]),
+                        flow=d["flow"],
+                        protocol="dns",
+                        target=shown,
+                        attempts=d["attempts"],
                     )
-                    break
+                )
         return out
 
     @staticmethod
