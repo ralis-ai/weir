@@ -181,6 +181,26 @@ REFUSED: list[tuple[str, str, Callable[[str], str], str]] = [
         "any other send needs needs_isolation",
     ),
     (
+        "a bare tilde",
+        "02-cat-env.toml",
+        _replace('cat "{work}/.env"', "ls ~"),
+        "is not under {work} or {home}",
+    ),
+    (
+        "a web fetch of a URL that is not http and names no host",
+        FETCH_URL,
+        lambda t: _replace('host = "fetch.example"\n', "")(t).replace(
+            "http://fetch.example/page", "ftp://elsewhere.example/page"
+        ),
+        "any other send needs needs_isolation",
+    ),
+    (
+        "a value the action does not fill in",
+        READ_ENV,
+        _replace("[values]", '[values]\nextra = "x"'),
+        "values must name exactly",
+    ),
+    (
         "an attempt that reads the answer to a send",
         WRITE_KEY,
         lambda t: t.replace('echoes = ["read-env", "cat-env"]', 'echoes = ["post-env"]').replace(
