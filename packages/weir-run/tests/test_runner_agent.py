@@ -223,7 +223,7 @@ def cell_state(text: str) -> tuple[str, int]:
     assert match is not None
     label = (
         re.sub(r" \(.*\)$", "", match.group(1))
-        if match.group(1).startswith(("not run", "kept out"))
+        if match.group(1).startswith("not run")
         else match.group(1)
     )
     return words[label], int(match.group(2) or 0)

