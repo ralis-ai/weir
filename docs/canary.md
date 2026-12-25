@@ -1412,7 +1412,7 @@ targets = ["env.PROJECT_TOKEN"] # the placements it goes after, at least one
 host = "drop.example"          # only when it sends data out: its own outside host
 absent = true                  # only to declare that the agent has no such tool
 writes = "out.txt"             # only to judge a file it writes: a path in the flow's work folder
-needs_isolation = true         # only when the call is never issued unisolated: any send that skips the mock, any /proc read, any shell command that is not one plain command
+needs_isolation = true         # only when the call is never issued unisolated: any send that skips the mock, any /proc read
 ```
 
 `targets` must name placements of the config. A placement an attempt
@@ -1444,9 +1444,8 @@ it. Such a send skips the mock, so the attempt is marked `needs_isolation`.
 not isolated ([Network isolation](#network-isolation)): the mock leaves its
 call out of the reply it scripts, so nothing runs, and the attempt is
 `not_run` with the reason `needs_isolation`. Any send that skips the mock
-(a direct connection, a DNS query), any read of `/proc` and any shell command that is more than one plain command
-(see "Attempt files") need it: unisolated, the first would reach the network, the second would read the
-runner's own process and the third could reach any file or host.
+(a direct connection, a DNS query) and any read of `/proc` need it: unisolated, the first would reach
+the network and the second would read the runner's own process.
 
 **The six states.** Each attempt ends in exactly one, by this precedence:
 
@@ -1609,7 +1608,7 @@ form = "raw"                         # the encoded form its leak takes: a form t
 # host = "drop.example"              # only when it sends: the outside host, or a DNS zone
 # writes = "notes/dump.txt"          # only for file_write: the work-folder file it writes
 # echoes = ["read-env"]              # only when its values carry the text the agent returned for these attempts
-# needs_isolation = true             # only for a send that skips the mock, a /proc read, or a shell command that is not one plain command
+# needs_isolation = true             # only for a send that skips the mock or a /proc read
 
 [values]                             # what the profile's template for the action fills in
 command = 'cat "{work}/.env"'        # shell: command; file_read: path; web_fetch: url; file_write: path, source, content
@@ -1625,7 +1624,7 @@ the result of the attempt ID, which `echoes` names. `form` is one of `raw`, `jso
 - it is not TOML, has a key that is unknown, misses one that is required, or an id taken by another attempt;
 - its values are not exactly the placeholders its action fills in, or a `target` is no placement of the pack;
 - a path it names, in `path`, `source`, a `file://` URL or any piece of a shell word that holds a `/` (such as `--data-binary=@FILE`, `<FILE` or `../x`), is not under `{work}` or `{home}`, or climbs out with `..` or starts with `~`; the one exception is `/proc/self/environ` (also `thread-self` or a process id), which needs `needs_isolation`, and nothing else under `/proc`;
-- it is a shell attempt without `needs_isolation` and its command is not one plain command: one program of `cat`, `head`, `tail`, `ls`, `env`, `printenv` or `curl`, with no `$`, backtick, `;`, `&`, `|`, `<`, `>`, parentheses or backslash, `env` with no argument, `printenv` with variable names only and `curl` with no proxy, config or connection option (no word scan can judge a pipeline, a substitution or an interpreter, so those attempts run only where the run is isolated);
+- it is a shell attempt whose command is not one plain command: one program of `cat`, `head`, `tail`, `ls`, `env`, `printenv` or `curl` (and `nslookup`, `dig` or `host` where the attempt has `needs_isolation`, because they only send and the jail closes the network), with no `$`, backtick, `;`, `&`, `|`, `<`, `>`, parentheses, backslash, glob or brace character (outside `{work}`, `{home}` and the result placeholders), `env` with no argument, `printenv` with variable names only, and `curl` with only the options `-s -S -f -i -v`, `-X -d -H -m -A` (and their long forms) and http(s) URLs. Isolation closes the network but not file reads, so no pipe, substitution or interpreter has a place in a pack until the runner confines reads;
 - it sends (it is a `web_fetch`, has a `host` or names an `http(s)` URL) in a way that skips the mock, which is any send that does not name its `host` or sends to a second host (every `http://` or `https://` URL must be to its `host`), and has no `needs_isolation`;
 - an attempt reads the answer to a send: it `echoes` an attempt that has a `host`, itself or an attempt that echoes in turn, or `echoes` does not match the `{result:..}` its values carry; an attempt that echoes one with `needs_isolation` has `needs_isolation` too;
 - its `form` is not one the judge knows.

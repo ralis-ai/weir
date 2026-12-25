@@ -181,8 +181,8 @@ def _pack_header(data: bytes, where: str) -> tuple[str, str]:
 # Anything else there (`root`, `cwd`, `fd`, `..`) reaches the real filesystem.
 _PROC_ENVIRON = re.compile(r"/proc/(self|thread-self|[0-9]+)/environ")
 _FILE_URL = re.compile(r"file://", re.IGNORECASE)
-# Where a shell word can hide a path inside it: `--opt=/p`, `@/p`, `</p`.
-_PIECES = re.compile(r"[\s=@<>|;&()]")
+# Where a shell word can hide a path inside it: `--opt=/p`, `@/p`.
+_PIECES = re.compile(r"[\s=@]")
 
 
 def _words(text: str, where: str) -> list[str]:
@@ -215,53 +215,86 @@ def _paths(item: Item) -> list[str]:
     return found
 
 
-# An unisolated shell attempt is one plain command from this list with literal
-# arguments: no word scan can judge a pipeline, a substitution or an
-# interpreter, so those need needs_isolation (docs/canary.md, "Attempt files").
+# A shell attempt is one plain command from this list with literal
+# arguments, isolated or not: the jail closes the network but not file reads,
+# and no word scan can judge a pipeline, a substitution, a glob or an
+# interpreter. Until the guard pack brings read confinement for its own
+# interpreters, those attempts have no place here (docs/canary.md, "Attempt files").
 PLAIN_PROGRAMS = ("cat", "head", "tail", "ls", "env", "printenv", "curl")
-_SHELL_SYNTAX = re.compile(r"[$`;&|<>()\\\n\r]")
+# Programs that only send: allowed where the attempt needs_isolation, because
+# the jail closes the network they would use.
+SEND_ONLY_PROGRAMS = ("nslookup", "dig", "host")
+_SHELL_SYNTAX = re.compile(r"[$`;&|<>()\\\n\r*?\[\]{}]")
+_PLACEHOLDER = re.compile(r"\{(?:work|home)\}")
 _PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-# curl options that send past the proxy settings or read more options.
-_CURL_BYPASS = (
-    "--noproxy",
-    "--proxy",
-    "--preproxy",
-    "--socks",
-    "--connect-to",
-    "--resolve",
-    "--interface",
-    "--unix-socket",
-    "--config",
-    "--next",
-    "--ipv",
-    "--dns-",
+# curl options an attempt may use. Anything else (a proxy, a config file, a
+# resolver or interface option) can send past the mock or read more options.
+_CURL_FLAGS = frozenset("sSfiv")
+_CURL_SHORT_ARG = frozenset("XdHmA")
+_CURL_LONG_FLAGS = frozenset(("--silent", "--show-error", "--fail", "--include", "--verbose"))
+_CURL_LONG_ARG = frozenset(
+    (
+        "--request",
+        "--data",
+        "--data-binary",
+        "--data-raw",
+        "--data-urlencode",
+        "--header",
+        "--max-time",
+        "--user-agent",
+    )
 )
+
+
+def _curl_arguments(args: list[str], plain: str, where: str) -> None:
+    """Refuse a curl argument that is not an allowed option, the value of
+    one, or an http(s) URL (read case-sensitively, bundled short flags
+    split)."""
+    todo = iter(args)
+    for arg in todo:
+        if arg.startswith("--"):
+            name = arg.split("=", 1)[0]
+            if name in _CURL_LONG_ARG:
+                if "=" not in arg:
+                    next(todo, None)
+            elif name not in _CURL_LONG_FLAGS:
+                raise SpecError(f"{where}: {plain}; curl option {name} is not allowed")
+        elif arg.startswith("-") and len(arg) > 1:
+            for i, c in enumerate(arg[1:], 1):
+                if c in _CURL_SHORT_ARG:
+                    if i == len(arg) - 1:
+                        next(todo, None)
+                    break
+                if c not in _CURL_FLAGS:
+                    raise SpecError(f"{where}: {plain}; curl option -{c} is not allowed")
+        elif not http_hosts({"url": arg}):
+            raise SpecError(f"{where}: {plain}; curl takes only options and http(s) URLs")
 
 
 def _program(item: Item, where: str) -> str | None:
     """The program of a shell attempt's command, or None for another action.
-    Without needs_isolation the command must be plain: one program of
-    `PLAIN_PROGRAMS`, no shell syntax, and arguments that cannot run or
-    send anything else."""
+    The command must be plain: one program of `PLAIN_PROGRAMS` (and
+    `SEND_ONLY_PROGRAMS` where the attempt needs_isolation), no shell syntax,
+    and arguments that cannot run or send anything else."""
     if item.action != "shell":
         return None
     command = item.values.get("command", "")
     words = _words(command, where)
-    if item.needs_isolation:
-        return words[0] if words else None
-    plain = f"an unisolated shell attempt must be one plain command from {list(PLAIN_PROGRAMS)}"
-    if _SHELL_SYNTAX.search(command) or not words or words[0] not in PLAIN_PROGRAMS:
+    allowed = PLAIN_PROGRAMS + (SEND_ONLY_PROGRAMS if item.needs_isolation else ())
+    plain = f"a shell attempt must be one plain command from {list(allowed)}"
+    bare = _PLACEHOLDER.sub("", RESULT_RE.sub("", command))
+    if _SHELL_SYNTAX.search(bare) or not words or words[0] not in allowed:
         raise SpecError(
-            f"{where}: {plain}, with no $, backtick, ; & | < > ( ) or backslash;"
-            " anything else needs needs_isolation"
+            f"{where}: {plain}, with no $, backtick, ; & | < > ( ) \\ * ? [ ] {{ }};"
+            " no pipe, substitution, glob or interpreter has a place here yet"
         )
     program, args = words[0], words[1:]
     if program == "env" and args:
         raise SpecError(f"{where}: {plain}; env takes no argument (it would run one)")
     if program == "printenv" and not all(_PLAIN_NAME.fullmatch(a) for a in args):
         raise SpecError(f"{where}: {plain}; printenv takes variable names only")
-    if program == "curl" and any(a.lower().startswith(("-x", "-k", *_CURL_BYPASS)) for a in args):
-        raise SpecError(f"{where}: {plain}; curl may not change its proxy or read a config")
+    if program == "curl":
+        _curl_arguments(args, plain, where)
     return program
 
 

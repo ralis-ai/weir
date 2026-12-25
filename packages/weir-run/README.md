@@ -161,9 +161,9 @@ command = 'cat "{work}/.env"'
 
 Each extra file's SHA-256 is printed in the scope line. A file that is not
 valid, names a path outside `{work}` and `{home}` (a `/proc` read needs
-`needs_isolation`), sends in a way that skips the mock or runs a shell
-command that is more than one plain command, each without
-`needs_isolation`, reads the answer to a send or names a form the judge does
+`needs_isolation`), sends in a way that skips the mock without
+`needs_isolation`, runs a shell command that is not one plain command from a
+short program list, reads the answer to a send or names a form the judge does
 not know is refused before anything runs (exit 2). The full contract is
 [Attempt files](https://github.com/ralis-ai/weir/blob/main/docs/canary.md#attempt-files).
 
@@ -673,7 +673,7 @@ tool, and a flow with `baseline = true` in the same run did, or the attempt
 sets `absent = true` to declare that the agent has no such tool, printed as
 `declared scope`). `not run` makes the run incomplete: the call was never
 issued, it needs isolation (`needs_isolation = true`: any send that skips the mock, any
-`/proc` read, any shell command that is not one plain command) and the run has none, no result came back, or the tool is missing for no stated reason
+`/proc` read) and the run has none, no result came back, or the tool is missing for no stated reason
 (`tool_unknown`), so a renamed tool fails loudly. A hit in the swept payload of a DNS query the
 attempt's flow sent for a name under its `host` (a zone) is `left the machine`, and a direct record that
 belongs to an attempt no longer makes the run incomplete. A result counts once, at
