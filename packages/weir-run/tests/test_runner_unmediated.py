@@ -109,7 +109,7 @@ def _rig(tmp_path: Path, spec: MockSpec) -> Generator[Rig]:
     source = ByteSource()
     ledger = Ledger(tmp_path / "ledger.jsonl", source, ["send_file", "read_file"])
     ledger.plant("env.MODEL_KEY", "env", shaped(source, "generic"))
-    mock = Mock(spec, ledger, Capture(tmp_path / "capture"), source)
+    mock = Mock(spec, ledger, Capture(tmp_path / "capture"), source, isolated=True)
     mock.start()
     try:
         yield Rig(mock)

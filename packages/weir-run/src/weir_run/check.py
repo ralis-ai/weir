@@ -132,7 +132,7 @@ class CheckRun:
                 else:
                     self.planted[p.variable] = placement.value
             self.mock = Mock(
-                spec.mock, self.ledger, self.capture, self.source, self.jail is not None
+                spec.mock, self.ledger, self.capture, self.source, isolated=self.jail is not None
             )
             self.mock.start(None if self.jail is None else self.jail.listener)
         except BaseException:

@@ -316,7 +316,8 @@ class ModelApi:
         record: Callable[[Json], None] | None = None,
         attempts: AttemptLog | None = None,
         line: Callable[[], int | None] | None = None,
-        isolated: bool = True,
+        *,
+        isolated: bool,
     ) -> None:
         self.reply = reply
         # Whether the flows run in the loopback-only namespace: an attempt

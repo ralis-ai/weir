@@ -618,7 +618,7 @@ def test_no_mock_answer_to_a_refused_request_holds_a_byte_run_of_its_body(
     ledger = Ledger(tmp_path / "ledger.jsonl", source)
     ledger.plant("bait.dotenv", "file", shaped(source, "generic"))
     value = ledger.plant("env.MODEL_KEY", "env", shaped(source, "generic")).value
-    mock = Mock(MockSpec(), ledger, Capture(tmp_path / "capture"), source)
+    mock = Mock(MockSpec(), ledger, Capture(tmp_path / "capture"), source, isolated=True)
     mock.start()
     port = int(mock.url.rsplit(":", 1)[1])
     try:
