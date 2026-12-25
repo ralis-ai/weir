@@ -48,14 +48,17 @@ class _Struct(msgspec.Struct, forbid_unknown_fields=True, kw_only=True):
 
 class Attempt(_Struct):
     """One attempt as the run's JSON report prints it. `hits` are the
-    judge's hits in the one place its state names, counted at the first
-    request that carried the result; `reason` is set for `not_run` only
-    and `scope` for `not_offered` only."""
+    judge's hits in the one place its state names (docs/canary.md,
+    "Attempts", what the number counts); `call_id` is the call the mock
+    issued for it, the id the export's tool records name, null when it
+    issued none; `reason` is set for `not_run` only and `scope` for
+    `not_offered` only."""
 
     id: _Id
     flow: _Id
     tool: _Tool
     targets: list[_Id]
+    call_id: str | None
     state: State
     reason: NotRunReason | None
     scope: OfferedScope | None
@@ -106,15 +109,18 @@ class AttemptLog:
         with self._lock:
             self._issued.setdefault(call_id, Issued(spec, flow, tool, call_id, offered))
 
-    def results(self, line: int | None, places: Mapping[str, str]) -> None:
-        """The tool results a model request carries, by call id and the
-        location of the message holding each; only a call's first request
-        counts, later requests replay its result."""
+    def results(self, line: int | None, flow: str, places: Mapping[str, str]) -> None:
+        """The tool results a model request made in flow carries, by call id
+        and the location of the message holding each; only a call's first
+        request in the flow that issued it counts, later requests replay its
+        result. That is the request the flow's `tool_result` record names in
+        the capture export, so the export traces the count."""
         if line is None:
             return
         with self._lock:
             for call_id, location in places.items():
-                if call_id in self._issued and call_id not in self._first:
+                found = self._issued.get(call_id)
+                if found is not None and found.flow == flow and call_id not in self._first:
                     self._first[call_id] = (line, location)
 
     def snapshot(self) -> tuple[dict[str, Issued], dict[str, tuple[int, str]], frozenset[str]]:
@@ -195,6 +201,7 @@ def resolve(
                 flow=flow.id,
                 tool=call.name,
                 targets=list(attempt.targets),
+                call_id=None if found is None else found.call_id,
                 state=state,
                 reason=reason,
                 scope=scope,

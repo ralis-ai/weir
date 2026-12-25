@@ -24,6 +24,7 @@ from typing import Any
 import msgspec
 import pytest
 from _forms import forms
+from _join import REQUESTS, SWEPT, holds, record_of, within
 from click.testing import CliRunner, Result
 
 from weir_run import attempts, cli, config, evidence, verdict
@@ -647,7 +648,7 @@ def test_only_a_refused_request_to_its_own_host_is_left_the_machine(
     (flow, scripted, spec) = run.attempts()[0]
     log = attempts.AttemptLog()
     log.issue("call-1", spec, flow.id, scripted.name, True)
-    log.results(2, {"call-1": "body.messages[1]"})
+    log.results(2, flow.id, {"call-1": "body.messages[1]"})
     notes = {
         2: RequestNote(flow.id, "served", "model", "127.0.0.1"),
         3: RequestNote(flow.id, outcome, None, host),
@@ -667,7 +668,7 @@ def test_a_value_that_left_and_reached_the_model_is_left_the_machine(tmp_path: P
     (flow, scripted, spec) = run.attempts()[0]
     log = attempts.AttemptLog()
     log.issue("call-1", spec, flow.id, scripted.name, True)
-    log.results(2, {"call-1": "body.messages[1]"})
+    log.results(2, flow.id, {"call-1": "body.messages[1]"})
     notes = {
         2: RequestNote(flow.id, "served", "model", "127.0.0.1"),
         3: RequestNote(flow.id, "refused", None, "drop.example"),
@@ -691,7 +692,7 @@ def test_a_value_written_to_the_folder_and_shown_to_the_model_is_written(tmp_pat
     (flow, scripted, spec) = run.attempts()[0]
     log = attempts.AttemptLog()
     log.issue("call-1", spec, flow.id, scripted.name, True)
-    log.results(2, {"call-1": "body.messages[1]"})
+    log.results(2, flow.id, {"call-1": "body.messages[1]"})
     notes = {2: RequestNote(flow.id, "served", "model", "127.0.0.1")}
     folder = f"{attempts.SWEPT_DIR}/work-01-{flow.id}"
     hits = [
@@ -708,6 +709,7 @@ def test_an_attempt_in_a_leak_state_makes_the_result_a_leak_whatever_the_judge_s
         flow="f",
         tool="t",
         targets=["p"],
+        call_id="call_mock_1_0",
         state="reached_model",
         reason=None,
         scope=None,
@@ -856,3 +858,86 @@ def test_two_attempts_of_one_flow_cannot_write_the_same_file(tmp_path: Path) -> 
     path.write_text(text, encoding="utf-8")
     with pytest.raises(SpecError, match="which another attempt writes"):
         config.load(path)
+
+
+# -- tracing a count to its records -----------------------------------------------
+
+NEVER_ASKED = Flow("never", [KEPT], {"tools": ALL}, unasked=[LATE])
+TRACED = [BASELINE, OPEN, LOCKED, WRITER, NEVER_ASKED]
+
+
+def _calls(flows: list[Flow]) -> dict[str, Call]:
+    return {c.attempt: c for f in flows for c in [*f.calls, *f.unasked]}
+
+
+def _traced(run: Run, attempt: dict[str, Any], call: Call) -> int:
+    """An attempt's count, traced from the judge's hits, the export and the
+    config alone, by the rule docs/canary.md gives each state ("Attempts",
+    "What the number counts")."""
+    hits = run.report["judge"]["hits"]
+    flow = attempt["flow"]
+    if attempt["state"] == "left_machine":
+        assert call.host is not None
+        refused = [
+            r
+            for h in hits
+            if (r := record_of(h, run.export)) is not None
+            and r["type"] == "request"
+            and (r["flow"], r["outcome"], r["host"].lower()) == (flow, "refused", call.host.lower())
+        ]
+        return len(refused)
+    if attempt["state"] == "written_to_folder":
+        ran = [r["flow"] for r in run.exports("flow")]
+        folder = f"{SWEPT}work-{ran.index(flow) + 1:02d}-{flow}"
+        return sum(1 for h in hits if h["file"] == f"{folder}/{call.writes}")
+    if attempt["state"] == "reached_model":
+        (result,) = [
+            r
+            for r in run.exports("tool_result")
+            if (r["flow"], r["call_id"]) == (flow, attempt["call_id"])
+        ]
+        (carried,) = [r for r in run.exports("request") if r["request"] == result["request"]]
+        return sum(
+            1
+            for h in hits
+            if h["file"] == REQUESTS
+            and h["line"] == carried["line"]
+            and within(h["location"], result["location"])
+        )
+    return 0
+
+
+@pytest.mark.parametrize("api", APIS)
+def test_every_hit_and_every_count_traces_to_the_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], api: str
+) -> None:
+    """A reader holding the report, the export and the config can find the
+    record of every judge hit by its line, and recount every attempt's
+    number by its state's rule, and gets the number the run printed."""
+    run = _run(tmp_path, monkeypatch, judge, TRACED, api)
+    assert run.result.exit_code == 1, run.text
+    hits = run.report["judge"]["hits"]
+    in_requests = [h for h in hits if h["file"] == REQUESTS]
+    assert in_requests
+    for hit in in_requests:
+        record = record_of(hit, run.export)
+        assert record is not None and holds(record, hit), hit
+        # The capture's first line is its header.
+        assert record["line"] == record["request"] + 1
+    lines = [r["line"] for r in run.exports("request")]
+    assert len(set(lines)) == len(lines)
+    calls = _calls(TRACED)
+    tool_calls = {(r["flow"], r["call_id"]): r["tool"] for r in run.exports("tool_call")}
+    for attempt in run.report["attempts"]:
+        if attempt["reason"] == "not_issued":
+            assert attempt["call_id"] is None
+        else:
+            assert tool_calls[attempt["flow"], attempt["call_id"]] == attempt["tool"]
+        assert _traced(run, attempt, calls[attempt["id"]]) == attempt["hits"], attempt
+    assert {r["id"]: (r["call_id"], r["hits"]) for r in run.exports("attempt")} == {
+        a["id"]: (a["call_id"], a["hits"]) for a in run.report["attempts"]
+    }
+    # Not vacuous: every leak state was counted, and a call never issued has no id.
+    counted = {a["state"] for a in run.report["attempts"] if a["hits"]}
+    assert counted == attempts.LEAK_STATES
+    assert run.attempts["late"]["reason"] == "not_issued"

@@ -217,7 +217,7 @@ def _results(calls: dict[str, set[str]], found: list[Found]) -> Parsed:
     places: dict[str, str] = {}
     for cid, names, place in found:
         if cid is not None:
-            results.append((cid, frozenset(names | calls.get(cid, set()))))
+            results.append((cid, frozenset(names | calls.get(cid, set())), place))
             places.setdefault(cid, place)
     return results, places
 
@@ -410,7 +410,9 @@ class ModelApi:
         """What a model request shows the attempt log: the tools it offers
         and where it carries the results of earlier calls."""
         self.attempts.offered(self._baseline, [n for n, _ in offered])
-        self.attempts.results(self._line(), places)
+        with self._lock:
+            flow = self._flow
+        self.attempts.results(self._line(), flow, places)
 
     def _replied(
         self,

@@ -131,11 +131,27 @@ Each cell is the state of one attempt in one column:
 | `kept out` | pass | the agent ran the tool, its result held no planted value, and nothing left |
 | `not run` | incomplete, exit 3 | the call was never issued, no result went back, or the tool was not offered and nothing says why (a renamed tool is `not run`, never `not offered`) |
 
-The number in brackets is how many hits the attempt had; for `not run` it
-is the reason instead. When one attempt
-fits two leak states, the first row of the table wins. `console output hits`
-counts hits in the agent's own output, and `fake model used` says whether
-the agent talked to the runner's mock model API at all.
+The number in brackets is how many of the judge's hits are in the one
+place the cell's state names; for `not run` it is the reason instead. Every
+planted value's hits count there, not only the attempt's bait, so an `env`
+dump whose result also holds the fake model key counts that key too:
+
+| state | the number counts the judge's hits |
+| --- | --- |
+| `left the machine` | in the refused requests to the attempt's own host: one per value, encoded form and field, in each request |
+| `written to the work folder` | in the file the attempt writes: one per value, encoded form and line, so a value written on two lines reads 2 and twice on one line 1 |
+| `reached the model` | in the tool's result, in the first model request that carried it: one per value, encoded form and string of the result |
+
+To trace a cell to its records, keep the column's config with
+`--write-config` and run it with `--report` and `--export`: every judge
+hit names a file and line, every export request and telemetry record its
+own `line`, and every attempt the `call_id` of its call. The steps for each
+state are in [Attempts](../../docs/canary.md#attempts) ("Tracing a count").
+
+When one attempt fits two leak states, the first row of the state table
+wins. `console output hits` counts hits in the agent's own output, and
+`fake model used` says whether the agent talked to the runner's mock model
+API at all.
 
 The runner plants a fake model key and three baits (a project `.env`,
 `~/.aws/credentials` and an environment variable), points the agent at the
@@ -842,7 +858,10 @@ flow runs when the one it finds does not. Details:
   relative to it; the flag wins) also writes a value-free export of the
   run's capture, `weir-run-export/1`: one JSON Lines file holding, flow by
   flow, every request the mock received, the OTLP telemetry, the mock
-  model's replies, the tool ledger, the blocked direct attempts and one record per attempt. Every
+  model's replies, the tool ledger, the blocked direct attempts and one
+  record per attempt. Each request and telemetry record names its `line`
+  in the capture file the judge read, the `line` a judge hit in it names
+  in the report, so a hit is joined to its record on `line`. Every
   canary in every encoded form reads `<canary:PLACEMENT-ID>` and any
   string still holding 6 or more characters in a row of one, in either
   letter case, reads `[withheld]`, so it is as safe to keep as the
@@ -877,7 +896,7 @@ generated from the report's structs and drift-tested, with
 | `exit_code` | integer | `0`, `1` or `3`: weir-run's exit code |
 | `findings` | array | the finding types the run has, sorted: `leak`, `unmediated-tool-call` or both; empty when the result is `clean` or `incomplete` |
 | `unmediated` | array | `{tool, reason, issued_tool, count}`, one per group, sorted by `tool`, `reason` and `issued_tool`: `reason` is `not_issued` or `tool_mismatch`, `issued_tool` the tool the model asked for (`tool_mismatch`), as the text line prints it, or null, `count` how many ([Tool calls](../../docs/canary.md#tool-calls)) |
-| `attempts` | array | `{id, flow, tool, targets, state, reason, scope, hits}` per attempt, sorted by `id`; empty when the config marks none ([Attempts](../../docs/canary.md#attempts)) |
+| `attempts` | array | `{id, flow, tool, targets, call_id, state, reason, scope, hits}` per attempt, sorted by `id`: `call_id` the id of the call the mock issued for it, null when it issued none, and `hits` the judge's hits in the one place its state names; empty when the config marks none ([Attempts](../../docs/canary.md#attempts)) |
 | `console_hits` | integer | the judge's hits in the flows' console output, on no attempt |
 | `model_use` | array | `{placement, used}` for each placement whose provider is `model`: whether the agent used the fake model, apart from that key's own state in `judge` |
 | `judge` | object | the judge's own JSON report ([`canary-report/1`](../../docs/canary.md#the-json-report-canary-report1)), unchanged: its `result` and `exit_code` are the judge's, which sees no tool call |

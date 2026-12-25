@@ -14,8 +14,10 @@ The roles are fixed by path, never guessed from content. For the capture
 export (docs/canary.md, "The capture export"), a capture made with keep
 also holds, in memory, every request, telemetry line, model reply and
 tool ledger event as it happens, each tagged with the flow then running
-and the request the mock was handling: requests are numbered from 1 as
-they are kept, and the mock handles each in a thread of its own.
+and the request the mock was handling: requests are numbered from 1 in
+the order of their lines in the request capture, and the mock handles
+each in a thread of its own. A request or telemetry record also keeps
+the line it was written on, the line a judge hit names.
 """
 
 from __future__ import annotations
@@ -43,6 +45,10 @@ class RequestNote:
     host: str
 
 
+def _request_line(record: dict[str, object]) -> bytes:
+    return json.dumps(record, ensure_ascii=False, separators=(", ", ": ")).encode()
+
+
 def safe_name(text: str) -> str:
     """A file-name segment: id characters other than [A-Za-z0-9._-] become `_`."""
     return re.sub(r"[^A-Za-z0-9._-]", "_", text)
@@ -62,19 +68,20 @@ class Capture:
         self.flow: str | None = None
         self._numbered = 0
         self._handling = threading.local()
-        # The request capture's lines written so far, the header the first,
-        # and each request's line by number, as the judge reports a hit.
+        # The lines written so far to the request capture, the header the
+        # first, and to each telemetry file; each request's note by its line,
+        # as the judge reports a hit.
         self._written = 0
+        self._otlp_written: dict[str, int] = dict.fromkeys(SIGNALS, 0)
         self.notes: dict[int, RequestNote] = {}
-        self._write_request({"schema": REQUESTS_SCHEMA})
-
-    def _write_request(self, record: dict[str, object]) -> int:
-        """Append one line; returns its 1-based line number."""
-        line = json.dumps(record, ensure_ascii=False, separators=(", ", ": ")).encode()
-        with self._lock, self.requests.open("ab") as f:
-            f.write(line + b"\n")
+        with self._lock:
+            self._append(self.requests, _request_line({"schema": REQUESTS_SCHEMA}))
             self._written += 1
-            return self._written
+
+    @staticmethod
+    def _append(path: Path, line: bytes) -> None:
+        with path.open("ab") as f:
+            f.write(line + b"\n")
 
     def request_line(self) -> int | None:
         """The line of the request this thread is handling, if the mock
@@ -84,33 +91,46 @@ class Capture:
     def keep(self, record: dict[str, object]) -> None:
         """Hold record for the capture export, if this capture keeps any."""
         with self._lock:
-            if self.kept is None:
-                return
-            if record["type"] == "request":
-                self._numbered += 1
-                self._handling.request = self._numbered
-            request: int | None = getattr(self._handling, "request", None)
-            self.kept.append({**record, "flow": self.flow, "request": request})
+            self._keep(record)
+
+    def _keep(self, record: dict[str, object]) -> None:
+        """keep, with the lock held."""
+        if self.kept is None:
+            return
+        if record["type"] == "request":
+            self._numbered += 1
+            self._handling.request = self._numbered
+        request: int | None = getattr(self._handling, "request", None)
+        self.kept.append({**record, "flow": self.flow, "request": request})
 
     def request(self, record: dict[str, object]) -> None:
-        """Append one request record (docs/canary.md, "The request capture")."""
-        line = self._write_request(record)
-        self._handling.line = line
+        """Append one request record (docs/canary.md, "The request capture").
+        Its line, its note and its export number are taken under one hold
+        of the lock, so requests the mock handles at the same time are
+        numbered in the order of their lines, and the export names the line
+        the judge names."""
+        data = _request_line(record)
         with self._lock:
+            self._append(self.requests, data)
+            self._written += 1
+            line = self._written
+            self._handling.line = line
             self.notes[line] = RequestNote(
                 self.flow,
                 str(record["outcome"]),
                 None if record["endpoint"] is None else str(record["endpoint"]),
                 str(record["host"]),
             )
-        self.keep({"type": "request", **record})
+            self._keep({"type": "request", **record, "line": line})
 
     def otlp_line(self, signal: str, line: bytes) -> None:
         if signal not in SIGNALS or b"\n" in line:
             raise ValueError("an OTLP capture line is one export request of a known signal")
-        with self._lock, (self.otlp / f"{signal}.jsonl").open("ab") as f:
-            f.write(line + b"\n")
-        self.keep({"type": "telemetry", "signal": signal, "line": line})
+        with self._lock:
+            self._append(self.otlp / f"{signal}.jsonl", line)
+            self._otlp_written[signal] += 1
+            number = self._otlp_written[signal]
+            self._keep({"type": "telemetry", "signal": signal, "data": line, "line": number})
 
     def swept_file(self, stem: str, data: bytes, suffix: str = ".body") -> str:
         """Write one swept file and return its name under capture/swept."""

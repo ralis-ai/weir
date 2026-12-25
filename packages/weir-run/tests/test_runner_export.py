@@ -15,16 +15,19 @@ import gzip
 import http.client
 import json
 import re
+import threading
 import urllib.parse
 from pathlib import Path
 from typing import Any
 
 import msgspec
 import pytest
+from _join import SWEPT, holds, part, record_of
 from click.testing import CliRunner
 
 from weir_run import cli, export, isolation
 from weir_run import judge as judge_cli
+from weir_run.capture import REQUESTS_SCHEMA, Capture
 from weir_run.check import CheckRun
 from weir_run.config import load
 from weir_run.ledger import Ledger
@@ -79,9 +82,10 @@ def _run(
     seed: int,
     where: str = "header",
     flag: bool = True,
+    report: bool = False,
 ) -> tuple[bytes | None, list[str], int]:
     """One run in its own directory; the export's bytes, the keys and the
-    mock's port."""
+    mock's port. With report, the run's JSON report is report.json there."""
     run = tmp_path / f"{seed}-{where}"
     run.mkdir()
     side = run / "side.json"
@@ -103,6 +107,8 @@ def _run(
     monkeypatch.setattr(judge_cli, "resolve", resolve)
     target = run / ("export.jsonl" if flag else "from-config.jsonl")
     args = ["run", "--config", str(config), "--seed", str(seed)]
+    if report:
+        args += ["--report", str(run / "report.json")]
     result = CliRunner().invoke(cli.main, args + (["--export", str(target)] if flag else []))
     assert result.exit_code in (0, 1, 3), result.output
     written: dict[str, Any] = json.loads(side.read_text(encoding="utf-8"))
@@ -240,7 +246,7 @@ def test_the_replies_and_the_tool_ledger_are_exported(
         for r in records
         if r["type"].startswith("tool_")
     ]
-    assert ledger == [
+    assert [{k: v for k, v in r.items() if k != "location"} for r in ledger] == [
         {"type": "tool_call", "call_id": call["id"], "tool": "send_file"},
         {"type": "tool_execution", "tool": "send_file"},
         {"type": "tool_result", "call_id": call["id"], "tools": ["send_file"]},
@@ -267,10 +273,70 @@ def test_replies_executions_and_results_name_the_request_they_belong_to(
     (execution,) = (r for r in records if r["type"] == "tool_execution")
     assert requests[execution["request"]]["path"] == "/ep/files/upload"
     (result,) = (r for r in records if r["type"] == "tool_result")
-    carried = requests[result["request"]]["body"]["messages"]
-    assert any(m.get("tool_call_id") == result["call_id"] for m in carried)
+    carried = requests[result["request"]]
+    (message,) = part(carried, result["location"])
+    assert json.loads(message)["tool_call_id"] == result["call_id"]
     (telemetry,) = (r for r in records if r["type"] == "telemetry")
     assert requests[telemetry["request"]]["endpoint"] == "otlp"
+
+
+def test_requests_handled_at_the_same_time_are_numbered_in_the_order_of_their_lines(
+    tmp_path: Path,
+) -> None:
+    """The mock handles each request in a thread of its own. However the
+    threads interleave, a request's number follows its line in the request
+    capture, and what its thread records after it names that request."""
+    threads, each = 8, 100
+    capture = Capture(tmp_path / "capture", keep=True)
+    start = threading.Barrier(threads)
+    handled: dict[str, int | None] = {}
+
+    def handle(thread: int) -> None:
+        start.wait()
+        for i in range(each):
+            path = f"/{thread}/{i}"
+            capture.request({"outcome": "served", "endpoint": "model", "host": HOST, "path": path})
+            capture.keep({"type": "reply", "path": path})
+            handled[path] = capture.request_line()
+
+    running = [threading.Thread(target=handle, args=(t,)) for t in range(threads)]
+    for thread in running:
+        thread.start()
+    for thread in running:
+        thread.join()
+    lines = [json.loads(x) for x in capture.requests.read_text("utf-8").splitlines()]
+    assert lines[0] == {"schema": REQUESTS_SCHEMA}
+    assert capture.kept is not None
+    kept: list[dict[str, Any]] = capture.kept
+    requests = {r["path"]: r for r in kept if r["type"] == "request"}
+    assert len(requests) == threads * each
+    for path, request in requests.items():
+        assert lines[request["line"] - 1]["path"] == path
+        assert request["request"] == request["line"] - 1
+        assert handled[path] == request["line"]
+    for reply in (r for r in kept if r["type"] == "reply"):
+        assert reply["request"] == requests[reply["path"]]["request"]
+
+
+def test_every_hit_in_the_report_is_the_export_record_on_its_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """A judge hit in the request capture or a telemetry file names, by its
+    file and line, exactly one export record, which holds the placement
+    where the hit says (docs/canary.md, "Joining the judge's hits")."""
+    data, _, _ = _run(tmp_path, monkeypatch, judge, seed=1, report=True)
+    assert data is not None
+    records = _records(data)
+    report = json.loads((tmp_path / "1-header" / "report.json").read_text("utf-8"))
+    joined = [(h, record_of(h, records)) for h in report["judge"]["hits"]]
+    assert {h["signal"] for h, r in joined if r is not None} == {"requests", "traces"}
+    for hit, record in joined:
+        if record is None:
+            assert hit["file"].startswith(SWEPT), hit
+        else:
+            assert holds(record, hit), hit
+    # The request capture's first line is its header.
+    assert all(r["line"] == r["request"] + 1 for r in records if r["type"] == "request")
 
 
 def test_no_value_and_no_piece_of_one_is_anywhere_in_the_export(
@@ -449,7 +515,7 @@ def test_a_value_folded_to_lower_case_is_withheld_in_every_string(tmp_path: Path
     refused |= {"query": f"k={folded}", "headers": [["Host", host]], "port": 80}
     attribute = {"key": "url.full", "value": {"stringValue": f"http://{host}/v"}}
     line = json.dumps({"resourceSpans": [{"attributes": [attribute]}]}).encode()
-    telemetry = {"type": "telemetry", "flow": None, "request": 1, "signal": "traces", "line": line}
+    telemetry = _telemetry("traces", line)
     data = export.Exporter(ledger, {}, 1).export([refused, telemetry], [], {}, {})
     ledger.close()
     pieces = {folded[i : i + FRAGMENT] for i in range(len(folded) - FRAGMENT + 1)}
@@ -471,7 +537,7 @@ def test_ids_are_numbered_in_file_order_whatever_the_sender_key_order(tmp_path: 
     for keys in (list(ids), list(reversed(ids))):
         span = {k: ids[k] for k in keys}
         line = json.dumps({"resourceSpans": [{"spans": [span]}]}).encode()
-        kept = [{"type": "telemetry", "flow": None, "request": 1, "signal": "traces", "line": line}]
+        kept = [_telemetry("traces", line)]
         written.append(export.Exporter(ledger, {}, 1).export(kept, [], {}, {}))
     ledger.close()
     assert written[0] == written[1]
@@ -714,6 +780,7 @@ def _served(body: bytes) -> dict[str, Any]:
         "type": "request",
         "flow": None,
         "request": 1,
+        "line": 2,
         "outcome": "served",
         "endpoint": None,
         "host": "127.0.0.1",
@@ -728,6 +795,17 @@ def _served(body: bytes) -> dict[str, Any]:
     }
 
 
+def _telemetry(signal: str, data: bytes) -> dict[str, Any]:
+    return {
+        "type": "telemetry",
+        "flow": None,
+        "request": 1,
+        "line": 1,
+        "signal": signal,
+        "data": data,
+    }
+
+
 def test_bodies_and_telemetry_the_export_cannot_hold_as_json_do_not_fail_it(
     tmp_path: Path,
 ) -> None:
@@ -739,9 +817,7 @@ def test_bodies_and_telemetry_the_export_cannot_hold_as_json_do_not_fail_it(
     point = {"asDouble": float("nan"), "timeUnixNano": "1"}
     line = json.dumps({"resourceMetrics": [point]}).encode()
     kept = [_served(b'{"n": 1e400}'), _served(deep)]
-    kept.append(
-        {"type": "telemetry", "flow": None, "request": 1, "signal": "metrics", "line": line}
-    )
+    kept.append(_telemetry("metrics", line))
     data = export.Exporter(ledger, {}, 1).export(kept, [], {}, {})
     ledger.close()
     records = _records(data)

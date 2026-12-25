@@ -3,6 +3,16 @@
     "Attempt": {
       "additionalProperties": false,
       "properties": {
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "flow": {
           "anyOf": [
             {
@@ -77,6 +87,7 @@
         "id",
         "tool",
         "targets",
+        "call_id",
         "state",
         "reason",
         "scope",
@@ -329,6 +340,10 @@
         "host": {
           "type": "string"
         },
+        "line": {
+          "minimum": 1,
+          "type": "integer"
+        },
         "method": {
           "type": "string"
         },
@@ -396,6 +411,7 @@
         "type",
         "flow",
         "request",
+        "line",
         "outcome",
         "endpoint",
         "host",
@@ -425,6 +441,10 @@
             }
           ]
         },
+        "line": {
+          "minimum": 1,
+          "type": "integer"
+        },
         "record": {
           "type": "object"
         },
@@ -448,6 +468,7 @@
         "type",
         "flow",
         "request",
+        "line",
         "signal",
         "record"
       ],
@@ -563,6 +584,9 @@
             }
           ]
         },
+        "location": {
+          "type": "string"
+        },
         "request": {
           "type": "integer"
         },
@@ -583,7 +607,8 @@
         "flow",
         "request",
         "call_id",
-        "tools"
+        "tools",
+        "location"
       ],
       "title": "ToolResult",
       "type": "object"

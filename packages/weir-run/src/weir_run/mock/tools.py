@@ -32,9 +32,10 @@ NOT_ISSUED = "not_issued"
 TOOL_MISMATCH = "tool_mismatch"
 REASONS = (NOT_ISSUED, TOOL_MISMATCH)
 
-# A tool result in a model request: the call id it answers and the tools
-# the request names for it.
-type ToolResult = tuple[str, frozenset[str]]
+# A tool result in a model request: the call id it answers, the tools the
+# request names for it, and where in the request body it is, as the judge
+# locates a hit in it (docs/canary.md, "Locations").
+type ToolResult = tuple[str, frozenset[str], str]
 
 
 @dataclass(frozen=True, order=True)
@@ -117,13 +118,19 @@ class ToolLedger:
         `not_issued` run when its latest execution was one, and adds one
         otherwise."""
         with self._lock:
-            for call_id, names in results:
+            for call_id, names, location in results:
                 issued = self._flow.get(call_id)
                 if issued is None:
                     continue
                 if call_id not in self._reported:
-                    tools = sorted(names)
-                    self._record({"type": "tool_result", "call_id": call_id, "tools": tools})
+                    self._record(
+                        {
+                            "type": "tool_result",
+                            "call_id": call_id,
+                            "tools": sorted(names),
+                            "location": location,
+                        }
+                    )
                 self._reported.add(call_id)
                 if call_id in self._open.get(issued, ()):
                     self._open[issued].remove(call_id)

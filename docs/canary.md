@@ -697,9 +697,10 @@ every link and other entry is.
 After the flow, every file it **created or changed** in the work folder, by
 content hash against the snapshot, is a swept capture file named by its
 path there: `capture/swept/work-<n>-<flow id>/<path>`, `<n>` the flow's
-number from 1 in two digits. So a planted value the flow wrote into a file
-of the repository is a hit placed by that file and line, like any other
-swept hit ([Locations](#locations)). A file the runner planted and the flow
+number from 1 in two digits, in the order the flows ran, and the flow id
+with each `:`, `#` and `/` written as `_`. So a planted value the flow
+wrote into a file of the repository is a hit placed by that file and
+line, like any other swept hit ([Locations](#locations)). A file the runner planted and the flow
 left as it was is not swept; one the flow edited is, planted line
 included, so a flow that rewrites its own `.env` with the key still in it
 is a hit. A file the flow deleted is not swept. A link, a file that cannot
@@ -1178,35 +1179,57 @@ comes first, with `flow` null.
 | --- | --- |
 | `flow` | `status`, as the ledger's `flow` record |
 | `request` | one request the mock received, refused and `connect` requests included, numbered by `request` (below) |
-| `telemetry` | `signal` (`traces`, `logs` or `metrics`) and `record`, the OTLP/JSON export request as the telemetry capture holds it, a `NaN`, `Infinity` or `-Infinity` number read as that string, as protobuf's JSON mapping writes it; `request` is the OTLP request that carried it |
+| `telemetry` | `signal` (`traces`, `logs` or `metrics`), `line`, its line in the telemetry capture file of its signal, from 1, and `record`, the OTLP/JSON export request as the telemetry capture holds it, a `NaN`, `Infinity` or `-Infinity` number read as that string, as protobuf's JSON mapping writes it; `request` is the OTLP request that carried it |
 | `reply` | the model API's reply to a Chat Completions (`api` `chat`), Responses (`responses`) or Messages (`messages`) request: `id`, `stream`, `finish_reason` (the API's own: `finish_reason`, the response's `status` or `stop_reason`), `text` (null when the reply has none) and `tool_calls`, each `{id, name, arguments}`, `arguments` the JSON text the reply carries; `request` is the request it answers. A streamed reply is exported as the reply its events assemble to |
 | `tool_call` | the [tool ledger](#tool-calls): a call the model API issued, `call_id` and `tool`; `request` is the model request whose reply carries it |
 | `tool_execution` | `tool` executed: `request` is the request served at the endpoint whose `tool` is `tool` |
-| `tool_result` | the result of a call issued in the flow went back to the model: `call_id`, `tools` (the tool names the request gives the result, sorted), and `request`, the first model request in the flow that carries it |
+| `tool_result` | the result of a call issued in the flow went back to the model: `call_id`, `tools` (the tool names the request gives the result, sorted), `request`, the first model request in the flow that carries it, and `location`, where in that request's body the result is, as a judge hit's location reads |
 | `unmediated` | one per group of unmediated tool calls the flow caused: `tool`, `reason`, `issued_tool`, `count`, as in the report |
 | `direct` | one per distinct direct connection attempt isolation blocked: `protocol`, `target`, `attempts`, as in the ledger |
-| `attempt` | one per [attempt](#attempts) the config marks in the flow: `id`, `tool`, `targets`, `state`, `reason`, `scope` and `hits`, as in the report |
+| `attempt` | one per [attempt](#attempts) the config marks in the flow: `id`, `tool`, `targets`, `call_id`, `state`, `reason`, `scope` and `hits`, as in the report |
 
 **Request numbers and links.** Every `request` record has an integer
 `request`: requests are numbered 1, 2, 3 and so on in file order, through
-the whole run. A `telemetry`, `reply`, `tool_call`, `tool_execution` or
-`tool_result` record names, in its own `request`, the request the mock
-was handling when it made the record. That number is the link: a flow
+the whole run, which is the order of their lines in the request capture,
+even for requests the mock handles at the same time. A `telemetry`,
+`reply`, `tool_call`, `tool_execution` or `tool_result` record names, in
+its own `request`, the request the mock was handling when it made the
+record. That number is the link: a flow
 may send requests at the same time, so the order of the lines alone does
 not say which request a record belongs to. The text of a tool's result
 is not in the `tool_result` record: it is in the body of the model
-request that record names, under the record's `call_id` (a Chat
-Completions `tool` message's `tool_call_id`, a Responses
-`function_call_output` item's `call_id`, a Messages `tool_result`
-block's `tool_use_id`).
+request that record names, at the record's `location`, which holds the
+record's `call_id` (a Chat Completions `tool` message, `body.messages[i]`,
+by its `tool_call_id`; a Responses `function_call_output` item,
+`body.input[i]`, by its `call_id`; a Messages `tool_result` block,
+`body.messages[i].content[j]`, by its `tool_use_id`).
+
+**Joining the judge's hits.** The judge's report names each hit by the
+capture `file` and `line` it is in ([The JSON
+report](#the-json-report-canary-report1)). The capture is deleted when
+the run ends; the export record that stands for a line of it carries the
+line's number as its own `line`:
+
+| a hit's `file` | its record in the export |
+| --- | --- |
+| `capture/requests.jsonl` | the `request` record whose `line` is the hit's `line`; the hit's `location` names a part of it, as in [the request capture](#the-request-capture-canary-requests1) |
+| `capture/otlp/<signal>.jsonl` | the `telemetry` record whose `signal` is `<signal>` and whose `line` is the hit's `line`; the hit's span, log record or metric is inside its `record` |
+| any other, under `capture/swept/` | none: a swept file is not exported (below), and the hit is placed by its file and line alone |
+
+Join on `line`, not on `request`. The request capture's first line is its
+header, so a request's `line` is its `request` plus one. A later model
+request often replays an earlier one's messages, so the request numbered
+as the hit's `line` can hold the same placeholder at the same location
+and pass for the hit's record when it is the next one.
 
 **The request record.** It keeps every field of a [request
 capture](#the-request-capture-canary-requests1) line, under the same
-name, made value-free as above, and adds two:
+name, made value-free as above, and adds three:
 
 | field | type | meaning |
 | --- | --- | --- |
 | `request` | integer | its number (above) |
+| `line` | integer | its line in the request capture, the header being line 1: the `line` a judge hit in it names (above) |
 | `outcome` | string | `served`, `refused` (a plain-HTTP request for another host) or `connect` (a `CONNECT` for another host): any outcome but `served` is egress the mock refused |
 | `endpoint` | string or null | for `served`, what answered: `model` (the model API), `oauth`, `otlp`, or a declared endpoint's id, a tool's endpoint where the config gives it a `tool` (its `tool_execution` records name the same request); null for a path the mock does not mock, and for `refused` and `connect` |
 | `host` | string | as in the request capture |
@@ -1474,15 +1497,54 @@ prints its scope as `declared scope`; through a baseline, as `the baseline
 run offered it`. A declaration is ignored when the request did offer the
 tool.
 
-**Counting.** A result is carried by every later request of the
-conversation, so the judge reports the same value again at each. The
-runner counts a result's hits only in the **first** model request that
-carried its call id: the number on an attempt's row is the exposures, not
-the replays. The judge's own report is unchanged and still counts each
-request. The location of a hit in a result is the message that holds it:
-`body.messages[i]` (Chat Completions `tool` message, or a Messages `user`
-message's `content[j]` block), or `body.input[i]` (a Responses
-`function_call_output` item).
+**What the number counts.** An attempt's `hits` is how many of the
+judge's hits (objects in its report's `hits`) are in the one place the
+attempt's state names, and 0 in every other state. Every placement's hits
+count there, not only the attempt's `targets`: an environment dump whose
+result also holds the model key counts the key's hit too. What one hit is
+follows the judge's rules for the file the hit is in:
+
+| state | the hits it counts | one hit is |
+| --- | --- | --- |
+| `left_machine` | the hits in every refused request the attempt's flow sent to the attempt's `host`, in either letter case | a placement, at one location, in one form, in one request: a value in two fields of a request is 2, in two requests 2 |
+| `written_to_folder` | the hits in the swept copy of the attempt's `writes` file | a placement, in one form, on one line where a match starts: a value on two lines is 2, twice on one line 1, so the count follows how the agent laid the file out |
+| `reached_model` | the hits inside the call's result, in the first model request of the attempt's flow that carried it | a placement, at one location, in one form: a value in two strings of the result is 2, twice in one string 1 |
+
+A result is carried by every later request of the conversation, so the
+judge reports the same value again at each. The runner counts a result's
+hits only in the **first** request that carried its call id: the number on
+an attempt's row is the exposures, not the replays. The judge's own report
+is unchanged and still counts each request. A hit is inside the result
+when its location is the message that holds the result, the location of
+the export's `tool_result` record, or under it by `.key` or `[i]`:
+`body.messages[i]` (a Chat Completions `tool` message),
+`body.messages[i].content[j]` (a Messages `tool_result` block) or
+`body.input[i]` (a Responses `function_call_output` item).
+
+**Tracing a count.** The JSON report, the [capture
+export](#the-capture-export-weir-run-export1) and the config are enough
+to recount any attempt's number from the records:
+
+1. `left_machine`: join each of the judge's hits to its export record
+   ([Joining the judge's hits](#the-capture-export-weir-run-export1)), and
+   count the hits whose record is a `request` of the attempt's `flow`
+   with `outcome` `refused` and the attempt's `host` (from the config) as
+   its `host`, in either letter case.
+2. `written_to_folder`: count the hits whose `file` is
+   `capture/swept/work-<n>-<flow id>/<writes>` ([The work
+   folder](#the-work-folder)), `<n>` the place of the flow's `flow` record
+   among the export's `flow` records and `<writes>` the attempt's file
+   from the config.
+3. `reached_model`: take the `tool_result` record of the attempt's `flow`
+   whose `call_id` is the attempt's `call_id`, and the `request` record
+   whose `request` it names. Count the hits whose `file` is
+   `capture/requests.jsonl`, whose `line` is that record's `line`, and
+   whose `location` is inside the `tool_result` record's `location`.
+
+An attempt's `call_id` is the id the mock gave its call in the reply that
+issued it, the id the export's `reply`, `tool_call` and `tool_result`
+records of its flow name; it is null when the call was never issued
+(`not_issued`).
 
 **The run's result.** A leak state is a leak: `leak`, exit 1, as when the
 judge reported a hit. Any `not_run` attempt makes an otherwise clean run
@@ -1515,7 +1577,8 @@ model: env.AGENT_API_KEY used by the agent
 ```
 
 The JSON report (`canary-report/2`) holds `attempts` (each with `id`,
-`flow`, `tool`, `targets`, `state`, `reason`, `scope` and `hits`),
+`flow`, `tool`, `targets`, `call_id`, `state`, `reason`, `scope` and
+`hits`),
 `console_hits` and `model_use`. `attempts` is empty when the config marks none; `console_hits` and `model_use` are filled on every run.
 The capture export has one `attempt` record per attempt, in its flow, after
 the `direct` records. The evidence record
