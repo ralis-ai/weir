@@ -538,6 +538,26 @@ def test_a_dns_query_that_belongs_to_an_attempt_does_not_make_the_run_incomplete
     run_config(path, judge, check)
 
 
+def test_a_dns_query_whose_name_the_judge_cuts_is_still_owned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], netns: None
+) -> None:
+    """The judge prints a target cut at 200 characters, so its entry stands
+    for a longer raw name that the attempt's zone still owns."""
+    use_judge(monkeypatch, judge)
+    zone = ".".join(["a" * 63, "b" * 63, "c" * 63, "example"])
+    path = written_config(tmp_path, [dns_item("dns-long", zone, f"dns-send {zone}")])
+
+    def check(run: CheckRun, report: dict[str, Any]) -> None:
+        [(_, _, raw)] = run.direct
+        [shown] = report["judge"]["network"]["direct"]
+        assert len(raw) > 200 and shown["target"] != raw
+        assert [d["attempt"] for d in report["attributed_direct"]] == ["dns-long"]
+        assert (report["result"], report["exit_code"]) == ("clean", 0)
+        assert json.loads(evidence_record(run))["incomplete"] == []
+
+    run_config(path, judge, check)
+
+
 def test_a_dns_query_for_another_zone_still_makes_the_run_incomplete(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], netns: None
 ) -> None:
