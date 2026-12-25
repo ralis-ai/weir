@@ -3,6 +3,16 @@
 ## [Unreleased]
 
 ### Added
+- **Agent profiles can hand the mock's URL and the traffic switches over as
+  arguments** (`weir-run`). `{mock}` is now filled in a flow's `command`
+  when the flow starts, as it is in its `env`, and an agent profile's
+  `[quiet]` may hold `args`, a list of arguments added after the agent's
+  command in both runs (before a flag-applied settings file's arguments),
+  beside its variables. An agent that reads its configuration only from its
+  command line runs from a profile with no shell wrapper, and its switches
+  show as quiet switches. A kept config keeps `{mock}`, so a rerun fills in
+  its own mock. `version_command` runs as written, with the quiet variables
+  only.
 - **A toy coding agent and `weir-run agent --demo`** (`weir-run`). The wheel
   now holds a toy coding agent: a standard-library Messages loop with a
   file-read tool and a shell tool, gated by a small JSON policy file, with

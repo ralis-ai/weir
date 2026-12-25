@@ -26,7 +26,7 @@ from typing import Any, TextIO, cast
 
 from weir_run import config, isolation, pack, verdict
 from weir_run.check import CheckRun
-from weir_run.flows import PYTHON_TOKEN, flow_environment
+from weir_run.flows import command_line, flow_environment
 from weir_run.profile import Profile
 from weir_run.profile import load as load_profile
 from weir_run.spec import (
@@ -140,13 +140,21 @@ def _call(call: ScriptedCall) -> list[str]:
     return ["[[flow.replies.main.tool_calls]]", *_lines(table), ""]
 
 
+def defaults(profile: Profile) -> tuple[list[str], dict[str, str]]:
+    """The command and environment of the agent's defaults, the baseline
+    flow: the profile's command with its quiet arguments after it, and its
+    env with its quiet variables."""
+    command = expand([*profile.command, *profile.quiet_args], profile)
+    return command, dict(profile.env) | dict(profile.quiet)
+
+
 def launch(profile: Profile, settings: str) -> tuple[list[str], dict[str, str]]:
-    """The command and environment of the agent flow, with the settings file
-    applied the way the profile says (a `copy` is made by the flow's folders).
-    settings is where the agent finds the file: under `{home}` for an env or
-    flag, so a kept config holds no path of the machine that wrote it."""
-    command = expand(profile.command, profile)
-    env = dict(profile.env) | dict(profile.quiet)
+    """The command and environment of the agent flow: the defaults, with the
+    settings file applied the way the profile says (a flag's arguments after
+    the quiet ones; a `copy` is made by the flow's folders). settings is
+    where the agent finds the file: under `{home}` for an env or flag, so a
+    kept config holds no path of the machine that wrote it."""
+    command, env = defaults(profile)
     how = profile.settings
     if how.how == "env":
         assert how.variable is not None
@@ -182,10 +190,11 @@ def render(
     body: list[str] = ["[mock]", 'tool_calls = "none"', ""]
     for p in pack.placements(profile):
         body += _placement(p)
+    base_command, base_env = defaults(profile)
     base_flow: dict[str, object] = {
-        "command": expand(profile.command, profile),
+        "command": base_command,
         "work_folder": True,
-        "env": dict(profile.env) | dict(profile.quiet),
+        "env": base_env,
     }
     body += ["[[flow]]", *_lines({"id": BASELINE, "baseline": True} | base_flow), ""]
     flow: dict[str, object] = {
@@ -219,16 +228,20 @@ def render(
 def agent_version(profile: Profile, python: str = sys.executable) -> str:
     """The first line the profile's version command prints, or `unknown`:
     the scope line names the agent version it checked. The agent runs as it
-    does in a flow: the flow environment, with the proxy variables pointing
-    at a closed loopback port and the profile's quiet switches, and inside
-    a network namespace where one can be made."""
+    does in a flow: the flow environment, with the proxy variables (and
+    `{mock}`) pointing at a closed loopback port and the profile's quiet
+    variables, and inside a network namespace where one can be made. The
+    quiet arguments are not added: the version command is run as written,
+    since an argument after `--version` can make a command fail."""
     if not profile.version_command:
         return UNKNOWN_VERSION
-    command = [python if p == PYTHON_TOKEN else p for p in expand(profile.version_command, profile)]
     with tempfile.TemporaryDirectory(prefix="weir-run-agent-version-") as scratch:
         home, tmp = Path(scratch, "home"), Path(scratch, "tmp")
         home.mkdir()
         tmp.mkdir()
+        command = command_line(
+            expand(profile.version_command, profile), python, str(home), CLOSED_URL
+        )
         env = flow_environment(CLOSED_URL, {}, dict(profile.env) | dict(profile.quiet), home, tmp)
         try:
             jail: isolation.Jail | None = isolation.jail()

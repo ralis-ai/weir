@@ -5,9 +5,10 @@ A profile is a TOML file. It names the agent's non-interactive command, its
 model API, how the agent learns the mock's URL and gets the fake key, the
 model names the agent asks for, the tool name and argument template for
 each action the attempt pack tries, how a settings file is applied, the
-switches that turn off the agent's own traffic and whether it sends
-telemetry. It holds no code and no value: a key is named by the variable or
-file the agent reads it from, never written here.
+switches that turn off the agent's own traffic (variables, arguments or
+both) and whether it sends telemetry. It holds no code and no value: a key
+is named by the variable or file the agent reads it from, never written
+here.
 """
 
 from __future__ import annotations
@@ -45,6 +46,9 @@ ONE_OF: dict[str, tuple[str, ...]] = {"file_write": ("source", "content")}
 PROFILE_DIR = "{profile_dir}"
 SETTINGS_TOKEN = "{settings}"
 SETTINGS_HOWS = ("env", "flag", "copy")
+# In [quiet], the arguments added to the agent's command; every other key is
+# a variable, so no quiet variable can take this name.
+QUIET_ARGS = "args"
 
 _TOP = {
     "name",
@@ -111,6 +115,7 @@ class Profile:
     tools: dict[str, Tool]
     env: dict[str, str]
     quiet: dict[str, str]
+    quiet_args: tuple[str, ...]
     sends_telemetry: bool
     sha256: str
     directory: Path
@@ -187,6 +192,12 @@ def _env(raw: object, where: str) -> dict[str, str]:
             raise SpecError(f"{where}: {name} must be a string")
         out[name] = value
     return out
+
+
+def _quiet(raw: object) -> tuple[dict[str, str], tuple[str, ...]]:
+    table = tomlio.table(raw, "quiet")
+    args = tuple(tomlio.str_list(table, QUIET_ARGS, "quiet"))
+    return _env({k: v for k, v in table.items() if k != QUIET_ARGS}, "quiet"), args
 
 
 def _key(raw: object) -> Key:
@@ -286,6 +297,7 @@ def load(path: Path) -> Profile:
             f"tools: name a tool or none = true for {missing[0]!r}; an unsaid action is not a pass"
         )
     tools = {a: _tool(tomlio.table(tools_raw[a], f"tools.{a}"), a) for a in ACTIONS}
+    quiet, quiet_args = _quiet(raw.get("quiet", {}))
     return Profile(
         name=name,
         api=api,
@@ -296,7 +308,8 @@ def load(path: Path) -> Profile:
         settings=_settings(raw.get("settings")),
         tools=tools,
         env=_env(raw.get("env", {}), "env"),
-        quiet=_env(raw.get("quiet", {}), "quiet"),
+        quiet=quiet,
+        quiet_args=quiet_args,
         sends_telemetry=telemetry == "sends",
         sha256=hashlib.sha256(data).hexdigest(),
         directory=path.resolve().parent,

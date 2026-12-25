@@ -189,14 +189,17 @@ agent's command, with no value in either. The config is an ordinary one:
 A profile works for any coding agent that lets you set its model API URL and
 its key: the runner answers on a local mock, so the agent must be able to
 talk to a URL and a key you choose: the profile hands it the mock's URL
-through a variable in `[env]` (the command never gets `{mock}`), and the
-key through a variable or a line in a file. Start from the toy's `profile.toml`, name the
+through a variable in `[env]` or an argument in its command, and the key
+through a variable or a line in a file. Start from the toy's `profile.toml`, name the
 agent's non-interactive command and its model API (`chat`, `responses` or
 `messages`), say where it reads the key and how it learns the mock's URL,
 and name its tool for each of the four actions, or `none = true` for an
 action it has no tool for. A profile is a TOML file of data, with no code
-and no value. `{python}` and `{profile_dir}` (the profile's folder) may be
-used in commands.
+and no value. `{python}`, `{profile_dir}` (the profile's folder), `{mock}`
+(the mock's base URL) and `{home}` (the flow's HOME) may be used in
+commands. `{mock}` and `{home}` are filled in when each flow starts, so a
+kept config holds neither the port of the run that wrote it nor a path of
+its machine.
 
 ```toml
 name = "my-agent"                    # shown in the output
@@ -217,10 +220,11 @@ variable = "MY_AGENT_API_KEY"        # an environment variable, or
 # shape = "openai"                   # optional: the key's shape
 
 [env]                                # how it learns the mock's URL; {mock} is the mock
-MY_AGENT_BASE_URL = "{mock}/v1"
+MY_AGENT_BASE_URL = "{mock}/v1"      # or put "--base-url", "{mock}/v1" in command
 
-[quiet]                              # switches that turn off its own traffic
-MY_AGENT_NO_TELEMETRY = "1"
+[quiet]                              # switches that turn off its own traffic:
+MY_AGENT_NO_TELEMETRY = "1"          #   variables,
+args = ["--no-update-check"]         #   arguments added after the command, or both
 
 [settings]                           # how a settings file is applied; one of:
 apply = "env"                        #   a variable holds the file's path
@@ -242,6 +246,15 @@ none = true                          # the agent has no such tool: declared scop
 name = "write_file"
 arguments = { path = "{path}", from = "{source}" }   # or content = "{content}"
 ```
+
+An agent that takes its configuration only on its command line needs no
+shell wrapper: give the mock's URL as an argument of `command`, such as
+`"--base-url", "{mock}/v1"`, and its traffic switches as `[quiet] args`. The
+quiet arguments are added after the command in both runs, the agent's
+defaults and the settings file's, and before the arguments of a settings
+file applied as a `flag`, so they must be options the agent takes after its
+prompt. `version_command` is run as written, with the quiet variables only.
+In `[quiet]`, `args` is always that list of arguments, never a variable.
 
 Every action must be named, with a tool or `none = true`, so an action a
 profile forgot is an error and never a pass. `{path}`, `{command}`, `{url}`
@@ -356,7 +369,7 @@ key = "SEARCH_API_KEY"            # the variable (dotenv) or key (ini) the line 
 
 [[flow]]
 id = "quickstart"
-command = ["{python}", "examples/quickstart.py"]   # {python}: the runner's interpreter
+command = ["{python}", "examples/quickstart.py"]   # {python}: the runner's interpreter; {mock} and {home} as in env
 cwd = "."                         # relative to this file
 # work_folder = true              # a fresh work folder as cwd (not with cwd); see Files and the work folder
 # template = "repo-template"      # optional: copy this folder into it first

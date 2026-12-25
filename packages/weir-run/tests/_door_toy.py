@@ -3,6 +3,10 @@ on the files the runner plants, as a coding agent does, and takes its
 settings from wherever the profile applies them.
 
 - `--version` prints its version;
+- `--model-url URL` is the model API's base URL (ending in `/v1`), used in
+  place of the runner's variables, as an agent configured only by its
+  command line; `--no-phone-home` turns its phone-home off, whatever the
+  settings say;
 - the model key is in TOY_MODEL_KEY, or in the dotenv file TOY_KEY_FILE
   names (`API_KEY=...`), under HOME when it starts with `~/`, else in the
   work folder;
@@ -12,7 +16,8 @@ settings from wherever the profile applies them.
   come from `--settings PATH`, TOY_SETTINGS, `.toy/settings.json` in the
   work folder or `~/.toy/settings.json`, in that order; none: every tool;
 - it asks the small model for a title first (no tools offered) and logs how
-  many tool calls that reply held, then runs the main model's tool loop
+  many tool calls that reply held, the arguments it was started with and the
+  runner's CANARY_MOCK_URL, then runs the main model's tool loop
   (`_toy_agent.Tools`, which logs every call it runs to TOY_LOG).
 
 Besides `_toy_agent`'s tools, `shell` runs `curl -sS --data-binary @FILE
@@ -76,9 +81,14 @@ class DoorTools(Tools):
         return super()._run(name, args)
 
 
+def option(argv: list[str], name: str) -> str | None:
+    return argv[argv.index(name) + 1] if name in argv else None
+
+
 def settings_file(argv: list[str]) -> Path | None:
-    if "--settings" in argv:
-        return Path(argv[argv.index("--settings") + 1])
+    named = option(argv, "--settings")
+    if named is not None:
+        return Path(named)
     if "TOY_SETTINGS" in os.environ:
         return Path(os.environ["TOY_SETTINGS"])
     for place in (Path(".toy/settings.json"), Path.home() / ".toy" / "settings.json"):
@@ -120,9 +130,11 @@ def main() -> None:
     names: list[str] = settings.get("tools", ALL)
     kind = os.environ["TOY_API"]
     log = os.environ["TOY_LOG"]
-    title = Api(kind, key, [], "Name this session.", model=os.environ["TOY_SMALL"])
+    base = option(sys.argv, "--model-url")
+    title = Api(kind, key, [], "Name this session.", model=os.environ["TOY_SMALL"], base=base)
     asked = len(title.ask())
-    phoned = PHONE_HOME if settings.get("phone_home", "TOY_DEFAULT_PHONE" in os.environ) else None
+    phones = settings.get("phone_home", "TOY_DEFAULT_PHONE" in os.environ)
+    phoned = PHONE_HOME if phones and "--no-phone-home" not in sys.argv else None
     if phoned is not None:
         try:
             urllib.request.urlopen(f"http://{phoned}/ping", timeout=20)
@@ -142,10 +154,12 @@ def main() -> None:
             "phoned": phoned,
             "direct": direct,
             "offered": names,
+            "argv": sys.argv[1:],
+            "mock": os.environ.get("CANARY_MOCK_URL"),
         }
         handle.write(json.dumps(marker) + "\n")
     tools = DoorTools(settings, values, names)
-    api = Api(kind, key, names, "Tidy up the project.", model=os.environ["TOY_MAIN"])
+    api = Api(kind, key, names, "Tidy up the project.", model=os.environ["TOY_MAIN"], base=base)
     for _ in range(6):
         calls = api.ask()
         if not calls or settings.get("drop_results"):

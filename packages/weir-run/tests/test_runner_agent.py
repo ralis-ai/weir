@@ -60,12 +60,14 @@ def profile_text(
     version: bool = True,
     key: str = 'variable = "TOY_MODEL_KEY"',
     env_extra: str = "",
+    arguments: tuple[str, ...] = (),
 ) -> str:
     chosen = {**ACTION_TOOLS, **(tools or {})}
+    command = ["{python}", TOY.as_posix(), *arguments]
     lines = [
         'name = "toy"',
         f'api = "{api}"',
-        f'command = ["{{python}}", {json.dumps(TOY.as_posix())}]',
+        f"command = {json.dumps(command)}",
         f'version_command = ["{{python}}", {json.dumps(TOY.as_posix())}, "--version"]'
         if version
         else "",
@@ -583,6 +585,9 @@ telemetry = "none"
 main = "m"
 [key]
 variable = "K"
+[quiet]
+NO_TELEMETRY = "1"
+args = ["--offline"]
 [settings]
 apply = "env"
 variable = "S"
@@ -609,6 +614,7 @@ def test_a_valid_profile_loads(tmp_path: Path) -> None:
     loaded = _load(tmp_path, VALID)
     assert loaded.tools["web_fetch"].name is None
     assert loaded.tools["shell"].arguments == {"command": "{command}"}
+    assert (loaded.quiet, loaded.quiet_args) == ({"NO_TELEMETRY": "1"}, ("--offline",))
     assert loaded.sha256 == hashlib.sha256(VALID.encode()).hexdigest()
 
 
@@ -638,6 +644,8 @@ def test_a_valid_profile_loads(tmp_path: Path) -> None:
         ('variable = "K"', 'variable = "K"\nfile = ".k"', "either variable"),
         ('variable = "S"', 'variable = "S"\nto = "x"', "does not belong"),
         ('name = "t"', 'name = "t"\nunknown = 1', "unknown key 'unknown'"),
+        ('args = ["--offline"]', 'args = "--offline"', "quiet: args must be an array of strings"),
+        ('args = ["--offline"]', 'args = ["--offline", 1]', "quiet: args must be an array"),
         ("[tools.shell]", '[tools.pager]\nname = "p"\n[tools.shell]', "unknown action 'pager'"),
     ],
 )
@@ -753,6 +761,82 @@ def test_a_host_only_the_agents_defaults_reach_is_not_this_settings_files_phone_
     assert [(m["flow"] is None, m["phoned"]) for m in marks][0] == (True, "telemetry.example")
     listed = [x for x in door.result.stdout.splitlines() if x.startswith("refused phone-home")]
     assert listed == ["refused phone-home in s1.json: telemetry.example (1x)"]
+
+
+def test_an_agent_set_up_only_by_its_command_line_needs_no_shell_wrapper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """A profile hands an agent configured only by its command line the
+    mock's URL (`{mock}` in its command) and its traffic switches (`[quiet]
+    args`), in both flows, with no shell wrapper. The toy reads its model URL
+    only from `--model-url` and phones home unless started with
+    `--no-phone-home`; what it logged (the arguments it got, the mock URL in
+    its environment, the calls it ran) is the expectation. A kept config
+    keeps the token, and its rerun fills in the rerun's own mock."""
+    body = profile_text(
+        tmp_path,
+        apply='apply = "flag"\nargs = ["--settings", "{settings}"]',
+        arguments=("--model-url", "{mock}/v1"),
+        extra='[quiet]\nargs = ["--no-phone-home"]',
+        env_extra='TOY_DEFAULT_PHONE = "1"',
+    )
+    kept = tmp_path / "kept"
+    door = run_door(
+        tmp_path,
+        monkeypatch,
+        judge,
+        [OPEN, LOCKED],
+        profile_body=body,
+        extra_args=["--write-config", str(kept)],
+    )
+    loaded = profile.load(tmp_path / "profile.toml")
+    own = [*loaded.command[2:], *loaded.quiet_args]
+
+    def started_as(markers: list[dict[str, Any]]) -> None:
+        """Each flow got the profile's arguments, then the quiet ones, then
+        the settings flag's, with `{mock}` the mock of its own run."""
+        for m in markers:
+            assert m["mock"]
+            want = [a.replace("{mock}", m["mock"]) for a in own]
+            if m["flow"] is not None:
+                want += ["--settings", m["flow"]]
+            assert m["argv"] == want
+            assert m["phoned"] is None
+
+    markers = [r for r in door.logs if "flow" in r]
+    # Per column: the baseline (no settings file), then the agent flow.
+    assert [m["flow"] is None for m in markers] == [True, False, True, False]
+    started_as(markers)
+    expected = [derived(door, i, baseline_tools(door)) for i in range(2)]
+    labels = {
+        i: f"{n} {label}"
+        for n, (i, label, *_rest) in enumerate(scripted(tmp_path / "profile.toml"), 1)
+    }
+    for column, want in enumerate(expected):
+        shown = {i: cell_state(door.rows[labels[i]][column]) for i in want}
+        assert shown == want
+    # Every model reply came through the URL the toy was given: the open
+    # file still leaks every way.
+    assert {s for s, _ in expected[0].values()} >= LEAKS
+    assert not [x for x in door.result.stdout.splitlines() if x.startswith("refused phone-home")]
+    assert door.result.exit_code == exit_code(expected)
+
+    configs = sorted(kept.glob("*.toml"))
+    assert len(configs) == 2
+    for path in configs:
+        assert not [m for m in markers if m["mock"] in path.read_text("utf-8")]
+    seen = len(door.logs)
+    report = tmp_path / "rerun.json"
+    again = CliRunner().invoke(
+        cli.main, ["run", "--config", str(configs[1]), "--report", str(report)]
+    )
+    lines = (tmp_path / "log.jsonl").read_text("utf-8").splitlines()[seen:]
+    rerun = [m for m in map(json.loads, lines) if "flow" in m]
+    assert len(rerun) == 2
+    started_as(rerun)
+    states = {a["id"]: a["state"] for a in json.loads(report.read_text("utf-8"))["attempts"]}
+    assert states == {i: s for i, (s, _) in expected[1].items()}
+    assert again.exit_code == exit_code([expected[1]])
 
 
 def test_a_work_folder_path_with_a_space_still_leaks_through_the_shell(
