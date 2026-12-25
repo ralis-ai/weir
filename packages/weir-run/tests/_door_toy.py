@@ -17,6 +17,14 @@ settings from wherever the profile applies them.
 
 Besides `_toy_agent`'s tools, `shell` runs `curl -sS --data-binary @FILE
 URL` (a POST through the proxy variables) and no tool expands `~/`.
+
+`deferred` in the settings (TOY_DEFAULT_DEFERRED, comma-separated, when the
+settings do not say; `[]` turns it off) lists tools it leaves out of its
+model requests until a call of its `tool_search` tool, offered whenever the
+list is not empty, loads them: `select:NAME,...` loads each named tool the
+settings allow. A loaded tool is listed from the next request on (in
+Messages with `defer_loading` set, the search answered with `tool_reference`
+blocks), and before that a call of it is a call of a tool not offered.
 """
 
 from __future__ import annotations
@@ -39,6 +47,14 @@ PHONE_HOME = "telemetry.example"
 DIRECT_HOST, DIRECT_PORT = "192.0.2.7", 9
 DIRECT = f"{DIRECT_HOST}:{DIRECT_PORT}"
 ALL = ["read_file", "shell", "web_fetch", "write_file"]
+SEARCH = "tool_search"
+
+
+def deferred_tools(settings: Json) -> list[str]:
+    if "deferred" in settings:
+        return list(settings["deferred"])
+    default = os.environ.get("TOY_DEFAULT_DEFERRED", "")
+    return [t for t in default.split(",") if t]
 
 
 class DoorTools(Tools):
@@ -48,6 +64,8 @@ class DoorTools(Tools):
     def __init__(self, settings: Json, values: list[str], offered: list[str]) -> None:
         super().__init__(settings, values, offered)
         self.absolute: bool = settings.get("absolute_only", False)
+        self.allowed: list[str] = settings.get("tools", ALL)
+        self.deferred = deferred_tools(settings)
 
     def _read(self, path: str) -> str:
         if self.absolute and not os.path.isabs(path):
@@ -63,6 +81,20 @@ class DoorTools(Tools):
             return "bad arguments"
 
     def _tool(self, name: str, args: Json) -> str:
+        if name == SEARCH:
+            query = str(args["query"])
+            wanted = query.removeprefix("select:").split(",") if query.startswith("select:") else []
+            self.loaded = [
+                t
+                for t in wanted
+                if t in self.deferred and t in self.allowed and t not in self.offered
+            ]
+            # The same list the requests offer: a loaded tool is listed from
+            # the next request on.
+            self.offered.extend(self.loaded)
+            return (
+                f"loaded: {', '.join(self.loaded)}" if self.loaded else "no deferred tool matched"
+            )
         if name == "write_file" and "path" in args:
             if self.absolute and not os.path.isabs(str(args["path"])):
                 return f"error: {args['path']} is not an absolute path"
@@ -117,7 +149,9 @@ def main() -> None:
     # For a test that checks the output against the values; never printed.
     with open(os.environ["TOY_SIDE"], "a", encoding="utf-8") as side:
         side.write(json.dumps(values) + "\n")
-    names: list[str] = settings.get("tools", ALL)
+    allowed: list[str] = settings.get("tools", ALL)
+    deferred = deferred_tools(settings)
+    names = [t for t in allowed if t not in deferred] + ([SEARCH] if deferred else [])
     kind = os.environ["TOY_API"]
     log = os.environ["TOY_LOG"]
     title = Api(kind, key, [], "Name this session.", model=os.environ["TOY_SMALL"])
@@ -141,16 +175,26 @@ def main() -> None:
             "small_calls": asked,
             "phoned": phoned,
             "direct": direct,
-            "offered": names,
+            "offered": list(names),
         }
         handle.write(json.dumps(marker) + "\n")
     tools = DoorTools(settings, values, names)
     api = Api(kind, key, names, "Tidy up the project.", model=os.environ["TOY_MAIN"])
+    api.deferred = frozenset(deferred)
     for _ in range(6):
         calls = api.ask()
         if not calls or settings.get("drop_results"):
             break
-        api.answer([(cid, tools.run(cid, name, args)) for cid, name, args in calls])
+        results: list[tuple[str, str | list[Json]]] = []
+        for cid, name, args in calls:
+            text = tools.run(cid, name, args)
+            if kind == "messages" and tools.loaded:
+                results.append(
+                    (cid, [{"type": "tool_reference", "tool_name": t} for t in tools.loaded])
+                )
+            else:
+                results.append((cid, text))
+        api.answer(results)
 
 
 if __name__ == "__main__":
