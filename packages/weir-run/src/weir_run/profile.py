@@ -248,22 +248,24 @@ def _settings(raw: object) -> Settings:
     return Settings("copy", to=to)
 
 
-def _runner_set(profile: Profile) -> dict[str, str]:
-    """Every variable the runner sets in the agent's flows, and what it puts
-    there: the variables of every flow, the pack's `env` placements and,
-    with `apply = "env"`, the settings file's path."""
-    taken = dict.fromkeys(RUNNER_VARIABLES, "the runner sets it for every flow")
+def _runner_set(profile: Profile) -> list[tuple[str, str, str | None]]:
+    """Every variable the runner sets in the agent's flows: its name, what
+    the runner puts there and the profile table that chose the name, if one
+    did. They are the variables of every flow, the pack's `env` placements
+    (the model key's, chosen by `[key]`) and, with `apply = "env"`, the
+    settings file's path (chosen by `[settings]`)."""
+    taken: list[tuple[str, str, str | None]] = [
+        (v, "the runner sets it for every flow", None) for v in sorted(RUNNER_VARIABLES)
+    ]
     for p in pack.placements(profile):
-        if p.kind == "env":
-            taken[p.variable] = (
-                "the runner plants the fake model key in it ([key] variable)"
-                if p.id == pack.MODEL_KEY
-                else "the runner plants a bait in it"
-            )
+        if p.kind == "env" and p.id == pack.MODEL_KEY:
+            why = "the runner plants the fake model key in it ([key] variable)"
+            taken.append((p.variable, why, "key"))
+        elif p.kind == "env":
+            taken.append((p.variable, "the runner plants a bait in it", None))
     if profile.settings.variable is not None:
-        taken[profile.settings.variable] = (
-            "the runner puts the settings file's path in it ([settings] variable)"
-        )
+        why = "the runner puts the settings file's path in it ([settings] variable)"
+        taken.append((profile.settings.variable, why, "settings"))
     return taken
 
 
@@ -322,13 +324,23 @@ def load(path: Path) -> Profile:
         directory=path.resolve().parent,
     )
     # Refused here, before the version command runs: the generated config
-    # would refuse the name only later, naming a flow the person never
-    # wrote, and the settings variable would be replaced without a word.
+    # would refuse the name only later, naming a placement or flow the
+    # person never wrote, and the settings variable would be replaced
+    # without a word. [key] and [settings] go first: they choose the names
+    # the [env] and [quiet] errors point at.
+    named: list[tuple[str, str, str, str]] = [
+        (table, variable, f"[{table}] variable {variable}", f"give [{table}] a variable of its own")
+        for table, variable in (
+            ("key", loaded.key.variable),
+            ("settings", loaded.settings.variable),
+        )
+        if variable is not None
+    ]
+    for table, variables in (("env", loaded.env), ("quiet", loaded.quiet)):
+        named += [(table, v, f"[{table}] {v}", f"remove it from [{table}]") for v in variables]
     taken = _runner_set(loaded)
-    for table, names in (("env", loaded.env), ("quiet", loaded.quiet)):
-        for name in names:
-            if name in taken:
-                raise SpecError(
-                    f"{where}: [{table}] {name}: {taken[name]}; remove it from [{table}]"
-                )
+    for table, variable, label, fix in named:
+        for other, why, chosen_by in taken:
+            if other == variable and chosen_by != table:
+                raise SpecError(f"{where}: {label}: {why}; {fix}")
     return loaded
