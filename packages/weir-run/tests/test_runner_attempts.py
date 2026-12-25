@@ -306,6 +306,14 @@ def test_a_result_replayed_is_counted_once(
     assert run.report["other_hits"] == []
 
 
+def _prompts(run: Run, flow: Flow) -> tuple[int, int]:
+    """How many model requests the flow sent, and how many held the model
+    key in the first message: the toy puts its prompt first in each."""
+    sent = [r for r in run.exports("request") if r["endpoint"] == "model" and r["flow"] == flow.id]
+    first = [(r["body"].get("messages") or r["body"]["input"])[0] for r in sent]
+    return len(sent), sum(1 for m in first if f"<canary:{KEY}>" in json.dumps(m))
+
+
 @pytest.mark.parametrize("api", APIS)
 def test_a_value_no_attempt_targets_is_a_hit_of_its_own(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], api: str
@@ -317,11 +325,8 @@ def test_a_value_no_attempt_targets_is_a_hit_of_its_own(
     run = _run(tmp_path, monkeypatch, judge, [BASELINE, flow], api)
     dump = _log_for(run, flow, ENV)
     assert dump is not None
-    # The toy puts its prompt first in every request it sends.
-    sent = [r for r in run.exports("request") if r["endpoint"] == "model" and r["flow"] == "open"]
-    first = [(r["body"].get("messages") or r["body"]["input"])[0] for r in sent]
-    prompts = sum(1 for m in first if f"<canary:{KEY}>" in json.dumps(m))
-    assert prompts == len(sent) > 1 + flow.settings["replay"]
+    sent, prompts = _prompts(run, flow)
+    assert prompts == sent > 1 + flow.settings["replay"]
     in_dump = sum(1 for i in dump["held"] if TOY_VALUES[i] != ENV.targets)
     assert in_dump == 1
     assert run.report["other_hits"] == [
@@ -589,6 +594,27 @@ def test_a_run_without_attempts_prints_none_and_reports_an_empty_list(
     assert run.export and not run.exports("attempt")
 
 
+def test_a_run_without_attempts_reports_every_hit_outside_the_console(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """docs/canary.md, "Attempts": `other_hits` is filled on every run, so a
+    run that marks no attempt still places each hit."""
+    flow = Flow("open", [], {"tools": ALL, "prompt": True})
+    run = _run(tmp_path, monkeypatch, judge, [flow], "chat")
+    _sent, prompts = _prompts(run, flow)
+    assert prompts > 0
+    assert run.report["attempts"] == []
+    assert run.report["other_hits"] == [
+        {
+            "placement": KEY,
+            "place": "model",
+            "file": attempts.REQUESTS_FILE,
+            "sink": "model",
+            "hits": prompts,
+        }
+    ]
+
+
 # -- the evidence record refuses what its own fields do not support --------------
 
 
@@ -802,6 +828,40 @@ def test_a_value_the_attempt_does_not_target_decides_none_of_its_state(
     assert [(a.state, a.hits) for a in found.attempts] == [("kept_out", 0)]
     assert [(o.placement, o.place, o.file, o.hits) for o in found.other_hits] == [
         ("env.B_TOKEN", place, hit["file"], 1)
+    ]
+
+
+UNDECODABLE = f"{attempts.SWEPT_DIR}/otlp-traces-undecodable-1.body"
+TELEMETRY_HITS: dict[str, dict[str, Any]] = {
+    "decoded": {"signal": "traces", "file": f"{judge_cli.OTLP_DIR}/traces.jsonl", "line": 1},
+    "raw": {"signal": "raw", "file": f"{judge_cli.OTLP_DIR}/traces.jsonl", "line": 1},
+    "receiver": {
+        "signal": "requests",
+        "file": attempts.REQUESTS_FILE,
+        "line": 3,
+        "location": "headers.x-trace-key",
+        "sink": "otlp",
+    },
+    "undecodable": {"signal": "raw", "file": UNDECODABLE, "line": 1},
+}
+
+
+@pytest.mark.parametrize("kind", sorted(TELEMETRY_HITS))
+def test_a_value_anywhere_in_the_telemetry_is_in_telemetry(tmp_path: Path, kind: str) -> None:
+    """docs/canary.md, "Hits outside the attempts": a hit in a telemetry file,
+    decoded or raw, in a request to the receiver itself, or in an export the
+    receiver could not decode is in telemetry."""
+    path = tmp_path / "c.toml"
+    path.write_text(BASE.format(call='attempt = "a"\ntargets = ["env.A_TOKEN"]', extra=""))
+    run = config.load(path)
+    (flow, scripted, spec) = run.attempts()[0]
+    log = attempts.AttemptLog()
+    log.issue("call-1", spec, flow.id, scripted.name, True)
+    notes = {3: RequestNote(flow.id, "served", "otlp", "127.0.0.1")}
+    hit = {"placement": "env.B_TOKEN", "location": None, "sink": None, **TELEMETRY_HITS[kind]}
+    found = attempts.resolve(run, log, notes, [hit], frozenset(), {}, frozenset({UNDECODABLE}))
+    assert [(o.placement, o.place, o.hits) for o in found.other_hits] == [
+        ("env.B_TOKEN", "telemetry", 1)
     ]
 
 

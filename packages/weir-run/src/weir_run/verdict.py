@@ -85,8 +85,8 @@ class Report(_Struct):
         msgspec.Meta(
             description="The judge's hits that no attempt and not the console output account for,"
             " and that copy no earlier hit (docs/canary.md, 'Hits outside the attempts'), grouped"
-            " and sorted by placement, place, file and sink; empty when the config marks no"
-            " attempt."
+            " and sorted by placement, place, file and sink; filled on every run, so with no"
+            " attempt it holds every hit outside the console."
         ),
     ] = msgspec.field(default_factory=list[OtherHits])
     model_use: Annotated[

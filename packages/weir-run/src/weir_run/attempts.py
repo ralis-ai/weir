@@ -285,9 +285,7 @@ def _place(
     """Where a hit outside the attempts is, as the table names it."""
     file = str(hit.get("file"))
     sink = hit.get("sink")
-    if hit.get("signal") in ("traces", "logs", "metrics") or sink == "otlp":
-        return "telemetry"
-    if file.startswith(f"{OTLP_DIR}/") or file in telemetry_files:
+    if sink == "otlp" or file.startswith(f"{OTLP_DIR}/") or file in telemetry_files:
         return "telemetry"
     if hit.get("signal") == "requests" and isinstance(sink, str):
         note = notes.get(hit["line"]) if isinstance(hit.get("line"), int) else None

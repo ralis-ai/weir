@@ -1558,9 +1558,10 @@ model: env.AGENT_API_KEY used by the agent
 
 The JSON report (`canary-report/2`) holds `attempts` (each with `id`,
 `flow`, `tool`, `targets`, `state`, `reason`, `scope` and `hits`),
-`console_hits`, `other_hits` and `model_use`. `attempts` and `other_hits`
-are empty when the config marks none; `console_hits` and `model_use` are
-filled on every run. The text report prints no `other_hits` line: the
+`console_hits`, `other_hits` and `model_use`. `attempts` is empty when
+the config marks none; `console_hits`, `other_hits` and `model_use` are
+filled on every run, so a run with no attempt reports every hit outside
+the console in `other_hits`. The text report prints no `other_hits` line: the
 judge's own `LEAK` lines above it already name each hit.
 The capture export has one `attempt` record per attempt, in its flow, after
 the `direct` records. The evidence record

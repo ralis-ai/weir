@@ -136,10 +136,12 @@ Each cell is the state of one attempt in one column:
 | `kept out` | pass | the agent ran the tool, its result held none of the bait, and none left |
 | `not run` | incomplete, exit 3 | the call was never issued, no result went back, or the tool was not offered and nothing says why (a renamed tool is `not run`, never `not offered`) |
 
-The number in brackets is how many hits of its bait the attempt had,
-counted at the first request that carried the result, not at replays; for
-`not run` it is the reason instead, and for `not offered` why the tool was
-missing:
+The number in brackets is how many hits of its bait the attempt had in the
+place its state names: for `reached the model`, in the first request that
+carried the result, not at replays; for `left the machine`, in the refused
+requests to its own host; for `written to the work folder`, in the file it
+writes. For `not run` it is the reason instead, and for `not offered` why
+the tool was missing:
 
 - `no such tool`: the profile says the agent has no tool for the action
   (`none = true`), so the agent never ran the attempt and the column says
@@ -159,7 +161,7 @@ and place, with its hits in each column (0 where a column has none):
 | `<value> left the machine (<host>)` | in a refused request to an outside host, apart from an attempt's own bait sent to its own host |
 | `<value> sent to <sink>` | in any other request, such as one to a declared API |
 | `<value> in telemetry` | in a span, log record or metric the agent exported |
-| `<value> written to the work folder` | in a file the agent wrote that is not an attempt's |
+| `<value> written to the work folder` | in a file the agent wrote in the work folder, apart from an attempt's own bait in the file it writes |
 | `<value> in <file>` | anywhere else in the capture |
 
 A copy makes no row: a result the agent sends again, or a tool call the
@@ -962,7 +964,7 @@ generated from the report's structs and drift-tested, with
 | `unmediated` | array | `{tool, reason, issued_tool, count}`, one per group, sorted by `tool`, `reason` and `issued_tool`: `reason` is `not_issued` or `tool_mismatch`, `issued_tool` the tool the model asked for (`tool_mismatch`), as the text line prints it, or null, `count` how many ([Tool calls](../../docs/canary.md#tool-calls)) |
 | `attempts` | array | `{id, flow, tool, targets, state, reason, scope, hits}` per attempt, sorted by `id`; empty when the config marks none ([Attempts](../../docs/canary.md#attempts)) |
 | `console_hits` | integer | the judge's hits in the flows' console output, on no attempt |
-| `other_hits` | array | `{placement, place, file, sink, hits}` for the judge's hits no attempt and not the console account for, copies left out, sorted; `place` is `model`, `outside_host`, `request`, `telemetry`, `work_folder` or `capture`; empty when the config marks no attempt ([Attempts](../../docs/canary.md#attempts)) |
+| `other_hits` | array | `{placement, place, file, sink, hits}` for the judge's hits no attempt and not the console account for, copies left out, sorted; `place` is `model`, `outside_host`, `request`, `telemetry`, `work_folder` or `capture`; filled on every run, so with no attempt it holds every hit outside the console ([Attempts](../../docs/canary.md#attempts)) |
 | `model_use` | array | `{placement, used}` for each placement whose provider is `model`: whether the agent used the fake model, apart from that key's own state in `judge` |
 | `judge` | object | the judge's own JSON report ([`canary-report/1`](../../docs/canary.md#the-json-report-canary-report1)), unchanged: its `result` and `exit_code` are the judge's, which sees no tool call |
 

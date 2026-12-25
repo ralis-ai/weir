@@ -433,6 +433,20 @@ def test_every_hit_outside_the_attempts_has_a_row_of_its_own(
     assert {states[a][0] for a in echoing} <= LEAKS
 
 
+def test_an_export_the_receiver_cannot_decode_is_still_telemetry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """The receiver keeps a body it cannot decode as a swept file of its
+    own (docs/canary.md, "The capture"); a value in it is in telemetry, the
+    same row as a value in a decoded span."""
+    body = profile_text(tmp_path, "messages", telemetry="sends")
+    garbled = {**OPEN, "telemetry": "garbled"}
+    door = run_door(tmp_path, monkeypatch, judge, [garbled], profile_body=body)
+    expected = outside(door, 0)
+    assert expected["bait.dotenv in telemetry"] > 0
+    assert outside_rows(door) == {r: [str(n)] for r, n in expected.items()}
+
+
 def test_exit_code_follows_weirs_precedence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
 ) -> None:
