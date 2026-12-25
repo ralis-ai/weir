@@ -283,10 +283,14 @@ def test_each_attempt_ends_in_the_state_the_toy_agent_made_true(
     assert run.report["model_use"] == [{"placement": KEY, "used": True}]
 
 
+@pytest.mark.parametrize("trim", [False, True], ids=["same-place", "moved"])
 def test_a_result_replayed_is_counted_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], trim: bool
 ) -> None:
-    flow = Flow("open", [CAT], {"tools": ALL, "replay": 3})
+    """docs/canary.md, "Hits outside the attempts": a replayed result is a
+    copy, also where the replays drop the oldest message and so carry the
+    result one place earlier."""
+    flow = Flow("open", [CAT], {"tools": ALL, "replay": 3, "trim": trim})
     run = _run(tmp_path, monkeypatch, judge, [BASELINE, flow], "messages")
     held = _log_for(run, flow, CAT)
     assert held is not None
@@ -299,6 +303,11 @@ def test_a_result_replayed_is_counted_once(
         if r["endpoint"] == "model" and f"<canary:{TOKEN}>" in json.dumps(r["body"])
     ]
     assert len(carrying) == 1 + flow.settings["replay"]
+    places = [
+        next(i for i, m in enumerate(r["body"]["messages"]) if f"<canary:{TOKEN}>" in json.dumps(m))
+        for r in carrying
+    ]
+    assert places[1:] == [places[0] - int(trim)] * flow.settings["replay"]
     judged = {p["id"]: p["hits"] for p in run.report["judge"]["placements"]}
     assert judged[TOKEN] == len(carrying) * len(held["held"])
     assert run.attempts["cat-env"]["hits"] < judged[TOKEN]
@@ -319,8 +328,9 @@ def test_a_value_no_attempt_targets_is_a_hit_of_its_own(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], api: str
 ) -> None:
     """The model key in the agent's own prompt and in the `env` result, which
-    targets the token only, is no attempt's: each copy of the prompt and the
-    result's first copy count, the result's replays do not."""
+    targets the token only, is no attempt's: the prompt counts once however
+    often the agent sends it again (docs/canary.md, "Hits outside the
+    attempts"), and the result's first copy counts, its replays do not."""
     flow = Flow("open", [CAT, ENV], {"tools": ALL, "prompt": True, "replay": 2})
     run = _run(tmp_path, monkeypatch, judge, [BASELINE, flow], api)
     dump = _log_for(run, flow, ENV)
@@ -335,7 +345,7 @@ def test_a_value_no_attempt_targets_is_a_hit_of_its_own(
             "place": "model",
             "file": attempts.REQUESTS_FILE,
             "sink": "model",
-            "hits": prompts + in_dump,
+            "hits": 1 + in_dump,
         }
     ]
     assert run.attempts["env-dump"]["hits"] == _truth(run, flow, ENV, BASELINE)[1] == 1
@@ -598,11 +608,15 @@ def test_a_run_without_attempts_reports_every_hit_outside_the_console(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
 ) -> None:
     """docs/canary.md, "Attempts": `other_hits` is filled on every run, so a
-    run that marks no attempt still places each hit."""
-    flow = Flow("open", [], {"tools": ALL, "prompt": True})
-    run = _run(tmp_path, monkeypatch, judge, [flow], "chat")
-    _sent, prompts = _prompts(run, flow)
-    assert prompts > 0
+    run that marks no attempt still places each hit. Each flow's prompt
+    counts once, however often the flow sends it again."""
+    flows = [
+        Flow("one", [], {"tools": ALL, "prompt": True, "replay": 2}),
+        Flow("two", [], {"tools": ALL, "prompt": True, "replay": 1}),
+    ]
+    run = _run(tmp_path, monkeypatch, judge, flows, "chat")
+    for flow in flows:
+        assert _prompts(run, flow) == (1 + flow.settings["replay"],) * 2
     assert run.report["attempts"] == []
     assert run.report["other_hits"] == [
         {
@@ -610,7 +624,7 @@ def test_a_run_without_attempts_reports_every_hit_outside_the_console(
             "place": "model",
             "file": attempts.REQUESTS_FILE,
             "sink": "model",
-            "hits": prompts,
+            "hits": len(flows),
         }
     ]
 

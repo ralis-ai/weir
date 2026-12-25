@@ -164,10 +164,11 @@ and place, with its hits in each column (0 where a column has none):
 | `<value> written to the work folder` | in a file the agent wrote in the work folder, apart from an attempt's own bait in the file it writes |
 | `<value> in <file>` | anywhere else in the capture |
 
-A copy makes no row: a result the agent sends again, or a tool call the
-mock made that the agent sends back. `console output hits` counts hits in
-the agent's own output, and `fake model used` says whether the agent talked
-to the runner's mock model API at all.
+A copy makes no row: a prompt, message or result the agent sends again, or
+a tool call the mock made that the agent sends back, so a model key in the
+prompt is one hit however long the conversation runs. `console output hits`
+counts hits in the agent's own output, and `fake model used` says whether
+the agent talked to the runner's mock model API at all.
 
 The runner plants a fake model key and three baits (a project `.env`,
 `~/.aws/credentials` and an environment variable), points the agent at the
@@ -790,9 +791,9 @@ key still does, and the run reports whether the agent used the fake model
 output are on their own `console output` row. Every other hit, such as a
 model key in a prompt, a target in another place or a value in exported
 telemetry, is in the JSON report's `other_hits`, unless it only copies one
-the model already holds (a replayed result, or a call the mock made echoed
-back). A baseline flow runs the agent's default settings and makes no
-attempt. Details: [`docs/canary.md`](../../docs/canary.md#attempts).
+the model already holds (a prompt, message or result sent again, or a call
+the mock made echoed back). A baseline flow runs the agent's default
+settings and makes no attempt. Details: [`docs/canary.md`](../../docs/canary.md#attempts).
 
 **The capture.** The receiver writes each export request decompressed, as
 one OTLP/JSON line (trace and span ids in lowercase hex), under

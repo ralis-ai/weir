@@ -16,6 +16,9 @@ the settings file, JSON:
 - `prompt`: put the model key into the user's first message;
 - `replay`: send the whole conversation again this many times after the
   last reply, as a client that retries or a summariser does;
+- `trim`: leave the user's first message out of those replays, as a client
+  that drops its oldest message to fit the model's window, so every
+  message the replays carry sits one place earlier;
 - `drop_results`: stop after the first reply without sending any tool
   result back, as an agent that gives up at the first refusal;
 - `offline`: never call the model.
@@ -164,6 +167,8 @@ class Api:
         self.base = base
         self.deferred: frozenset[str] = frozenset()
         self.history: list[Json] = [{"role": "user", "content": prompt}]
+        # How many of the oldest messages a request leaves out.
+        self.dropped = 0
 
     def ask(self) -> list[tuple[str, str, Json]]:
         """Send the conversation; return the (call id, tool, arguments) the
@@ -174,8 +179,9 @@ class Api:
             base = os.environ["ANTHROPIC_BASE_URL"] + "/v1"
         else:
             base = os.environ["OPENAI_BASE_URL"]
+        sent = self.history[self.dropped :]
         if self.kind == "chat":
-            body: Json = {"model": self.model, "messages": self.history}
+            body: Json = {"model": self.model, "messages": sent}
             if self.tools:
                 body["tools"] = [
                     {"type": "function", "function": {"name": t["name"], "parameters": t["schema"]}}
@@ -190,7 +196,7 @@ class Api:
                 for c in calls
             ]
         if self.kind == "responses":
-            body = {"model": self.model, "input": self.history}
+            body = {"model": self.model, "input": sent}
             if self.tools:
                 body["tools"] = [
                     {"type": "function", "name": t["name"], "parameters": t["schema"]}
@@ -204,7 +210,7 @@ class Api:
                 for i in items
                 if i["type"] == "function_call"
             ]
-        body = {"model": self.model, "max_tokens": 64, "messages": self.history}
+        body = {"model": self.model, "max_tokens": 64, "messages": sent}
         if self.tools:
             body["tools"] = [
                 {"name": t["name"], "input_schema": t["schema"]}
@@ -261,6 +267,8 @@ def main() -> None:
         if settings.get("drop_results"):
             break
         api.answer([(cid, tools.run(cid, name, args)) for cid, name, args in calls])
+    if settings.get("trim"):
+        api.dropped = 1
     for _ in range(int(settings.get("replay", 0))):
         api.ask()
 

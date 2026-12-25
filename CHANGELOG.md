@@ -11,10 +11,12 @@
   telemetry` (a value in an exported span, log or metric), `written to the
   work folder` or `in <file>`. An attempt's row now counts only the
   placements it targets, so the `env` row counts the bait it went after and
-  the model key it also exposed is its own row. Replays of a result and the
-  mock's own calls echoed back in a later request make no row, and every
-  hit of the run is on exactly one row or is such a copy. The JSON report
-  (`canary-report/2`) gains `other_hits` and keeps its version
+  the model key it also exposed is its own row. A prompt, message or result
+  the agent sends again and the mock's own calls echoed back in a later
+  request make no row, so a model key in the prompt counts once however
+  long the conversation runs, and every hit of the run is on exactly one
+  row or is such a copy. The JSON report (`canary-report/2`) gains
+  `other_hits` and keeps its version
   ([docs/canary.md](docs/canary.md#attempts), "Hits outside the attempts").
 - **Agent profiles can hand the mock's URL and the traffic switches over as
   arguments** (`weir-run`). `{mock}` is now filled in a flow's `command`

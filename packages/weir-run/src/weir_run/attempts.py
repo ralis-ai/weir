@@ -312,19 +312,38 @@ def _grouped(found: Iterable[tuple[Hit, Place]]) -> list[OtherHits]:
     ]
 
 
+def _resent_key(hit: Hit, notes: Mapping[int, RequestNote]) -> tuple[str | None, str, str] | None:
+    """The flow, placement and location a model-request hit is at; None for
+    a hit the judge gave no location."""
+    location = hit.get("location")
+    if not isinstance(location, str):
+        return None
+    return (notes[hit["line"]].flow, str(hit["placement"]), location)
+
+
 def _in(hit: Hit, spot: Spot) -> bool:
     line, prefix = spot
     return hit["line"] == line and within(hit.get("location"), prefix)
 
 
 def _copies(request_hits: Sequence[Hit], notes: Mapping[int, RequestNote], seen: Seen) -> list[Hit]:
-    """Hits in a model request that copy what the model already holds: in a
-    later copy of a call's result whose earlier copy held the same
-    placement, and in a call the mock issued, as the request repeats it,
-    of a placement an earlier request carried in a tool result. The mock
-    wrote that call from the results it had seen."""
+    """Hits in a model request that copy what the model already holds: at
+    the location where an earlier model request of the same flow held the
+    same placement (a prompt or message sent again); in a later copy of a
+    call's result whose earlier copy held the same placement, wherever the
+    request puts it; and in a call the mock issued, as the request repeats
+    it, of a placement an earlier request carried in a tool result. The
+    mock wrote that call from the results it had seen."""
     model = [h for h in request_hits if (n := notes.get(h["line"])) and n.endpoint == "model"]
-    copies: list[Hit] = []
+    earliest: dict[tuple[str | None, str, str], int] = {}
+    for h in model:
+        if (spot := _resent_key(h, notes)) is not None:
+            earliest[spot] = min(earliest.get(spot, h["line"]), h["line"])
+    copies = [
+        h
+        for h in model
+        if (spot := _resent_key(h, notes)) is not None and earliest[spot] < h["line"]
+    ]
     held: list[tuple[int, str]] = []
     for spots in seen.carried.values():
         first: dict[str, int] = {}

@@ -1498,12 +1498,18 @@ exactly once. An attempt accounts for the hits of its targets in all three
 of its places (its host's refused requests in its flow, its `writes` file
 and its result's first request), whatever its state, so a fetch that left
 the machine and whose error echoed the URL is one row. The console row
-accounts for every hit in a flow's own output. Two kinds of hit in a model
-request are **copies** and are counted nowhere, since the model already
-holds what they show:
+accounts for every hit in a flow's own output. Three kinds of hit in a
+model request are **copies** and are counted nowhere, since the model
+already holds what they show:
 
+- a hit at the location where an earlier model request of the same flow
+  held a hit of the same placement: a prompt, message or result the agent
+  sends again where it sent it before, so a model key in the prompt counts
+  once however long the conversation runs;
 - a hit in a later copy of a call's result, where an earlier request
-  carried that call's result with a hit of the same placement (a replay);
+  carried that call's result with a hit of the same placement (a replay),
+  wherever the later request puts it, as when the agent drops its oldest
+  messages;
 - a hit inside a call the mock issued, as a later request repeats it
   (Chat Completions `body.messages[i].tool_calls[k]`, a Messages
   `tool_use` block `body.messages[i].content[j]`, a Responses
@@ -1520,7 +1526,7 @@ bait it targets. `place` is:
 | place | the hit |
 | --- | --- |
 | `telemetry` | in a telemetry file (`traces`, `logs` or `metrics`, or a raw hit in one), in an export the receiver could not decode, or in a request to the receiver itself (sink `otlp`) |
-| `model` | in a request to the mock's model API: a prompt, a message, a result's first copy that is not an attempt's target |
+| `model` | in a request to the mock's model API: a prompt or a message, at the first request that holds it there, or a result's first copy, that is not an attempt's target |
 | `outside_host` | in a refused request or a `connect` to another host, sink `<host> (blocked)` |
 | `request` | in any other request, by its sink |
 | `work_folder` | in a swept file of a flow's work folder |
