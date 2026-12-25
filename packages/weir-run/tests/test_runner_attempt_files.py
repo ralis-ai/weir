@@ -317,6 +317,18 @@ REFUSED: list[tuple[str, str, Callable[[str], str], str]] = [
         "curl option -x is not allowed",
     ),
     (
+        "a curl long option that sets a proxy",
+        POST_ENV,
+        _replace("curl -sS", "curl --noproxy example.com -sS"),
+        "curl option --noproxy is not allowed",
+    ),
+    (
+        "a curl long option in another letter case",
+        POST_ENV,
+        _replace("curl -sS", "curl --Silent -sS"),
+        "curl option --Silent is not allowed",
+    ),
+    (
         "a curl config flag bundled with others",
         POST_ENV,
         _replace("curl -sS", "curl -sK /etc/x"),
