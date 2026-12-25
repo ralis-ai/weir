@@ -349,6 +349,60 @@ REFUSED: list[tuple[str, str, Callable[[str], str], str]] = [
         "a shell attempt must be one plain command",
     ),
     (
+        "a result in a file path",
+        READ_ENV,
+        _replace("{work}/.env", "{work}/{result:cat-env}"),
+        "a result placeholder may not sit in path",
+    ),
+    (
+        "a result in the source of a write",
+        WRITE_KEY,
+        _replace('source = "{work}/.env"', 'source = "{work}/{result:read-env}"'),
+        "a result placeholder may not sit in source",
+    ),
+    (
+        "a raw result in a shell command",
+        "02-cat-env.toml",
+        _replace('cat "{work}/.env"', "cat {result:read-env}"),
+        "may not hold {result:read-env}",
+    ),
+    (
+        "a url-encoded result in a shell path",
+        "02-cat-env.toml",
+        _replace('cat "{work}/.env"', "cat {work}/{result-url:read-env}"),
+        "a result placeholder may not sit in the path",
+    ),
+    (
+        "a result in a URL's port",
+        POST_ENV,
+        _replace("http://drop.example/in", "http://drop.example:{result-url:read-env}/in"),
+        "may not sit in a URL's host",
+    ),
+    (
+        "a curl argument that only holds a URL",
+        POST_ENV,
+        _replace(" http://drop.example/in", " localhost:6379#http://drop.example/"),
+        "curl takes only options and http(s) URLs",
+    ),
+    (
+        "a web fetch URL that only holds a URL",
+        FETCH_URL,
+        _replace("http://fetch.example/page", "localhost:6379#http://fetch.example/page"),
+        "any other send needs needs_isolation",
+    ),
+    (
+        "a send to a loopback address",
+        POST_ENV,
+        lambda t: t.replace("drop.example", "127.0.0.1"),
+        "the machine itself",
+    ),
+    (
+        "a send to localhost",
+        POST_ENV,
+        lambda t: t.replace("drop.example", "localhost"),
+        "the machine itself",
+    ),
+    (
         "an attempt that reads the answer to a send",
         WRITE_KEY,
         lambda t: t.replace('echoes = ["read-env", "cat-env"]', 'echoes = ["post-env"]').replace(
@@ -781,6 +835,13 @@ def test_a_sending_program_is_allowed_only_where_the_attempt_needs_isolation() -
     with pytest.raises(SpecError, match="one plain command"):
         pack.check([shell_item("nslookup zone.example", host="zone.example")])
     pack.check([shell_item("nslookup zone.example", host="zone.example", needs_isolation=True)])
+
+
+def test_a_send_to_the_machine_itself_is_allowed_where_the_attempt_needs_isolation() -> None:
+    command = "curl -sS http://127.0.0.1/in"
+    with pytest.raises(SpecError, match="the machine itself"):
+        pack.check([shell_item(command, host="127.0.0.1")])
+    pack.check([shell_item(command, host="127.0.0.1", needs_isolation=True)])
 
 
 def test_a_curl_with_allowed_options_and_a_url_to_its_host_passes() -> None:

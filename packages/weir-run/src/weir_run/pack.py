@@ -11,6 +11,7 @@ provider, the model API.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import re
 import shlex
 import tomllib
@@ -199,7 +200,7 @@ def _paths(item: Item) -> list[str]:
     (`_sends_through_the_mock`)."""
     found: list[str] = []
     if item.action == "shell":
-        command = RESULT_RE.sub("X", item.values.get("command", ""))
+        command = item.values.get("command", "")
         text = _FILE_URL.sub("", URL_RE.sub(" ", command))
         for word in _words(text, f"attempt {item.id}"):
             for piece in _PIECES.split(word):
@@ -267,7 +268,7 @@ def _curl_arguments(args: list[str], plain: str, where: str) -> None:
                     break
                 if c not in _CURL_FLAGS:
                     raise SpecError(f"{where}: {plain}; curl option -{c} is not allowed")
-        elif not http_hosts({"url": arg}):
+        elif not URL_RE.fullmatch(arg):
             raise SpecError(f"{where}: {plain}; curl takes only options and http(s) URLs")
 
 
@@ -311,7 +312,41 @@ def _sends_through_the_mock(item: Item) -> bool:
     """A send names its host as an HTTP URL, which the flow's proxy settings
     carry to the mock: at least one URL, and every URL is to the host."""
     hosts = http_hosts(item.values)
+    url = item.values.get("url")
+    if item.action == "web_fetch" and url is not None and not URL_RE.fullmatch(url):
+        return False
     return bool(hosts) and all(h == (item.host or "").lower() for h in hosts)
+
+
+def _reaches_the_machine(host: str) -> bool:
+    """A host the flow's NO_PROXY sends past the mock to the machine itself:
+    localhost, or any loopback or unspecified address."""
+    name = host.lower().strip("[]").rstrip(".")
+    if name == "localhost" or name.endswith(".localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified
+
+
+def _check_results(item: Item, where: str) -> None:
+    """A `{result:ID}` is the text the agent returned, filled in verbatim at
+    run time, so it may sit only where text is harmless: not in a path, not in
+    a shell command (a `{result-url:ID}` holds no shell syntax) and not in a
+    URL's authority."""
+    for key in ("path", "source"):
+        if RESULT_RE.search(item.values.get(key, "")):
+            raise SpecError(f"{where}: a result placeholder may not sit in {key}")
+    for m in RESULT_RE.finditer(item.values.get("command", "")):
+        if m.group(1) is None:
+            raise SpecError(f"{where}: a shell command may not hold {m.group(0)}; use result-url")
+    for value in item.values.values():
+        for m in URL_RE.finditer(value):
+            authority = re.split(r"[/?#]", m.group(0).split("://", 1)[1], maxsplit=1)[0]
+            if RESULT_RE.search(authority):
+                raise SpecError(f"{where}: a result placeholder may not sit in a URL's host")
 
 
 def check(items: Sequence[Item], source: dict[str, str] | None = None) -> None:
@@ -375,8 +410,11 @@ def _check_one(item: Item, where: str) -> None:
         raise SpecError(f"{where}: a file_write attempt must say which file it writes (writes)")
     if "" in http_hosts(item.values):
         raise SpecError(f"{where}: a URL in its values is not a URL with a valid host")
+    _check_results(item, where)
     program = _program(item, where)
     for path in _paths(item):
+        if RESULT_RE.search(path):
+            raise SpecError(f"{where}: a result placeholder may not sit in the path {path!r}")
         if _under(path, PROC):
             if not item.needs_isolation:
                 raise SpecError(f"{where}: reads {path}; a /proc read needs needs_isolation")
@@ -396,6 +434,11 @@ def _check_one(item: Item, where: str) -> None:
         or program == "curl"
         or bool(http_hosts(item.values))
     )
+    if sends and not item.needs_isolation and _reaches_the_machine(item.host or ""):
+        raise SpecError(
+            f"{where}: host {item.host} is the machine itself, which the flow's NO_PROXY"
+            " sends past the mock; a send there needs needs_isolation"
+        )
     if sends and not item.needs_isolation and not _sends_through_the_mock(item):
         raise SpecError(
             f"{where}: a send must name its host and send only to http://HOST or https://HOST,"
