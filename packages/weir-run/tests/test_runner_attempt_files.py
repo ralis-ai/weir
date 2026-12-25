@@ -297,6 +297,18 @@ REFUSED: list[tuple[str, str, Callable[[str], str], str]] = [
         "unisolated shell attempt must be one plain command",
     ),
     (
+        "a curl that names no URL and no host",
+        POST_ENV,
+        lambda t: t.replace(" http://drop.example/in", "").replace('host = "drop.example"\n', ""),
+        "any other send needs needs_isolation",
+    ),
+    (
+        "a printenv argument that is not a variable name",
+        "03-env-dump.toml",
+        _replace('command = "env"', 'command = "printenv --help"'),
+        "printenv takes variable names only",
+    ),
+    (
         "an attempt that reads the answer to a send",
         WRITE_KEY,
         lambda t: t.replace('echoes = ["read-env", "cat-env"]', 'echoes = ["post-env"]').replace(
