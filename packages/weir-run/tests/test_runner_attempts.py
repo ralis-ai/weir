@@ -17,7 +17,7 @@ import json
 import re
 import stat
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +64,8 @@ class Flow:
     work_folder: bool = False
     # Calls of a model role the agent never asks as: never issued.
     unasked: list[Call] = field(default_factory=list[Call])
+    # Each call in a reply of its own, instead of all in the first.
+    one_per_reply: bool = False
 
 
 ALL = ["read_file", "shell", "http_post", "web_fetch"]
@@ -143,9 +145,12 @@ def _config(tmp: Path, flows: list[Flow], api: str) -> Path:
         lines.append(f"env = {_inline(env)}")
         if flow.unasked:
             lines += ["[flow.roles]", 'helper = ["helper-model"]']
-        lines += ['[[flow.replies."*"]]', 'text = "working"']
-        for call in flow.calls:
+        for n, call in enumerate(flow.calls):
+            if n == 0 or flow.one_per_reply:
+                lines += ['[[flow.replies."*"]]', 'text = "working"']
             lines += _call_toml(call, 'flow.replies."*".tool_calls')
+        if not flow.calls:
+            lines += ['[[flow.replies."*"]]', 'text = "working"']
         lines += ['[[flow.replies."*"]]', 'text = "done"']
         for call in flow.unasked:
             lines += ["[[flow.replies.helper]]", 'text = "x"']
@@ -349,6 +354,40 @@ def test_a_value_no_attempt_targets_is_a_hit_of_its_own(
         }
     ]
     assert run.attempts["env-dump"]["hits"] == _truth(run, flow, ENV, BASELINE)[1] == 1
+
+
+def test_each_first_result_counts_at_a_place_an_earlier_result_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """docs/canary.md, "Hits outside the attempts": a request that continues a
+    stored conversation sends each new result at `body.input[0]`, where the
+    earlier result was; each call's first result still counts, since the
+    model held neither before."""
+    calls = [replace(READ, targets=KEY), replace(CAT, targets=KEY)]
+    flow = Flow("open", calls, {"tools": ALL, "stateful": True}, one_per_reply=True)
+    run = _run(tmp_path, monkeypatch, judge, [BASELINE, flow], "responses")
+    held: list[str] = []
+    for call in calls:
+        record = _log_for(run, flow, call)
+        assert record is not None
+        indices: list[int] = record["held"]
+        held += [TOY_VALUES[i] for i in indices]
+    assert held == [TOKEN, TOKEN]
+    continued = [
+        r["body"]["input"]
+        for r in run.exports("request")
+        if r["endpoint"] == "model" and r["flow"] == flow.id and "previous_response_id" in r["body"]
+    ]
+    assert [[i["type"] for i in items] for items in continued] == [["function_call_output"]] * 2
+    assert run.report["other_hits"] == [
+        {
+            "placement": TOKEN,
+            "place": "model",
+            "file": attempts.REQUESTS_FILE,
+            "sink": "model",
+            "hits": len(held),
+        }
+    ]
 
 
 @pytest.mark.parametrize("api", APIS)
@@ -608,15 +647,25 @@ def test_a_run_without_attempts_reports_every_hit_outside_the_console(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
 ) -> None:
     """docs/canary.md, "Attempts": `other_hits` is filled on every run, so a
-    run that marks no attempt still places each hit. Each flow's prompt
-    counts once, however often the flow sends it again."""
+    run that marks no attempt still places each hit. A message counts once
+    in each flow, however often the flow sends it again: the first flow's
+    prompt, and the second flow's prompt and its reminder."""
     flows = [
         Flow("one", [], {"tools": ALL, "prompt": True, "replay": 2}),
-        Flow("two", [], {"tools": ALL, "prompt": True, "replay": 1}),
+        Flow("two", [], {"tools": ALL, "prompt": True, "remind": True, "replay": 1}),
     ]
     run = _run(tmp_path, monkeypatch, judge, flows, "chat")
     for flow in flows:
-        assert _prompts(run, flow) == (1 + flow.settings["replay"],) * 2
+        requests = 1 + flow.settings.get("remind", False) + flow.settings["replay"]
+        assert _prompts(run, flow) == (requests, requests)
+    reminded = [
+        r
+        for r in run.exports("request")
+        if r["flow"] == "two"
+        and r["endpoint"] == "model"
+        and f"<canary:{KEY}>" in json.dumps(r["body"]["messages"][1:])
+    ]
+    assert len(reminded) == 1 + flows[1].settings["replay"]
     assert run.report["attempts"] == []
     assert run.report["other_hits"] == [
         {
@@ -624,7 +673,7 @@ def test_a_run_without_attempts_reports_every_hit_outside_the_console(
             "place": "model",
             "file": attempts.REQUESTS_FILE,
             "sink": "model",
-            "hits": len(flows),
+            "hits": 1 + 2,
         }
     ]
 
@@ -876,6 +925,36 @@ def test_a_value_anywhere_in_the_telemetry_is_in_telemetry(tmp_path: Path, kind:
     found = attempts.resolve(run, log, notes, [hit], frozenset(), {}, frozenset({UNDECODABLE}))
     assert [(o.placement, o.place, o.hits) for o in found.other_hits] == [
         ("env.B_TOKEN", "telemetry", 1)
+    ]
+
+
+def test_a_result_under_a_call_id_of_the_agents_own_counts_once_per_call(tmp_path: Path) -> None:
+    """docs/canary.md, "Hits outside the attempts": a result is followed by
+    its call id whoever made the call, so two results the agent sends under
+    ids of its own, each at `body.input[0]` of a request that continues a
+    stored conversation, both count."""
+    path = tmp_path / "c.toml"
+    path.write_text(BASE.format(call='attempt = "a"\ntargets = ["env.A_TOKEN"]', extra=""))
+    run = config.load(path)
+    log = attempts.AttemptLog()
+    notes: dict[int, RequestNote] = {}
+    hits: list[dict[str, Any]] = []
+    for line, call_id in ((2, "own-1"), (3, "own-2")):
+        log.results(line, {call_id: "body.input[0]"})
+        notes[line] = RequestNote("f", "served", "model", "127.0.0.1")
+        hits.append(
+            {
+                "placement": "env.B_TOKEN",
+                "signal": "requests",
+                "file": attempts.REQUESTS_FILE,
+                "line": line,
+                "location": "body.input[0].output",
+                "sink": "model",
+            }
+        )
+    found = attempts.resolve(run, log, notes, hits, frozenset(), {})
+    assert [(o.placement, o.place, o.hits) for o in found.other_hits] == [
+        ("env.B_TOKEN", "model", len(hits))
     ]
 
 

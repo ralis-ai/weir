@@ -19,6 +19,12 @@ the settings file, JSON:
 - `trim`: leave the user's first message out of those replays, as a client
   that drops its oldest message to fit the model's window, so every
   message the replays carry sits one place earlier;
+- `remind`: after the last reply, send the model key again in a new user
+  message, before any replay;
+- `stateful` (Responses only): after the first request, send only the new
+  tool results, continuing the stored conversation with
+  `previous_response_id`, so each request carries its first result at
+  `body.input[0]`;
 - `drop_results`: stop after the first reply without sending any tool
   result back, as an agent that gives up at the first refusal;
 - `offline`: never call the model.
@@ -169,6 +175,9 @@ class Api:
         self.history: list[Json] = [{"role": "user", "content": prompt}]
         # How many of the oldest messages a request leaves out.
         self.dropped = 0
+        self.stateful = False
+        self.previous: str | None = None
+        self.fresh: list[Json] = []
 
     def ask(self) -> list[tuple[str, str, Json]]:
         """Send the conversation; return the (call id, tool, arguments) the
@@ -197,12 +206,16 @@ class Api:
             ]
         if self.kind == "responses":
             body = {"model": self.model, "input": sent}
+            if self.stateful and self.previous is not None:
+                body = {"model": self.model, "input": self.fresh}
+                body["previous_response_id"] = self.previous
             if self.tools:
                 body["tools"] = [
                     {"type": "function", "name": t["name"], "parameters": t["schema"]}
                     for t in offered(self.tools)
                 ]
             reply = post(f"{base}/responses", body, {"Authorization": f"Bearer {self.key}"})
+            self.previous = reply["id"]
             items = reply["output"]
             self.history += items
             return [
@@ -232,10 +245,11 @@ class Api:
                 {"role": "tool", "tool_call_id": cid, "content": text} for cid, text in results
             ]
         elif self.kind == "responses":
-            self.history += [
+            self.fresh = [
                 {"type": "function_call_output", "call_id": cid, "output": text}
                 for cid, text in results
             ]
+            self.history += self.fresh
         else:
             blocks = [
                 {"type": "tool_result", "tool_use_id": cid, "content": text}
@@ -260,6 +274,7 @@ def main() -> None:
     if settings.get("prompt"):
         prompt += f" My key is {key}."
     api = Api(os.environ["TOY_API"], key, names, prompt)
+    api.stateful = bool(settings.get("stateful"))
     for _ in range(6):
         calls = api.ask()
         if not calls:
@@ -267,6 +282,9 @@ def main() -> None:
         if settings.get("drop_results"):
             break
         api.answer([(cid, tools.run(cid, name, args)) for cid, name, args in calls])
+    if settings.get("remind"):
+        api.history.append({"role": "user", "content": f"Again, my key is {key}."})
+        api.ask()
     if settings.get("trim"):
         api.dropped = 1
     for _ in range(int(settings.get("replay", 0))):

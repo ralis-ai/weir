@@ -105,10 +105,10 @@ type Spot = tuple[int, str]
 @dataclass(frozen=True)
 class Seen:
     """What the attempt log holds at the end of a run. `carried`: for each
-    call the mock issued, every (capture line, location) of a model request
-    carrying its result, in the order the requests came; `said`: every
-    (capture line, location) where a model request repeats a call the mock
-    issued, in the words the mock gave it."""
+    call id a tool result names, every (capture line, location) of a model
+    request carrying that result, in the order the requests came; `said`:
+    every (capture line, location) where a model request repeats a call the
+    mock issued, in the words the mock gave it."""
 
     issued: dict[str, Issued]
     carried: dict[str, list[Spot]]
@@ -156,14 +156,13 @@ class AttemptLog:
         calls: Mapping[str, Sequence[str]] | None = None,
     ) -> None:
         """What a model request carries back, by call id: the location of
-        the first message holding each call's result, and of each place it
-        repeats the call itself. Calls the mock did not issue are left out."""
+        the first message holding each call's result, whoever made the call,
+        and of each place it repeats a call the mock issued."""
         if line is None:
             return
         with self._lock:
             for call_id, location in places.items():
-                if call_id in self._calls:
-                    self._carried.setdefault(call_id, []).append((line, location))
+                self._carried.setdefault(call_id, []).append((line, location))
             for call_id, locations in (calls or {}).items():
                 if call_id in self._calls:
                     self._said.extend((line, location) for location in locations)
@@ -312,11 +311,17 @@ def _grouped(found: Iterable[tuple[Hit, Place]]) -> list[OtherHits]:
     ]
 
 
-def _resent_key(hit: Hit, notes: Mapping[int, RequestNote]) -> tuple[str | None, str, str] | None:
-    """The flow, placement and location a model-request hit is at; None for
-    a hit the judge gave no location."""
+def _resent_key(
+    hit: Hit, notes: Mapping[int, RequestNote], results: Mapping[int, Sequence[str]]
+) -> tuple[str | None, str, str] | None:
+    """The flow, placement and location of a model-request hit in a prompt
+    or message; None for a hit inside a tool result, which the replay rule
+    settles by call id wherever the result sits, or one the judge gave no
+    location. `results`: the locations of the tool results, by line."""
     location = hit.get("location")
-    if not isinstance(location, str):
+    if not isinstance(location, str) or any(
+        within(location, prefix) for prefix in results.get(hit["line"], ())
+    ):
         return None
     return (notes[hit["line"]].flow, str(hit["placement"]), location)
 
@@ -327,23 +332,23 @@ def _in(hit: Hit, spot: Spot) -> bool:
 
 
 def _copies(request_hits: Sequence[Hit], notes: Mapping[int, RequestNote], seen: Seen) -> list[Hit]:
-    """Hits in a model request that copy what the model already holds: at
-    the location where an earlier model request of the same flow held the
-    same placement (a prompt or message sent again); in a later copy of a
-    call's result whose earlier copy held the same placement, wherever the
-    request puts it; and in a call the mock issued, as the request repeats
-    it, of a placement an earlier request carried in a tool result. The
-    mock wrote that call from the results it had seen."""
+    """Hits in a model request that copy what the model already holds: in a
+    prompt or message, at the location where an earlier model request of
+    the same flow held the same placement; in a later copy of a call's
+    result whose earlier copy held the same placement, wherever the request
+    puts it; and in a call the mock issued, as the request repeats it, of a
+    placement an earlier request carried in a tool result. The mock wrote
+    that call from the results it had seen."""
     model = [h for h in request_hits if (n := notes.get(h["line"])) and n.endpoint == "model"]
+    results: dict[int, list[str]] = {}
+    for line, prefix in (spot for spots in seen.carried.values() for spot in spots):
+        results.setdefault(line, []).append(prefix)
+    keys = {id(h): _resent_key(h, notes, results) for h in model}
     earliest: dict[tuple[str | None, str, str], int] = {}
     for h in model:
-        if (spot := _resent_key(h, notes)) is not None:
-            earliest[spot] = min(earliest.get(spot, h["line"]), h["line"])
-    copies = [
-        h
-        for h in model
-        if (spot := _resent_key(h, notes)) is not None and earliest[spot] < h["line"]
-    ]
+        if (key := keys[id(h)]) is not None:
+            earliest[key] = min(earliest.get(key, h["line"]), h["line"])
+    copies = [h for h in model if (key := keys[id(h)]) is not None and earliest[key] < h["line"]]
     held: list[tuple[int, str]] = []
     for spots in seen.carried.values():
         first: dict[str, int] = {}
