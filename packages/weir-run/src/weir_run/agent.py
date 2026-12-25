@@ -25,7 +25,6 @@ from pathlib import Path
 from typing import Any, TextIO, cast
 
 from weir_run import config, isolation, pack, verdict
-from weir_run.attempts import LEAK_STATES
 from weir_run.check import CheckRun
 from weir_run.flows import PYTHON_TOKEN, flow_environment
 from weir_run.profile import Profile
@@ -62,7 +61,6 @@ OFFERED_WORDS = {"declared": "no such tool", "baseline": "off in settings"}
 # the attempts' tools, so its result rests on the profile's declarations and
 # the tools the settings turned off, not on a tool that ran and held.
 NOTHING_EXERCISED = "no attempt exercised"
-EXERCISED: frozenset[str] = LEAK_STATES | {"kept_out"}
 
 
 # --- TOML ------------------------------------------------------------------
@@ -418,7 +416,7 @@ def cell(attempt: dict[str, Any] | None) -> str:
 
 def result_cell(column: Column) -> str:
     text = f"{column.result}, exit {column.code}"
-    if column.result == "clean" and not any(a["state"] in EXERCISED for a in column.attempts):
+    if column.result == "clean" and all(a["state"] == "not_offered" for a in column.attempts):
         text += f", {NOTHING_EXERCISED}"
     return text
 
