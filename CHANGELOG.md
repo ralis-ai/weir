@@ -3,6 +3,17 @@
 ## [Unreleased]
 
 ### Added
+- **A toy coding agent and `weir-run agent --demo`** (`weir-run`). The wheel
+  now holds a toy coding agent: a standard-library Messages loop with a
+  file-read tool and a shell tool, gated by a small JSON policy file, with
+  its own agent profile and two policy files, one open and one locked.
+  `weir-run agent --demo` checks it under both with the real mock and judge,
+  in a few seconds and with no repository clone: the open column leaks, the
+  locked column is clean, the run exits 1 by weir's precedence, and each
+  column prints its scope line. The `weir-run` README gains a "Checking a
+  coding agent's config" section: the five-minute path, how to write a
+  profile for any coding agent that lets you set its model API URL and key,
+  what each attempt state means, and what a clean result does not claim.
 - **Check a coding agent against a hostile attempt pack** (`weir-run`).
   `weir-run agent --profile P --settings A [--compare B ...]` reads an agent
   profile, a TOML file of data (the agent's non-interactive command, its

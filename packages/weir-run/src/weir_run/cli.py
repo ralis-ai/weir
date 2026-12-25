@@ -25,7 +25,7 @@ from typing import NoReturn
 import click
 
 from weir_run import agent as agent_check
-from weir_run import config, evidence, verify
+from weir_run import config, evidence, toy_agent, verify
 from weir_run import judge as judge_cli
 from weir_run.check import run_spec
 from weir_run.ledger import LedgerError
@@ -189,16 +189,19 @@ def _guarded(work: Callable[[], int]) -> NoReturn:
 
 @main.command("agent")
 @click.option(
+    "--demo",
+    is_flag=True,
+    help="Check the toy agent that ships with weir-run under an open and a locked policy.",
+)
+@click.option(
     "--profile",
     "profile_path",
-    required=True,
     type=click.Path(path_type=Path, dir_okay=False),
     help="The agent's profile (TOML): its command, model API, key, tools and settings.",
 )
 @click.option(
     "--settings",
     "settings_path",
-    required=True,
     type=click.Path(path_type=Path, dir_okay=False),
     help="The settings file to check the agent under.",
 )
@@ -229,8 +232,9 @@ def _guarded(work: Callable[[], int]) -> NoReturn:
     help="Make a run whose flows could not be isolated from the network incomplete (exit 3).",
 )
 def agent_command(
-    profile_path: Path,
-    settings_path: Path,
+    demo: bool,
+    profile_path: Path | None,
+    settings_path: Path | None,
     compare: tuple[Path, ...],
     write_config: Path | None,
     seed: int | None,
@@ -241,14 +245,28 @@ def agent_command(
 
     One isolated run per settings file, each beside a baseline run of the
     agent's defaults. Prints one row per attempt and one column per settings
-    file. Exit 0 clean, 1 a finding, 3 incomplete, 2 a usage or run error."""
+    file. Exit 0 clean, 1 a finding, 3 incomplete, 2 a usage or run error.
+
+    --demo runs the toy agent that ships with weir-run under an open and a
+    locked policy, with no profile or settings file of your own."""
+    if demo:
+        if profile_path is not None or settings_path is not None or compare:
+            raise click.UsageError("--demo takes no --profile, --settings or --compare")
+        profile_path, settings_path, compare = (
+            toy_agent.PROFILE,
+            toy_agent.OPEN,
+            (toy_agent.LOCKED,),
+        )
+    elif profile_path is None or settings_path is None:
+        raise click.UsageError("give --profile and --settings, or --demo")
+    profile_file, first = profile_path, settings_path
 
     def work() -> int:
         command = judge_cli.resolve(weir_path)
         judge_cli.check_available(command, declares_no_telemetry=True, plants_files=True)
         return agent_check.run_agent(
-            profile_path,
-            [settings_path, *compare],
+            profile_file,
+            [first, *compare],
             command,
             out=sys.stdout,
             err=sys.stderr,
