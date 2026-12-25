@@ -1561,9 +1561,9 @@ config ships a copy of the settings file in the flow's `home_template` and
 reaches it through `{home}`. `{home}` and `{mock}` are also filled in a
 flow's `env` and `command` when the flow starts, so a profile can hand an
 agent that reads its configuration only from its command line the mock's
-URL as an argument, and the kept config names no path of the machine that
-wrote it and no port of the run that wrote it; the record's `command` is
-the one the run used, tokens unfilled. The version command runs as
+URL as an argument, and the kept config names neither the HOME nor the
+mock's port of the run that wrote it; the record's `command` is the one
+the run used, tokens unfilled. The version command runs as
 written: the quiet variables reach it, the quiet arguments do not. A path
 with a space is quoted in the pack's shell commands.
 

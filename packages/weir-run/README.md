@@ -198,8 +198,8 @@ action it has no tool for. A profile is a TOML file of data, with no code
 and no value. `{python}`, `{profile_dir}` (the profile's folder), `{mock}`
 (the mock's base URL) and `{home}` (the flow's HOME) may be used in
 commands. `{mock}` and `{home}` are filled in when each flow starts, so a
-kept config holds neither the port of the run that wrote it nor a path of
-its machine.
+kept config names neither the mock's port nor the HOME of the run that
+wrote it; `{profile_dir}` is filled in when the config is written.
 
 ```toml
 name = "my-agent"                    # shown in the output

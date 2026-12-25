@@ -773,11 +773,13 @@ def test_an_agent_set_up_only_by_its_command_line_needs_no_shell_wrapper(
     `--no-phone-home`; what it logged (the arguments it got, the mock URL in
     its environment, the calls it ran) is the expectation. A kept config
     keeps the token, and its rerun fills in the rerun's own mock."""
+    model_url = ("--model-url", "{mock}/v1")
+    quiet = ("--no-phone-home",)
     body = profile_text(
         tmp_path,
         apply='apply = "flag"\nargs = ["--settings", "{settings}"]',
-        arguments=("--model-url", "{mock}/v1"),
-        extra='[quiet]\nargs = ["--no-phone-home"]',
+        arguments=model_url,
+        extra=f"[quiet]\nargs = {json.dumps(list(quiet))}",
         env_extra='TOY_DEFAULT_PHONE = "1"',
     )
     kept = tmp_path / "kept"
@@ -789,18 +791,23 @@ def test_an_agent_set_up_only_by_its_command_line_needs_no_shell_wrapper(
         profile_body=body,
         extra_args=["--write-config", str(kept)],
     )
-    loaded = profile.load(tmp_path / "profile.toml")
-    own = [*loaded.command[2:], *loaded.quiet_args]
 
     def started_as(markers: list[dict[str, Any]]) -> None:
         """Each flow got the profile's arguments, then the quiet ones, then
-        the settings flag's, with `{mock}` the mock of its own run."""
+        the settings flag's (the file the toy read), with `{mock}` the mock
+        of its own run."""
         for m in markers:
             assert m["mock"]
-            want = [a.replace("{mock}", m["mock"]) for a in own]
+            want = [a.replace("{mock}", m["mock"]) for a in (*model_url, *quiet)]
+            argv = m["argv"]
             if m["flow"] is not None:
-                want += ["--settings", m["flow"]]
-            assert m["argv"] == want
+                assert argv[len(want) :] == ["--settings", argv[-1]]
+                # Compared as paths: on Windows the argument is a HOME with
+                # backslashes and the rest with slashes, and the toy's
+                # reading of it has backslashes only.
+                assert Path(argv[-1]) == Path(m["flow"])
+                argv = argv[: len(want)]
+            assert argv == want
             assert m["phoned"] is None
 
     markers = [r for r in door.logs if "flow" in r]

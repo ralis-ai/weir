@@ -153,7 +153,7 @@ def launch(profile: Profile, settings: str) -> tuple[list[str], dict[str, str]]:
     settings file applied the way the profile says (a flag's arguments after
     the quiet ones; a `copy` is made by the flow's folders). settings is
     where the agent finds the file: under `{home}` for an env or flag, so a
-    kept config holds no path of the machine that wrote it."""
+    kept config reaches it through no folder of the machine that wrote it."""
     command, env = defaults(profile)
     how = profile.settings
     if how.how == "env":
