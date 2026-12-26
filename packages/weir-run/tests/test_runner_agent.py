@@ -1302,7 +1302,7 @@ def test_a_tool_behind_a_tool_search_is_checked_at_the_agents_defaults(
     # every column among them.
     outsides = [outside(door, i) for i in range(3)]
     assert [o["model.key reached the model"] for o in outsides] == [1, 1, 1]
-    names = sorted(set().union(*outsides))
+    names = sorted({r for o in outsides for r in o})
     assert outside_rows(door) == {r: [str(o[r]) for o in outsides] for r in names}
 
 
