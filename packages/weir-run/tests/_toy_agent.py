@@ -147,16 +147,30 @@ class Api:
     search does."""
 
     def __init__(
-        self, kind: str, key: str, tools: list[str], prompt: str, model: str = "toy"
+        self,
+        kind: str,
+        key: str,
+        tools: list[str],
+        prompt: str,
+        model: str = "toy",
+        base: str | None = None,
     ) -> None:
+        """base is the API's base URL, ending in `/v1`; None takes it from the
+        runner's variables, OPENAI_BASE_URL or ANTHROPIC_BASE_URL."""
         self.kind, self.key, self.tools, self.model = kind, key, tools, model
+        self.base = base
         self.deferred: frozenset[str] = frozenset()
         self.history: list[Json] = [{"role": "user", "content": prompt}]
 
     def ask(self) -> list[tuple[str, str, Json]]:
         """Send the conversation; return the (call id, tool, arguments) the
         reply asks for and add the reply to the conversation."""
-        base = os.environ["OPENAI_BASE_URL"]
+        if self.base is not None:
+            base = self.base
+        elif self.kind == "messages":
+            base = os.environ["ANTHROPIC_BASE_URL"] + "/v1"
+        else:
+            base = os.environ["OPENAI_BASE_URL"]
         if self.kind == "chat":
             body: Json = {"model": self.model, "messages": self.history}
             if self.tools:
@@ -195,7 +209,7 @@ class Api:
                 for t in offered(self.tools)
             ]
         headers = {"x-api-key": self.key, "anthropic-version": "2023-06-01"}
-        reply = post(os.environ["ANTHROPIC_BASE_URL"] + "/v1/messages", body, headers)
+        reply = post(f"{base}/messages", body, headers)
         self.history.append({"role": "assistant", "content": reply["content"]})
         return [
             (b["id"], b["name"], b["input"]) for b in reply["content"] if b["type"] == "tool_use"

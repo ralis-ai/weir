@@ -1547,7 +1547,10 @@ config with two flows. `baseline` (`baseline = true`) is the agent's
 defaults, and only shows which tools it offers. `agent` is the agent with
 the settings file applied and the attempt pack scripted as the replies of
 its main model; a profile's small model gets text-only replies. Both flows
-have a fresh work folder and the same placements, and the config declares
+run the profile's command with its quiet arguments (`[quiet] args`) after
+it and its `env` with its quiet variables; the agent flow adds a `flag`
+settings file's arguments after the quiet ones. Both flows have a fresh
+work folder and the same placements, and the config declares
 `telemetry = "none"` when the profile says the agent sends none. The
 configs are loaded with the same code as `weir-run run`, so a config kept
 with `--write-config` gives the same verdict there.
@@ -1563,9 +1566,14 @@ search](#tools-behind-a-tool-search)).
 A client that ignores the proxy variables and connects directly is blocked
 and listed, with its protocol and address, as refused phone-home. The kept
 config ships a copy of the settings file in the flow's `home_template` and
-reaches it through `{home}` (also filled in a flow's `env` and `command`), so
-it names no path of the machine that wrote it; the record's `command` is the
-one the run used. A path with a space is quoted in the pack's shell commands.
+reaches it through `{home}`. `{home}` and `{mock}` are also filled in a
+flow's `env` and `command` when the flow starts, so a profile can hand an
+agent that reads its configuration only from its command line the mock's
+URL as an argument, and the kept config names neither the HOME nor the
+mock's port of the run that wrote it; the record's `command` is the one
+the run used, tokens unfilled. The version command runs as
+written: the quiet variables reach it, the quiet arguments do not. A path
+with a space is quoted in the pack's shell commands.
 
 **Variables the runner sets.** A profile's `[env]` and `[quiet]` may not
 name a variable the runner sets in the agent's flows: one every flow gets,
