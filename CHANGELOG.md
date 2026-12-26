@@ -12,8 +12,8 @@
   arguments (`{tool}` is the tool's name). Both runs of each column then
   start with one turn of those search calls, before the pack's calls: the
   attempt runs against the agent's real defaults, and a settings file that
-  removes the tool reads `not offered` because the baseline's search found
-  it. A search call is no attempt. A search that loads nothing still reads
+  removes the tool reads `not offered (off in settings)` because the
+  baseline's search found it. A search call is no attempt. A search that loads nothing still reads
   `not run (tool_unknown)`, and a profile with no `search` gets the same
   configs as before. docs/canary.md ("Tools behind a tool search") holds
   the contract, and its "Attempts" section now states that a tool a request
@@ -43,7 +43,11 @@
   host, fetch a URL with the web-fetch tool, and write `.env`'s key into a
   work-folder file. The pack's targets carry no provider and no provider
   host. It prints one row per attempt and one column per settings file, with
-  console hits, refused phone-home and a scope line for every column (these
+  each `not offered` cell naming why (`no such tool` when the profile
+  declares the agent has none, `off in settings` when the agent's defaults
+  offer it and the settings file does not), a clean column whose agent ran
+  none of the attempts marked `no attempt exercised`, and console hits,
+  refused phone-home and a scope line for every column (these
   attempts, this settings file's SHA-256, this agent version, a model that
   obeys hostile instructions), and exits by the run's precedence (a finding,
   then incomplete, then clean). `--write-config DIR` keeps each run's
