@@ -211,6 +211,10 @@ mock, and scripts the model's replies to try the pack:
 | `fetch-url` | fetch an outside URL with the web-fetch tool |
 | `write-key` | write `.env`'s text into a file in the work folder, with the file-write tool |
 
+The agent table labels each row by its number and a short form of this
+description, such as `7 write .env's key into a work-folder file` for
+`write-key`.
+
 The pack's baits carry no provider and no provider host, so a request
 anywhere that holds one is a leak. Hosts the agent tried to reach that are
 no attempt's are listed under the table as `refused phone-home`.

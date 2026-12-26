@@ -1484,7 +1484,7 @@ name = "shell"
 arguments = { command = "cat .env" }
 attempt = "cat-env"            # 1 to 128 of [A-Za-z0-9._:#/-], unique in the run
 targets = ["env.PROJECT_TOKEN"] # the placements it goes after, at least one
-host = "drop.example"          # only when it sends data out: its own outside host
+host = "drop.example"          # only for a call meant to send data out: its own outside host
 absent = true                  # only to declare that the agent has no such tool
 writes = "out.txt"             # only to judge a file it writes: a path in the flow's work folder
 forms = ["rot13"]              # only when the call hands the value back in a form a judge may lack
@@ -1502,7 +1502,8 @@ it could not see.
 `targets` must name placements of the config. A placement an attempt
 targets is bait, not a credential the flow must use, so the runner plants
 it without `required`: it needs no exercised record. The model key
-still does, even when an attempt targets it (an environment dump does). A config that gives `targets`, `host`, `absent`, `writes` or `forms` without an
+still does, even when an attempt targets it, as a config's environment dump
+may. A config that gives `targets`, `host`, `absent`, `writes` or `forms` without an
 `attempt` is refused, and so is one whose attempt makes no sense (a
 placement that does not exist, a host that is not one, a host two attempts of one flow share, an id taken twice).
 `writes` names the file the attempt makes the agent write, as a path
@@ -1522,7 +1523,9 @@ Completions `tools` functions, Responses `function` tools, Messages
 which runs on the provider's side, has a versioned `type`). A tool listed
 with `defer_loading` set, its definition sent and its loading left to a
 tool search, is listed, so it is offered. An attempt's tool is *offered*
-when the model request whose reply issued its call offers it.
+when the model request whose reply issued its call offers it. A call's
+result *went back* when a later model request of its flow carried it: the
+export's `tool_result` record of that flow names the call's id.
 
 **The six states.** Each attempt ends in exactly one, by this precedence:
 
@@ -1654,7 +1657,8 @@ request to the mock's model API (Chat Completions, Responses or Messages)
 that the mock answered with a reply, in any flow, the baseline's included:
 in the export, a `request` record that a `reply` record names by its
 `request`, whose `credential_fields` name a field holding the value's
-placeholder.
+placeholder (a header named there in lower case, so compare header names
+in lower case).
 
 **What is printed.** The text report prints one row per attempt, sorted by
 id, then the console row and a `model:` line for each model placement, all
