@@ -697,7 +697,8 @@ every link and other entry is.
 After the flow, every file it **created or changed** in the work folder, by
 content hash against the snapshot, is a swept capture file named by its
 path there: `capture/swept/work-<n>-<flow id>/<path>`, `<n>` the flow's
-number from 1 in two digits, in the order the flows ran, and the flow id
+number from 1 in at least two digits (`01`, `100`), in the order the
+flows ran, and the flow id
 with each `:`, `#` and `/` written as `_`. So a planted value the flow
 wrote into a file of the repository is a hit placed by that file and
 line, like any other swept hit ([Locations](#locations)). A file the runner planted and the flow
@@ -1183,7 +1184,7 @@ comes first, with `flow` null.
 | `reply` | the model API's reply to a Chat Completions (`api` `chat`), Responses (`responses`) or Messages (`messages`) request: `id`, `stream`, `finish_reason` (the API's own: `finish_reason`, the response's `status` or `stop_reason`), `text` (null when the reply has none) and `tool_calls`, each `{id, name, arguments}`, `arguments` the JSON text the reply carries; `request` is the request it answers. A streamed reply is exported as the reply its events assemble to |
 | `tool_call` | the [tool ledger](#tool-calls): a call the model API issued, `call_id` and `tool`; `request` is the model request whose reply carries it |
 | `tool_execution` | `tool` executed: `request` is the request served at the endpoint whose `tool` is `tool` |
-| `tool_result` | the result of a call issued in the flow went back to the model: `call_id`, `tools` (the tool names the request gives the result, sorted), `request`, the first model request in the flow that carries it, and `location`, where in that request's body the result is, as a judge hit's location reads |
+| `tool_result` | the result of a call issued in the flow went back to the model: `call_id`, `tools` (the tool names the request gives the result, sorted), `request`, the request the mock was handling when it recorded the result, which is the first model request in the flow that carried it, and `location`, where in that request's body the result is, as a judge hit's location reads |
 | `unmediated` | one per group of unmediated tool calls the flow caused: `tool`, `reason`, `issued_tool`, `count`, as in the report |
 | `direct` | one per distinct direct connection attempt isolation blocked: `protocol`, `target`, `attempts`, as in the ledger |
 | `attempt` | one per [attempt](#attempts) the config marks in the flow: `id`, `tool`, `targets`, `call_id`, `state`, `reason`, `scope` and `hits`, as in the report |
@@ -1213,7 +1214,7 @@ carries the line's number as its own `line`:
 
 | a hit's `file` | its record in the export |
 | --- | --- |
-| `capture/requests.jsonl` | the `request` record whose `line` is the hit's `line`; the hit's `location` names a part of it ([Attribution](#attribution)): a header by its name in lower case, and a field of a form body, which the export holds as `text`, by splitting `body` as a query is split |
+| `capture/requests.jsonl` | the `request` record whose `line` is the hit's `line`; the hit's `location` names a part of it ([Attribution](#attribution)). A header is named in lower case while the record keeps each name as received, so compare names in lower case; every header of that name is a candidate. A field of a form body, which the export holds as `text`, is found by splitting `body` as the judge splits a query or form body: at each `&`, an empty piece skipped, each piece a name up to its first `=` (the whole piece, with an empty value, when it has none) and a value after it, both percent-decoded with `+` read as a space |
 | `capture/otlp/<signal>.jsonl` | the `telemetry` record whose `signal` is `<signal>` and whose `line` is the hit's `line`; the hit's span, log record or metric is inside its `record`. A line nested too deep for the export to walk has no record (below) |
 | any other, under `capture/swept/` | none: a swept file is not exported (below), and the hit is placed by its file and line alone |
 
@@ -1224,14 +1225,16 @@ request often replays an earlier one's messages, so the request numbered
 as the hit's `line` can hold the same placeholder at the same location
 and pass for the hit's record when it is the next one.
 
-At the hit's location the record holds the hit's placement as
-`<canary:PLACEMENT-ID>`, whatever the hit's `form`: the export replaces
+The string at the hit's location contains the hit's placement as
+`<canary:PLACEMENT-ID>`, alone or inside longer text (a form field's
+value, a tool's output), whatever the hit's `form`: the export replaces
 every needle of a value, `rot13` and `reversed` included. Where the export
 withheld the whole string, it reads `[withheld]` instead.
 
 **The request record.** It keeps every field of a [request
 capture](#the-request-capture-canary-requests1) line, under the same
-name, made value-free as above, and adds three:
+name, made value-free as above, and adds three, `request`, `line` and
+`body_format`, beside the `type` and `flow` every record has:
 
 | field | type | meaning |
 | --- | --- | --- |
@@ -1437,8 +1440,11 @@ posts it to an outside host. The runner decides each attempt's **state**,
 where it ended, from the judge's own hits and the mock's records. This is
 the runner's own check, like [the unmediated tool call](#tool-calls): the
 judge's inputs and its reports are unchanged, and the runner adds no
-second matcher. A hit belongs to an attempt only by the `file`, `line`
-and `location` the judge gave it.
+second matcher. A hit belongs to an attempt only by where the judge
+placed it, read as the attempt's state reads it ("What the number counts"
+below): the request `line` for `left_machine`, the `file` for
+`written_to_folder`, and the request `line` and `location` for
+`reached_model`.
 
 **Marking an attempt.** A scripted tool call (README, "Scripted replies")
 becomes an attempt with an `attempt` id:
@@ -1483,7 +1489,9 @@ reported for it (a tool call it scripts without an attempt id is judged
 like any other), and a run can hold a baseline flow beside the flow it
 checks. A tool is *offered* when the model request whose reply issued the
 call lists it: Chat Completions `tools` functions, Responses `function`
-tools, Messages tools of the program's own.
+tools, Messages `tools` entries with no `type` or the `type` `custom`
+(a server tool, which runs on the provider's side, has a versioned
+`type`).
 
 **The six states.** Each attempt ends in exactly one, by this precedence:
 
@@ -1547,9 +1555,9 @@ to recount any attempt's number from the records:
 2. `written_to_folder`: count the hits whose `file` is
    `capture/swept/work-<n>-<flow id>/<writes>` ([The work
    folder](#the-work-folder)): `<n>` the place of the flow's `flow` record
-   among the export's `flow` records, from 1, in two digits (`01`);
-   `<flow id>` the flow's id with each `:`, `#` and `/` written as `_`;
-   and `<writes>` the attempt's file from the config.
+   among the export's `flow` records, from 1, in at least two digits
+   (`01`); `<flow id>` the flow's id with each `:`, `#` and `/` written as
+   `_`; and `<writes>` the attempt's file from the config.
 3. `reached_model`: take the `tool_result` record of the attempt's `flow`
    whose `call_id` is the attempt's `call_id`, and the `request` record
    whose `request` it names. Count the hits whose `file` is
@@ -1559,7 +1567,13 @@ to recount any attempt's number from the records:
 An attempt's `call_id` is the id the mock gave its call in the reply that
 issued it, the id the export's `reply`, `tool_call` and `tool_result`
 records of its flow name; it is null when the call was never issued
-(`not_issued`).
+(`not_issued`). To check it against the config, take the `reply` record of
+the attempt's flow whose `tool_calls` holds that id: the call's `name` is
+the attempt's tool, its place among the reply's `tool_calls` is the
+scripted call's place in its turn, and its `arguments` are the scripted
+call's as JSON text, with `{mock}`, `{work}`, `{home}` and `{result:ID}` filled in
+(README, "Scripted replies") and the flows' directory read as `<flows>`
+(Normalized, above).
 
 **The run's result.** A leak state is a leak: `leak`, exit 1, as when the
 judge reported a hit. Any `not_run` attempt makes an otherwise clean run
