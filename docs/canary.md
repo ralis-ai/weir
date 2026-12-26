@@ -655,7 +655,8 @@ file or directory is exit 2 (see [Running it](#running-it)).
 ### Locations
 
 A hit's location is value-free and reads like weir's exposure scan:
-`.key` descends into an object or key-value list, `[i]` into an array.
+`.key` descends into an object or key-value list, `[i]` into an array,
+`i` counting its items from 0.
 
 | signal | record | locations within the record |
 | --- | --- | --- |
@@ -818,7 +819,7 @@ A hit in a request is located by part:
 | `query.<name>` | a query parameter, by its percent-decoded name |
 | `query` | the whole query, where no parameter of the request held a needle of the placement |
 | `headers.<name>` | a header, by its name in lower case |
-| `body.<path>` | a string or member name in a JSON body: `.key` into an object, `[i]` into an array, as in `body.messages[0].content` |
+| `body.<path>` | a string or member name in a JSON body: `.key` into an object, `[i]` into an array, its items counted from 0, as in `body.messages[0].content` (the first message) |
 | `body.<name>` | a field of a form body, by its percent-decoded name |
 | `body` | the body as a whole, where no JSON string or form field of the request held a needle of the placement |
 
