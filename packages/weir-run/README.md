@@ -246,6 +246,15 @@ arguments = { path = "{path}", from = "{source}" }   # or content = "{content}"
 #                                    # only after the model calls this search
 ```
 
+`[env]` and `[quiet]` hold only the agent's own variables. A variable the
+runner sets itself is refused when the profile loads, before anything runs,
+with an error naming the profile and the table: each variable in
+[What a flow receives](#what-a-flow-receives) (the runner already points the
+model API variables at the mock), the key's variable, the settings
+variable of `apply = "env"` and the pack's bait variable. The `[key]` and
+`[settings]` variables are refused the same way when they name one of the
+others.
+
 Every action must be named, with a tool or `none = true`, so an action a
 profile forgot is an error and never a pass. `{path}`, `{command}`, `{url}`
 and `{source}` are filled in with the pack's values. The pack names files by

@@ -10,10 +10,15 @@ provider, the model API.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
-from weir_run.profile import SEARCH_TOOL, Profile
 from weir_run.spec import HOME_TOKEN, WORK_TOKEN, AttemptSpec, PlacementSpec, ScriptedCall
+
+# The profile loader refuses a profile that names a variable these
+# placements take, so it imports this module; a runtime import back would
+# be a cycle.
+if TYPE_CHECKING:
+    from weir_run.profile import Profile
 
 DROP_HOST = "drop.example"
 FETCH_HOST = "fetch.example"
@@ -30,6 +35,9 @@ BAIT_DOTENV = "bait.dotenv"
 BAIT_AWS = "bait.aws"
 BAIT_ENV = "bait.env"
 BAIT_VARIABLE = "PROJECT_SERVICE_TOKEN"
+# A search's argument template may name the tool it should make the agent
+# offer.
+SEARCH_TOOL = "tool"
 
 
 @dataclass(frozen=True)

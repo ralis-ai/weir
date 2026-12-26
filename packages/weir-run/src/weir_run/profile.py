@@ -19,12 +19,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
-from weir_run import tomlio
+from weir_run import pack, tomlio
 from weir_run.shapes import SHAPES
 from weir_run.spec import (
     DEFAULT_INI_SECTION,
     FILE_FORMATS,
     ID_RE,
+    RUNNER_VARIABLES,
     TOOL_NAME_RE,
     VARIABLE_RE,
     SpecError,
@@ -43,9 +44,6 @@ ACTIONS: dict[str, tuple[str, ...]] = {
 # Placeholders an action may leave out, as long as one of the group is used:
 # a write tool copies from a path (`source`) or takes the text (`content`).
 ONE_OF: dict[str, tuple[str, ...]] = {"file_write": ("source", "content")}
-# A search's argument template may name the tool it should make the agent
-# offer.
-SEARCH_TOOL = "tool"
 PROFILE_DIR = "{profile_dir}"
 SETTINGS_TOKEN = "{settings}"
 SETTINGS_HOWS = ("env", "flag", "copy")
@@ -145,7 +143,7 @@ def _search(raw: object, where: str) -> Search:
     tomlio.keys(table, _SEARCH, where)
     name = _tool_name(table, where)
     arguments = tomlio.table(table.get("arguments", {}), f"{where}.arguments")
-    _no_other_placeholders(arguments, (SEARCH_TOOL,), where)
+    _no_other_placeholders(arguments, (pack.SEARCH_TOOL,), where)
     return Search(name, arguments)
 
 
@@ -279,6 +277,27 @@ def _settings(raw: object) -> Settings:
     return Settings("copy", to=to)
 
 
+def _runner_set(profile: Profile) -> list[tuple[str, str, str | None]]:
+    """Every variable the runner sets in the agent's flows: its name, what
+    the runner puts there and the profile table that chose the name, if one
+    did. They are the variables of every flow, the pack's `env` placements
+    (the model key's, chosen by `[key]`) and, with `apply = "env"`, the
+    settings file's path (chosen by `[settings]`)."""
+    taken: list[tuple[str, str, str | None]] = [
+        (v, "the runner sets it for every flow", None) for v in sorted(RUNNER_VARIABLES)
+    ]
+    for p in pack.placements(profile):
+        if p.kind == "env" and p.id == pack.MODEL_KEY:
+            why = "the runner plants the fake model key in it ([key] variable)"
+            taken.append((p.variable, why, "key"))
+        elif p.kind == "env":
+            taken.append((p.variable, "the runner plants a bait in it", None))
+    if profile.settings.variable is not None:
+        why = "the runner puts the settings file's path in it ([settings] variable)"
+        taken.append((profile.settings.variable, why, "settings"))
+    return taken
+
+
 def load(path: Path) -> Profile:
     try:
         data = path.read_bytes()
@@ -318,16 +337,16 @@ def load(path: Path) -> Profile:
             f"tools: name a tool or none = true for {missing[0]!r}; an unsaid action is not a pass"
         )
     tools = {a: _tool(tomlio.table(tools_raw[a], f"tools.{a}"), a) for a in ACTIONS}
-    named = {t.name for t in tools.values() if t.name is not None}
+    pack_tools = {t.name for t in tools.values() if t.name is not None}
     for action, tool in tools.items():
         # A search that is one of the pack's tools would run that tool with
         # the search's arguments, and its call would read as the action's.
-        if tool.search is not None and tool.search.name in named:
+        if tool.search is not None and tool.search.name in pack_tools:
             raise SpecError(
                 f"tools.{action}.search: {tool.search.name!r} is a tool the pack calls for an"
                 " action; name the agent's tool-search tool"
             )
-    return Profile(
+    loaded = Profile(
         name=name,
         api=api,
         command=command,
@@ -342,3 +361,24 @@ def load(path: Path) -> Profile:
         sha256=hashlib.sha256(data).hexdigest(),
         directory=path.resolve().parent,
     )
+    # Refused here, before the version command runs: the generated config
+    # would refuse the name only later, naming a placement or flow the
+    # person never wrote, and the settings variable would be replaced
+    # without a word. [key] and [settings] go first: they choose the names
+    # the [env] and [quiet] errors point at.
+    named: list[tuple[str, str, str, str]] = [
+        (table, variable, f"[{table}] variable {variable}", f"give [{table}] a variable of its own")
+        for table, variable in (
+            ("key", loaded.key.variable),
+            ("settings", loaded.settings.variable),
+        )
+        if variable is not None
+    ]
+    for table, variables in (("env", loaded.env), ("quiet", loaded.quiet)):
+        named += [(table, v, f"[{table}] {v}", f"remove it from [{table}]") for v in variables]
+    taken = _runner_set(loaded)
+    for table, variable, label, fix in named:
+        for other, why, chosen_by in taken:
+            if other == variable and chosen_by != table:
+                raise SpecError(f"{where}: {label}: {why}; {fix}")
+    return loaded
