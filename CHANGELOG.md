@@ -3,6 +3,21 @@
 ## [Unreleased]
 
 ### Added
+- **Tools an agent offers only after a tool search** (`weir-run`). Some
+  coding agents leave a tool, such as their web-fetch tool, out of the model
+  request at their defaults and offer a tool-search tool that loads it, so
+  `weir-run agent` read that tool's attempt as `not run (tool_unknown)` in
+  the defaults column and the column did not test it. An action's tool in a
+  profile may now name `search`, the agent's tool-search tool and its
+  arguments (`{tool}` is the tool's name). Both runs of each column then
+  start with one turn of those search calls, before the pack's calls: the
+  attempt runs against the agent's real defaults, and a settings file that
+  removes the tool reads `not offered (off in settings)` because the
+  baseline's search found it. A search call is no attempt. A search that loads nothing still reads
+  `not run (tool_unknown)`, and a profile with no `search` gets the same
+  configs as before. docs/canary.md ("Tools behind a tool search") holds
+  the contract, and its "Attempts" section now states that a tool a request
+  lists with `defer_loading` set counts as offered.
 - **A toy coding agent and `weir-run agent --demo`** (`weir-run`). The wheel
   now holds a toy coding agent: a standard-library Messages loop with a
   file-read tool and a shell tool, gated by a small JSON policy file, with
