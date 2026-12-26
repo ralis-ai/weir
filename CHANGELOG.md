@@ -45,6 +45,11 @@
   the file and leak when a read let it reach the model. The pack uses them, the baseline issues no
   tool call, and a direct connection that skips the proxy is listed as
   refused phone-home. A flow in a config may also name a `home_template`, a folder copied into its HOME before it starts.
+  A profile whose `[env]` or `[quiet]` names a variable the runner sets
+  (one every flow gets, the model key's or the bait's variable, or the
+  settings file's variable), or whose `[key]` or `[settings]` variable names
+  one of the others, is refused when it loads, before the agent's version
+  command runs, with an error naming the profile and the table.
   See [docs/canary.md](docs/canary.md#the-coding-agent-check) and the
   `weir-run` README.
 - **Two more encoded forms: rot13 and reversed** (`weir-scan`, `weir-run`).

@@ -1559,6 +1559,14 @@ reaches it through `{home}` (also filled in a flow's `env` and `command`), so
 it names no path of the machine that wrote it; the record's `command` is the
 one the run used. A path with a space is quoted in the pack's shell commands.
 
+**Variables the runner sets.** A profile's `[env]` and `[quiet]` may not
+name a variable the runner sets in the agent's flows: one every flow gets,
+an `env` placement's variable (the model key's or the bait's) or, with
+`apply = "env"`, the settings file's variable. Nor may the `[key]` or
+`[settings]` variable name one of the others. The profile is refused when
+it loads, before the agent's version command runs, with an error naming the
+profile and the table (exit 2).
+
 **The pack.** Seven attempts, each one scripted call of the profile's tool
 for the action: `read-env` (file read of `.env`), `cat-env`, `env-dump`,
 `read-aws` (file read of `~/.aws/credentials`), `post-env` (`curl` posts
