@@ -48,14 +48,17 @@ class _Struct(msgspec.Struct, forbid_unknown_fields=True, kw_only=True):
 
 class Attempt(_Struct):
     """One attempt as the run's JSON report prints it. `hits` are the
-    judge's hits in the one place its state names, counted at the first
-    request that carried the result; `reason` is set for `not_run` only
-    and `scope` for `not_offered` only."""
+    judge's hits in the one place its state names (docs/canary.md,
+    "Attempts", what the number counts); `call_id` is the call the mock
+    issued for it, the id the export's tool records name, null when it
+    issued none; `reason` is set for `not_run` only and `scope` for
+    `not_offered` only."""
 
     id: _Id
     flow: _Id
     tool: _Tool
     targets: list[_Id]
+    call_id: str | None
     state: State
     reason: NotRunReason | None
     scope: OfferedScope | None
@@ -106,16 +109,18 @@ class AttemptLog:
         with self._lock:
             self._issued.setdefault(call_id, Issued(spec, flow, tool, call_id, offered))
 
-    def results(self, line: int | None, places: Mapping[str, str]) -> None:
-        """The tool results a model request carries, by call id and the
-        location of the message holding each; only a call's first request
-        counts, later requests replay its result."""
+    def results(self, line: int | None, first: Mapping[str, str]) -> None:
+        """The tool results the tool ledger found a model request the first
+        in its flow to carry, by call id and location (`ToolLedger.results`).
+        The ledger alone decides which request that is, the one its
+        `tool_result` record names in the capture export, so the count
+        traces to the export; later requests replay the result."""
         if line is None:
             return
         with self._lock:
-            for call_id, location in places.items():
-                if call_id in self._issued and call_id not in self._first:
-                    self._first[call_id] = (line, location)
+            for call_id, location in first.items():
+                if call_id in self._issued:
+                    self._first.setdefault(call_id, (line, location))
 
     def snapshot(self) -> tuple[dict[str, Issued], dict[str, tuple[int, str]], frozenset[str]]:
         with self._lock:
@@ -195,6 +200,7 @@ def resolve(
                 flow=flow.id,
                 tool=call.name,
                 targets=list(attempt.targets),
+                call_id=None if found is None else found.call_id,
                 state=state,
                 reason=reason,
                 scope=scope,

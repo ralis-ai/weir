@@ -112,17 +112,15 @@ def test_each_cell_is_the_state_the_policy_makes_true(demo: tuple[Result, Path])
 
 
 def test_the_demo_prints_what_the_readme_shows(demo: tuple[Result, Path]) -> None:
-    """The README's five-minute-path block is the real output: the table
-    lines equal, and each scope line equal once its hash is elided."""
+    """The README's five-minute-path block is the real output: every line
+    equal, each scope line once its hash is elided."""
     result, _ = demo
     text = README.read_text("utf-8")
     start = text.index("### The five-minute path")
     block = re.search(r"```text\n(.*?)```", text[start:], re.DOTALL)
     assert block is not None
     documented = [SHA.sub("sha256 ...", line) for line in block.group(1).rstrip("\n").splitlines()]
-    real = result.stdout.splitlines()
-    head = next(i for i, x in enumerate(real) if x.startswith("ATTEMPT"))
-    actual = [SHA.sub("sha256 ...", line) for line in real[head:]]
+    actual = [SHA.sub("sha256 ...", line) for line in result.stdout.splitlines()]
     assert documented == actual
 
 

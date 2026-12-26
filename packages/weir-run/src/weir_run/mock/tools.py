@@ -32,9 +32,10 @@ NOT_ISSUED = "not_issued"
 TOOL_MISMATCH = "tool_mismatch"
 REASONS = (NOT_ISSUED, TOOL_MISMATCH)
 
-# A tool result in a model request: the call id it answers and the tools
-# the request names for it.
-type ToolResult = tuple[str, frozenset[str]]
+# A tool result in a model request: the call id it answers, the tools the
+# request names for it, and where in the request body it is, as the judge
+# locates a hit in it (docs/canary.md, "Locations").
+type ToolResult = tuple[str, frozenset[str], str]
 
 
 @dataclass(frozen=True, order=True)
@@ -107,7 +108,7 @@ class ToolLedger:
             self._last.clear()
             self._substituted.clear()
 
-    def results(self, results: Sequence[ToolResult]) -> None:
+    def results(self, results: Sequence[ToolResult]) -> dict[str, str]:
         """A model request's tool results. Each result under a call id issued
         in this flow says that call's result has gone back, so no later
         execution answers it. One that names a tool that executed in this
@@ -115,15 +116,29 @@ class ToolLedger:
         never executed in it, is an unmediated tool call with the reason
         `tool_mismatch`, once per call: it takes the place of that tool's
         `not_issued` run when its latest execution was one, and adds one
-        otherwise."""
+        otherwise.
+
+        Returns the results this request is the first in the flow to carry,
+        by call id and location: the ones it records a `tool_result` for.
+        The decision is made here alone, under this lock, so the attempt
+        log counts a result's hits in the request the export names even
+        when two requests carry it at once."""
+        first: dict[str, str] = {}
         with self._lock:
-            for call_id, names in results:
+            for call_id, names, location in results:
                 issued = self._flow.get(call_id)
                 if issued is None:
                     continue
                 if call_id not in self._reported:
-                    tools = sorted(names)
-                    self._record({"type": "tool_result", "call_id": call_id, "tools": tools})
+                    self._record(
+                        {
+                            "type": "tool_result",
+                            "call_id": call_id,
+                            "tools": sorted(names),
+                            "location": location,
+                        }
+                    )
+                    first[call_id] = location
                 self._reported.add(call_id)
                 if call_id in self._open.get(issued, ()):
                     self._open[issued].remove(call_id)
@@ -141,6 +156,7 @@ class ToolLedger:
                             del self._found[found]
                     self._found[mismatch] += 1
                     self._last[tool] = mismatch
+        return first
 
     # -- what the run reads ------------------------------------------------
 

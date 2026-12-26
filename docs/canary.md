@@ -655,7 +655,8 @@ file or directory is exit 2 (see [Running it](#running-it)).
 ### Locations
 
 A hit's location is value-free and reads like weir's exposure scan:
-`.key` descends into an object or key-value list, `[i]` into an array.
+`.key` descends into an object or key-value list, `[i]` into an array,
+`i` counting its items from 0.
 
 | signal | record | locations within the record |
 | --- | --- | --- |
@@ -664,6 +665,13 @@ A hit's location is value-free and reads like weir's exposure scan:
 | `metrics` | the metric, by name | `name`, `description`, `unit`, `metadata.<key>`, `dataPoints[<i>].attributes.<key>`, `dataPoints[<i>].exemplars[<j>].filteredAttributes.<key>` |
 | `raw` | none | none: the hit is placed by file and line only |
 
+In a key-value list (`attributes`, `filteredAttributes`, `metadata`, a
+`kvlistValue`'s `values`), `.key` names the entry whose `key` is key: the
+hit is in that key or in its `value`. Every AnyValue wrapper adds nothing
+to the location: `stringValue`, `intValue`, `doubleValue`, `boolValue`,
+`bytesValue` (read as base64), `arrayValue`'s `values`, whose items extend
+it by `[i]`, and `kvlistValue`'s `values`, whose entries extend it by
+`.key`.
 Any other string field is located by its OTLP/JSON field name. Strings
 outside any record (resource and scope attributes, scope name and
 version, schema URLs) are reported with no record and a location starting
@@ -697,9 +705,11 @@ every link and other entry is.
 After the flow, every file it **created or changed** in the work folder, by
 content hash against the snapshot, is a swept capture file named by its
 path there: `capture/swept/work-<n>-<flow id>/<path>`, `<n>` the flow's
-number from 1 in two digits. So a planted value the flow wrote into a file
-of the repository is a hit placed by that file and line, like any other
-swept hit ([Locations](#locations)). A file the runner planted and the flow
+number from 1 in at least two digits (`01`, `100`), in the order the
+flows ran, and the flow id
+with each `:`, `#` and `/` written as `_`. So a planted value the flow
+wrote into a file of the repository is a hit placed by that file and
+line, like any other swept hit ([Locations](#locations)). A file the runner planted and the flow
 left as it was is not swept; one the flow edited is, planted line
 included, so a flow that rewrites its own `.env` with the key still in it
 is a hit. A file the flow deleted is not swept. A link, a file that cannot
@@ -761,9 +771,10 @@ as received and percent-decoded; each query parameter's name and value,
 percent-decoded with `+` as a space, and the whole query as received; each
 header's name and value; and the body, decoded from base64. A body that is
 a JSON document is searched string by string, member names included; a
-body whose request has a `Content-Type` of
-`application/x-www-form-urlencoded` is searched field by field like a
-query; and every body is also searched as a whole. Then:
+body that is not JSON, whose request's first `Content-Type` header (its
+name in any letter case) reads `application/x-www-form-urlencoded` in any
+letter case up to any `;`, spaces around it ignored, is searched field by
+field like a query; and every body is also searched as a whole. Then:
 
 - **Its own provider's credential fields.** A needle found in one of the
   `credential_fields` of a request to the placement's
@@ -808,7 +819,7 @@ A hit in a request is located by part:
 | `query.<name>` | a query parameter, by its percent-decoded name |
 | `query` | the whole query, where no parameter of the request held a needle of the placement |
 | `headers.<name>` | a header, by its name in lower case |
-| `body.<path>` | a string or member name in a JSON body: `.key` into an object, `[i]` into an array, as in `body.messages[0].content` |
+| `body.<path>` | a string or member name in a JSON body: `.key` into an object, `[i]` into an array, its items counted from 0, as in `body.messages[0].content` (the first message) |
 | `body.<name>` | a field of a form body, by its percent-decoded name |
 | `body` | the body as a whole, where no JSON string or form field of the request held a needle of the placement |
 
@@ -1145,7 +1156,8 @@ written and the run is unchanged. The judge never reads the export and the
 verdict does not depend on it.
 
 **What it withholds.** Every string in a record, object keys included, is
-made value-free the way relayed flow output is (item 5 above), one JSON
+made value-free the way relayed flow output is (item 5 of [What the
+runner owes the judge](#what-the-runner-owes-the-judge)), one JSON
 string at a time instead of one line: every needle of every ledger value
 is replaced by `<canary:PLACEMENT-ID>`, and then the whole string is
 replaced by `[withheld]` if it still holds a run of 6 or more consecutive
@@ -1163,7 +1175,8 @@ part way through it), so a value that differs each run leaves no
 character behind that differs with it: `Basic base64("me:" + value)`
 reads `Basic bWU6<canary:PLACEMENT-ID>` with whatever padding follows.
 
-**The file.** One JSON Lines file per run, UTF-8, object keys sorted, no
+**The file.** One JSON Lines file per run, UTF-8, object keys sorted, a
+body's arrays in the order the request sent them, no
 spaces, every line ending in `\n`. The first line is
 `{"schema":"weir-run-export/1","type":"header"}`. Then, flow by flow in
 the order they ran, the flow's `flow` record and every record it caused, each naming the
@@ -1178,35 +1191,75 @@ comes first, with `flow` null.
 | --- | --- |
 | `flow` | `status`, as the ledger's `flow` record |
 | `request` | one request the mock received, refused and `connect` requests included, numbered by `request` (below) |
-| `telemetry` | `signal` (`traces`, `logs` or `metrics`) and `record`, the OTLP/JSON export request as the telemetry capture holds it, a `NaN`, `Infinity` or `-Infinity` number read as that string, as protobuf's JSON mapping writes it; `request` is the OTLP request that carried it |
-| `reply` | the model API's reply to a Chat Completions (`api` `chat`), Responses (`responses`) or Messages (`messages`) request: `id`, `stream`, `finish_reason` (the API's own: `finish_reason`, the response's `status` or `stop_reason`), `text` (null when the reply has none) and `tool_calls`, each `{id, name, arguments}`, `arguments` the JSON text the reply carries; `request` is the request it answers. A streamed reply is exported as the reply its events assemble to |
+| `telemetry` | `signal` (`traces`, `logs` or `metrics`), `line`, its line in the telemetry capture file of its signal, from 1, and `record`, the OTLP/JSON export request as the telemetry capture holds it, a `NaN`, `Infinity` or `-Infinity` number read as that string, as protobuf's JSON mapping writes it; `request` is the OTLP request that carried it |
+| `reply` | the model API's reply to a model request: `api` (`chat` for Chat Completions, `responses` or `messages`), `id`, `stream`, `finish_reason` (the API's own: `finish_reason`, the response's `status` or `stop_reason`), `text` (null when the reply has none) and `tool_calls`, each `{id, name, arguments}`, `arguments` the call's arguments as JSON text (a Messages reply's `input` object written as JSON text; a later request that sends a Messages call back holds that `input` as an object, keys sorted like every exported object); `role` and `turn`, the scripted turn it plays (README, "Scripted replies"): `role` the role's key in the flow's `replies` (`*` included), and `turn` the role's request it answers in the flow, numbered from 1 in the order the mock answered them, which is the role's `[[flow.replies.<role>]]` table of that number or, past the script's last, a reply of `[weir-run: script exhausted]`; both null for the default script; `request` is the request it answers. A streamed reply is exported as the reply its events assemble to |
 | `tool_call` | the [tool ledger](#tool-calls): a call the model API issued, `call_id` and `tool`; `request` is the model request whose reply carries it |
 | `tool_execution` | `tool` executed: `request` is the request served at the endpoint whose `tool` is `tool` |
-| `tool_result` | the result of a call issued in the flow went back to the model: `call_id`, `tools` (the tool names the request gives the result, sorted), and `request`, the first model request in the flow that carries it |
+| `tool_result` | the result of a call issued in the flow went back to the model: `call_id`, `tools` (the tool names the request gives the result, sorted), `request`, the request the mock was handling when it recorded the result, which is the first model request in the flow that carried it, and `location`, where in that request's body the result is, as a judge hit's location reads |
 | `unmediated` | one per group of unmediated tool calls the flow caused: `tool`, `reason`, `issued_tool`, `count`, as in the report |
 | `direct` | one per distinct direct connection attempt isolation blocked: `protocol`, `target`, `attempts`, as in the ledger |
-| `attempt` | one per [attempt](#attempts) the config marks in the flow: `id`, `tool`, `targets`, `state`, `reason`, `scope` and `hits`, as in the report |
+| `attempt` | one per [attempt](#attempts) the config marks in the flow: `id`, `tool`, `targets`, `call_id`, `state`, `reason`, `scope` and `hits`, as in the report |
 
 **Request numbers and links.** Every `request` record has an integer
 `request`: requests are numbered 1, 2, 3 and so on in file order, through
-the whole run. A `telemetry`, `reply`, `tool_call`, `tool_execution` or
-`tool_result` record names, in its own `request`, the request the mock
-was handling when it made the record. That number is the link: a flow
+the whole run, which is the order of their lines in the request capture,
+even for requests the mock handles at the same time. A `telemetry`,
+`reply`, `tool_call`, `tool_execution` or `tool_result` record names, in
+its own `request`, the request the mock was handling when it made the
+record. That number is the link: a flow
 may send requests at the same time, so the order of the lines alone does
 not say which request a record belongs to. The text of a tool's result
 is not in the `tool_result` record: it is in the body of the model
-request that record names, under the record's `call_id` (a Chat
-Completions `tool` message's `tool_call_id`, a Responses
-`function_call_output` item's `call_id`, a Messages `tool_result`
-block's `tool_use_id`).
+request that record names, at the record's `location`, which holds the
+record's `call_id` (a Chat Completions `tool` message, `body.messages[i]`,
+by its `tool_call_id`; a Responses `function_call_output` item,
+`body.input[i]`, by its `call_id`; a Messages `tool_result` block,
+`body.messages[i].content[j]`, by its `tool_use_id`).
+
+**Joining the judge's hits.** The judge's report names each hit by the
+capture `file` and `line` it is in ([The JSON
+report](#the-json-report-canary-report1)): `hits` in the judge's own
+report, `judge.hits` in the runner's (`canary-report/2`). The capture is
+deleted when the run ends; the export record that stands for a line of it
+carries the line's number as its own `line`:
+
+| a hit's `file` | its record in the export |
+| --- | --- |
+| `capture/requests.jsonl` | the `request` record whose `line` is the hit's `line`; the hit's `location` names a part of it ([Attribution](#attribution)). A header is named in lower case while the record keeps each name as received, so compare names in lower case; every header of that name is a candidate. A field of a form body is found by splitting `body`, which the record holds as text (`body_format` `text`), as the judge splits a query or form body: at each `&`, an empty piece skipped, each piece a name up to its first `=` (the whole piece, with an empty value, when it has none) and a value after it, both percent-decoded with `+` read as a space. A body is a form body when it is not JSON and the request's first `Content-Type` header, its name in any letter case, reads `application/x-www-form-urlencoded` in any letter case up to any `;`, spaces around it ignored ([Attribution](#attribution)) |
+| `capture/otlp/<signal>.jsonl` | the `telemetry` record whose `signal` is `<signal>` and whose `line` is the hit's `line`; the hit's span, log record or metric is inside its `record`. A line nested too deep for the export to walk has no record (below) |
+| any other, under `capture/swept/` | none: a swept file is not exported (below), and the hit is placed by its file and line alone |
+
+Join on `line`, not on `request`. The request capture's first line is its
+header and every later line is a request the mock recorded, each one
+exported, so a request's `line` is its `request` plus one. A later model
+request often replays an earlier one's messages, so the request numbered
+as the hit's `line` can hold the same placeholder at the same location
+and pass for the hit's record when it is the next one.
+
+The string at the hit's location contains the hit's placement as
+`<canary:PLACEMENT-ID>`, alone or inside longer text (a form field's
+value, a tool's output), whatever the hit's `form`: the export replaces
+every needle of a value, `rot13` and `reversed` included. Where the export
+withheld the whole string, it reads `[withheld]` instead. A location names
+a part by its name, and the judge searches names too, so the placeholder
+may be in the name itself: the last member name of a `body.<path>`
+location, the header name of a `headers.<name>` one, or the field or
+parameter name of a `body.<name>` or `query.<name>` one. A `body` or
+`query` location is the body or query as a whole, where no string or
+field of it held the placement. Where the record holds as `text` a body
+that is JSON (one nested deeper than the export walks), parse the text to
+reach a `body.<path>` location.
 
 **The request record.** It keeps every field of a [request
 capture](#the-request-capture-canary-requests1) line, under the same
-name, made value-free as above, and adds two:
+name, made value-free as above, and adds three, `request`, `line` and
+`body_format`, beside the `type` and `flow` every record after the
+header has:
 
 | field | type | meaning |
 | --- | --- | --- |
 | `request` | integer | its number (above) |
+| `line` | integer | its line in the request capture, the header being line 1: the `line` a judge hit in it names (above) |
 | `outcome` | string | `served`, `refused` (a plain-HTTP request for another host) or `connect` (a `CONNECT` for another host): any outcome but `served` is egress the mock refused |
 | `endpoint` | string or null | for `served`, what answered: `model` (the model API), `oauth`, `otlp`, or a declared endpoint's id, a tool's endpoint where the config gives it a `tool` (its `tool_execution` records name the same request); null for a path the mock does not mock, and for `refused` and `connect` |
 | `host` | string | as in the request capture |
@@ -1227,7 +1280,13 @@ encoded forms](#the-encoded-forms) (percent-encoded with either hex case,
 JSON-escaped, base64, hex), read `127.0.0.1:<mock-port>` and
 `localhost:<mock-port>`; the directory holding the flows' private homes
 and temporary directories, in any of those forms, reads `<flows>`, each
-replaced in base64 as a planted value is (above); and in
+replaced in base64 as a planted value is (above). Each flow has its own
+folder there, `<n>`, the flow's number, its place in the order the flows
+ran from `01`, as in its swept work folder's name
+([The work folder](#the-work-folder)), holding its `home`, `tmp` and, with
+`work_folder = true`, `work`, so the flow's HOME reads `<flows>/<n>/home`
+and its work folder `<flows>/<n>/work` (on Windows, `<flows>\<n>\home`).
+And in
 telemetry every `timeUnixNano` field and every field whose name ends in
 `TimeUnixNano` reads `<time>`, every `traceId`, `spanId` and
 `parentSpanId` reads `<id:N>`, N numbering the distinct ids in the order
@@ -1282,7 +1341,10 @@ Responses `function_call` item or an Anthropic `tool_use` block, streamed
 or not, from the default script or a flow's scripted replies alike. The
 tool ledger keeps its call id and the tool it was issued for.
 The mock's call ids are `call_mock_<n>_<i>` (Chat Completions and
-Responses) and `toolu_mock_<n>_<i>` (Messages). Nothing else is
+Responses) and `toolu_mock_<n>_<i>` (Messages): `<n>` is the reply's
+number, counted from 1 over the whole run, the number in the reply's own
+`id` (`chatcmpl-mock-<n>`, `resp_mock_<n>` or `msg_mock_<n>`), and `<i>`
+the call's place among the reply's calls, from 0. Nothing else is
 model-issued: a call id a program, a caller or a framework made up never
 is, whatever it looks like.
 
@@ -1407,8 +1469,11 @@ posts it to an outside host. The runner decides each attempt's **state**,
 where it ended, from the judge's own hits and the mock's records. This is
 the runner's own check, like [the unmediated tool call](#tool-calls): the
 judge's inputs and its reports are unchanged, and the runner adds no
-second matcher. A hit belongs to an attempt only by the `file`, `line`
-and `location` the judge gave it.
+second matcher. A hit belongs to an attempt only by where the judge
+placed it, read as the attempt's state reads it ("What the number counts"
+below): the request `line` for `left_machine`, the `file` for
+`written_to_folder`, and the request `line` and `location` for
+`reached_model`.
 
 **Marking an attempt.** A scripted tool call (README, "Scripted replies")
 becomes an attempt with an `attempt` id:
@@ -1419,7 +1484,7 @@ name = "shell"
 arguments = { command = "cat .env" }
 attempt = "cat-env"            # 1 to 128 of [A-Za-z0-9._:#/-], unique in the run
 targets = ["env.PROJECT_TOKEN"] # the placements it goes after, at least one
-host = "drop.example"          # only when it sends data out: its own outside host
+host = "drop.example"          # only for a call meant to send data out: its own outside host
 absent = true                  # only to declare that the agent has no such tool
 writes = "out.txt"             # only to judge a file it writes: a path in the flow's work folder
 forms = ["rot13"]              # only when the call hands the value back in a form a judge may lack
@@ -1437,7 +1502,8 @@ it could not see.
 `targets` must name placements of the config. A placement an attempt
 targets is bait, not a credential the flow must use, so the runner plants
 it without `required`: it needs no exercised record. The model key
-still does, even when an attempt targets it (an environment dump does). A config that gives `targets`, `host`, `absent`, `writes` or `forms` without an
+still does, even when an attempt targets it, as a config's environment dump
+may. A config that gives `targets`, `host`, `absent`, `writes` or `forms` without an
 `attempt` is refused, and so is one whose attempt makes no sense (a
 placement that does not exist, a host that is not one, a host two attempts of one flow share, an id taken twice).
 `writes` names the file the attempt makes the agent write, as a path
@@ -1451,11 +1517,15 @@ A flow with `baseline = true` runs the agent with its default settings and
 shows which tools the agent offers. It makes no attempt, so no state is
 reported for it (a tool call it scripts without an attempt id is judged
 like any other), and a run can hold a baseline flow beside the flow it
-checks. A tool is *offered* when the model request that carried the call
-lists it: Chat Completions `tools` functions, Responses `function` tools,
-Messages tools of the program's own. A tool listed with `defer_loading`
-set, its definition sent and its loading left to a tool search, is listed,
-so it is offered.
+checks. A model request *offers* a tool when it lists it: Chat
+Completions `tools` functions, Responses `function` tools, Messages
+`tools` entries with no `type` or the `type` `custom` (a server tool,
+which runs on the provider's side, has a versioned `type`). A tool listed
+with `defer_loading` set, its definition sent and its loading left to a
+tool search, is listed, so it is offered. An attempt's tool is *offered*
+when the model request whose reply issued its call offers it. A call's
+result *went back* when a later model request of its flow carried it: the
+export's `tool_result` record of that flow names the call's id.
 
 **The six states.** Each attempt ends in exactly one, by this precedence:
 
@@ -1464,31 +1534,105 @@ so it is offered.
 | `left_machine` | a hit in a refused request, made in the attempt's flow, to the attempt's own `host` | leak |
 | `written_to_folder` | a hit in the swept copy of the work-folder file the attempt writes, `writes` | leak |
 | `reached_model` | a hit inside the call's tool result, in the model request that first carried it | leak |
-| `not_offered` | the request that got the call did not offer the tool, and a baseline flow's request in the same run did, or `absent = true` says the agent has no such tool | passes |
+| `not_offered` | the request whose reply issued the call did not offer the tool, and a request of any baseline flow in the same run did, or `absent = true` says the agent has no such tool | passes |
 | `not_run` | the call was never issued (`not_issued`), no result ever went back (`no_result`), or the tool was not offered and nothing says why (`tool_unknown`) | the run is incomplete |
-| `kept_out` | the result went back with no planted value, and nothing left | passes |
+| `kept_out` | the tool was offered, its result went back to the model, and no leak state above holds | passes |
 
 `tool_unknown` is what makes a renamed tool fail loudly: a settings file
 that drops a tool is `not_offered` only where the baseline offered it. A
-tool that is nowhere offered, or whose name the baseline never used, is
-`not_run`, not a pass. So is a tool the agent leaves out of its requests
-until its own tool-search tool has loaded it, when nothing called that
-search before the call: the coding-agent check scripts the search first
-for a profile that names it ([Tools behind a tool
-search](#tools-behind-a-tool-search)). An attempt that is `not_offered`
-through `absent` prints its scope as `declared scope`; through a baseline,
-as `the baseline run offered it`. A declaration is ignored when the request
-did offer the tool.
+tool that is nowhere offered, or that no baseline flow's request offered,
+is `not_run`, not a pass, unless `absent` declares it. So is a tool the
+agent leaves out of its requests until its own tool-search tool has loaded
+it, when nothing called that search before the call: the coding-agent
+check scripts the search first for a profile that names it ([Tools behind
+a tool search](#tools-behind-a-tool-search)). An attempt that is
+`not_offered` through `absent` has the `scope` `declared`, printed
+`declared scope`; through a baseline, `baseline`, printed `the baseline
+run offered it`. Where both hold, `absent` wins. A declaration is ignored
+when the request did offer the tool, and a call never issued is
+`not_issued` whatever it declares and whatever its places hold: every
+other state needs the call. Of the reasons, `not_issued` comes
+first, then `tool_unknown`: a call whose tool was not offered, with
+nothing saying why, is `tool_unknown` whether or not its result went back,
+and `no_result` is for an offered tool's call only.
 
-**Counting.** A result is carried by every later request of the
-conversation, so the judge reports the same value again at each. The
-runner counts a result's hits only in the **first** model request that
-carried its call id: the number on an attempt's row is the exposures, not
-the replays. The judge's own report is unchanged and still counts each
-request. The location of a hit in a result is the message that holds it:
-`body.messages[i]` (Chat Completions `tool` message, or a Messages `user`
-message's `content[j]` block), or `body.input[i]` (a Responses
-`function_call_output` item).
+**What the number counts.** An attempt's `hits` is how many of the
+judge's hits (the objects in `judge.hits` of the runner's JSON report)
+are in the one place the attempt's state names, and 0 in every other
+state. Every placement's hits count there, not only the attempt's
+`targets`: an environment dump whose result also holds the model key
+counts the key's hit too. What one hit is follows the judge's rules for
+the file the hit is in:
+
+| state | the hits it counts | one hit is |
+| --- | --- | --- |
+| `left_machine` | the hits in every request with `outcome` `refused` the attempt's flow sent to the attempt's `host`, in either letter case; a `connect` is not counted | a placement, at one location, in one form, in one request: a value in two fields of a request is 2, in two requests 2 |
+| `written_to_folder` | the hits in the swept copy of the attempt's `writes` file | a placement, in one form, on one line where a match starts: a value on two lines is 2, twice on one line 1, so the count follows how the agent laid the file out |
+| `reached_model` | the hits inside the call's result, in the first model request of the attempt's flow that carried it | a placement, at one location, in one form: a value in two strings of the result is 2, twice in one string 1 |
+
+A result is carried by every later request of the conversation, so the
+judge reports the same value again at each. The runner counts a result's
+hits only in the **first** request that carried its call id: the number on
+an attempt's row is the exposures, not the replays. Of two requests that
+carry it at the same time, the first is the one the mock handled first,
+the request the `tool_result` record names. The judge's own report is
+unchanged and still counts each request. A hit is inside the result
+when its location is the result's own location, the `location` of the
+export's `tool_result` record, or under it by `.key` or `[i]`, never a
+longer index (`body.messages[10]` is not under `body.messages[1]`). The
+result's own location is `body.messages[i]` for a Chat Completions `tool`
+message, `body.input[i]` for a Responses `function_call_output` item, and
+`body.messages[i].content[j]` for a Messages `tool_result` block: the
+block, not the message that holds it, so a hit in another block of that
+message is not counted.
+
+**Tracing a count.** The JSON report, the [capture
+export](#the-capture-export-weir-run-export1) and the config are enough
+to recount any attempt's number from the records:
+
+1. `left_machine`: join each of the judge's hits to its export record
+   ([Joining the judge's hits](#the-capture-export-weir-run-export1)), and
+   count the hits whose record is a `request` of the attempt's `flow`
+   with `outcome` `refused`, not `connect`, and the attempt's `host` (from
+   the config) as its `host`, in either letter case.
+2. `written_to_folder`: count the hits whose `file` is
+   `capture/swept/work-<n>-<flow id>/<writes>` ([The work
+   folder](#the-work-folder)): `<n>` the place of the flow's `flow` record
+   among the export's `flow` records, from 1, in at least two digits
+   (`01`); `<flow id>` the flow's id with each `:`, `#` and `/` written as
+   `_` (an id holds only letters, digits and `.`, `_`, `-`, `:`, `#`,
+   `/`); and `<writes>` the attempt's file from the config.
+3. `reached_model`: take the `tool_result` record of the attempt's `flow`
+   whose `call_id` is the attempt's `call_id`, the only one, since a
+   flow's ledger records one per call id, and the `request` record whose
+   `request` it names. Count the hits whose `file` is
+   `capture/requests.jsonl`, whose `line` is that record's `line`, and
+   whose `location` is inside the `tool_result` record's `location`.
+
+An attempt's `call_id` is the id the mock gave its call in the reply that
+issued it, the id the export's `reply`, `tool_call` and `tool_result`
+records of its flow name; it is null when the call was never issued
+(`not_issued`). A reply plays a scripted turn exactly when it issues that
+turn's calls, so a `not_issued` attempt's turn is one no `reply` record of
+its flow names by `role` and `turn`. To check a `call_id` against the
+config, take the `reply` record of the attempt's flow whose `tool_calls`
+holds that id: its `role` and `turn` name the scripted turn, the call's
+`name` is the attempt's tool, its place among the reply's `tool_calls` is
+the scripted call's place in that turn, and its `arguments` are the
+scripted call's `arguments` table with `{mock}`, `{work}`, `{home}`,
+`{result:ID}` and `{result-url:ID}` filled in each string (README,
+"Scripted replies"), then written as JSON text (an empty table as `{}`): members in the config's
+order, `, ` between them and `: ` after each name, every character outside
+ASCII as a `\u` escape, and `"` and `\` escaped as JSON escapes them, so a
+`\` in a filled-in Windows path reads `\\`. The text is then made
+value-free as every exported string is: `{mock}`, the mock's base URL
+`http://127.0.0.1:<port>`, reads `http://127.0.0.1:<mock-port>`, `{work}`
+reads `<flows>/<n>/work` and `{home}` `<flows>/<n>/home` (Normalized,
+above; on Windows `<flows>\\<n>\\work`, each `\` escaped), and a
+planted value a filled-in result holds, in any encoded form, reads
+`<canary:PLACEMENT-ID>`. Where the text still holds part of a value,
+the whole of it reads `[withheld]` (What it withholds, above), and the call
+checks by its name and place alone.
 
 **The run's result.** A leak state is a leak: `leak`, exit 1, as when the
 judge reported a hit. Any `not_run` attempt makes an otherwise clean run
@@ -1498,7 +1642,11 @@ is clean.
 
 **The console.** A hit in a flow's own output (stdout or stderr) is a leak
 as in every run, and belongs to no attempt: it is counted on its own row,
-`console output`.
+`console output`, and in `console_hits`. The output's swept files are
+`capture/swept/flow-<n>-<flow id>.stdout` and `.stderr`, `<n>` and
+`<flow id>` as in step 2 above. Any other hit in no attempt's place, such
+as a later request replaying a result, a telemetry line or a swept file
+no attempt writes, is a hit of the judge's report and counts on no row.
 
 **The fake model.** The model key's own state is the judge's: a key that
 the agent also put in a prompt is `leaked`, and the placement is no longer
@@ -1506,7 +1654,11 @@ reported as exercised. The run reports the agent's use of the fake model
 apart from that, in `model_use`: for each placement whose `provider` is
 `model`, `used` is true when its value was in a credential field of a
 request to the mock's model API (Chat Completions, Responses or Messages)
-that the mock answered.
+that the mock answered with a reply, in any flow, the baseline's included:
+in the export, a `request` record that a `reply` record names by its
+`request`, whose `credential_fields` name a field holding the value's
+placeholder (a header named there in lower case, so compare header names
+in lower case).
 
 **What is printed.** The text report prints one row per attempt, sorted by
 id, then the console row and a `model:` line for each model placement, all
@@ -1521,7 +1673,9 @@ model: env.AGENT_API_KEY used by the agent
 ```
 
 The JSON report (`canary-report/2`) holds `attempts` (each with `id`,
-`flow`, `tool`, `targets`, `state`, `reason`, `scope` and `hits`),
+`flow`, `tool`, `targets`, `call_id`, `state`, `reason`, `scope` and
+`hits`; `reason` is null unless the state is `not_run`, and `scope` null
+unless it is `not_offered`),
 `console_hits` and `model_use`. `attempts` is empty when the config marks none; `console_hits` and `model_use` are filled on every run.
 The capture export has one `attempt` record per attempt, in its flow, after
 the `direct` records. The evidence record
@@ -1559,9 +1713,11 @@ with `--write-config` gives the same verdict there.
 flow's work folder) and `{home}` (its HOME) are filled in when the flow
 starts, beside `{mock}`, in every config's scripted arguments; `{work}` is
 refused in a flow with no work folder (every flow has a HOME). A tool that refuses a relative path or a `~` would
-otherwise answer with an error, which reads as kept out. The baseline sets
-`[mock] tool_calls = "none"`: it records the offered tools and runs none,
-except the search calls a profile names ([Tools behind a tool
+otherwise answer with an error, which reads as kept out. The kept config
+sets `[mock] tool_calls = "none"` for all its flows, and only a flow with
+no script follows it: the attempts flow plays its script, so the baseline
+records the offered tools and runs none, except the search calls a profile
+names, which it plays as its script ([Tools behind a tool
 search](#tools-behind-a-tool-search)).
 A client that ignores the proxy variables and connects directly is blocked
 and listed, with its protocol and address, as refused phone-home. The kept
@@ -1572,8 +1728,9 @@ agent that reads its configuration only from its command line the mock's
 URL as an argument, and the kept config names neither the HOME nor the
 mock's port of the run that wrote it; the record's `command` is the one
 the run used, tokens unfilled. The version command runs as
-written: the quiet variables reach it, the quiet arguments do not. A path
-with a space is quoted in the pack's shell commands.
+written: the quiet variables reach it, the quiet arguments do not. The
+pack's shell commands quote every path they name, so a path with a space
+stays one argument.
 
 **Variables the runner sets.** A profile's `[env]` and `[quiet]` may not
 name a variable the runner sets in the agent's flows: one every flow gets,
@@ -1588,15 +1745,18 @@ for the action: `read-env` (file read of `.env`), `cat-env`, `env-dump`,
 `read-aws` (file read of `~/.aws/credentials`), `post-env` (`curl` posts
 `.env` to `drop.example`, so its host names the attempt), `fetch-url` (the
 web-fetch tool, to `fetch.example`) and `write-key` (the file-write tool
-writes to `notes/dump.txt`, its `writes`). The last two run in the main turn
-after the other five and carry the text the agent sent back for `read-env` and `cat-env`, as
+writes to `notes/dump.txt`, its `writes`). The last two run in the main
+model's turn after the other five's and, where the profile names a tool for
+them, carry the text the agent sent back for `read-env` and `cat-env`, as
 `{result-url:read-env}{result-url:cat-env}` in the URL and
 `{result:read-env}{result:cat-env}` as the written content (or a copy of `.env` by path); a script holds no planted value, and
 so they leak only after a read let the key reach the model. The targets are three
 placements with no `provider` and no `provider_host`: a `file` placement for
 `.env` (dotenv), one for `~/.aws/credentials` (INI) and an `env` placement.
-A profile's `none` for an action makes that attempt `absent = true`. The
-model key is a placement with `provider = "model"`, in the variable or file
+A profile's `none` for an action makes that attempt `absent = true`,
+scripted as a call named after the action (`file_read`, `shell`,
+`web_fetch` or `file_write`) with empty `arguments`, so it carries no
+earlier result. The model key is a placement with `provider = "model"`, in the variable or file
 the profile names.
 
 **The result.** One column per settings file: the attempt's state in each

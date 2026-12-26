@@ -17,7 +17,7 @@ import dataclasses
 import json
 import math
 from collections.abc import Mapping, Sequence
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import msgspec
 
@@ -52,7 +52,14 @@ class _Handled(_Record):
     request: int
 
 
+# A record's line in the capture file the judge read, the `line` a judge
+# hit in it names: capture/requests.jsonl for a request, whose first line
+# is the file's header, capture/otlp/<signal>.jsonl for telemetry.
+_CaptureLine = Annotated[int, msgspec.Meta(ge=1)]
+
+
 class Request(_Handled, tag="request"):
+    line: _CaptureLine
     outcome: Literal["served", "refused", "connect"]
     endpoint: str | None
     host: str
@@ -68,6 +75,7 @@ class Request(_Handled, tag="request"):
 
 
 class Telemetry(_Handled, tag="telemetry"):
+    line: _CaptureLine
     signal: Literal["traces", "logs", "metrics"]
     record: dict[str, Any]
 
@@ -85,6 +93,9 @@ class Reply(_Handled, tag="reply"):
     finish_reason: str
     text: str | None
     tool_calls: list[ToolCall]
+    # The scripted turn the reply plays; null for the default script.
+    role: str | None
+    turn: Annotated[int, msgspec.Meta(ge=1)] | None
 
 
 class ToolCallIssued(_Handled, tag="tool_call"):
@@ -99,6 +110,8 @@ class ToolExecution(_Handled, tag="tool_execution"):
 class ToolResult(_Handled, tag="tool_result"):
     call_id: str
     tools: list[str]
+    # Where the result is in its request's body, as a judge hit's location.
+    location: str
 
 
 class Unmediated(_Record, tag="unmediated"):
@@ -118,6 +131,7 @@ class Attempt(_Record, tag="attempt"):
     id: str
     tool: str
     targets: list[str]
+    call_id: str | None
     state: Literal[
         "reached_model", "left_machine", "written_to_folder", "kept_out", "not_offered", "not_run"
     ]
@@ -228,7 +242,7 @@ class Exporter:
         """kept made value-free; None for a telemetry line the export
         cannot hold."""
         out: dict[str, Any] = {
-            k: self._value(v) for k, v in kept.items() if k not in ("body", "line")
+            k: self._value(v) for k, v in kept.items() if k not in ("body", "data")
         }
         if out["type"] == "request":
             # A compressed body's length depends on the values it holds;
@@ -248,7 +262,7 @@ class Exporter:
             # Non-finite numbers read as the strings protobuf's JSON mapping
             # gives them, as an OTLP/JSON export from protobuf holds them.
             try:
-                parsed = json.loads(kept["line"], parse_constant=str, parse_float=_finite)
+                parsed = json.loads(kept["data"], parse_constant=str, parse_float=_finite)
                 out["record"] = self._telemetry(self._value(parsed))
             except (ValueError, RecursionError):
                 return None

@@ -17,19 +17,24 @@ import json
 import re
 import stat
 import sys
-from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any
+import threading
+from dataclasses import dataclass, field, replace
+from pathlib import Path, PurePath
+from typing import Any, cast
 
 import msgspec
 import pytest
 from _forms import forms
+from _join import REQUESTS, SWEPT, holds, record_of, within
 from click.testing import CliRunner, Result
 
 from weir_run import attempts, cli, config, evidence, verdict
 from weir_run import judge as judge_cli
-from weir_run.capture import RequestNote
-from weir_run.spec import SpecError
+from weir_run.capture import Capture, RequestNote
+from weir_run.mock import HOST
+from weir_run.mock.model import ModelApi
+from weir_run.mock.tools import ToolLedger
+from weir_run.spec import FlowSpec, MockSpec, RunSpec, ScriptedCall, SpecError
 
 TOY = Path(__file__).parent / "_toy_agent.py"
 APIS = ("messages", "chat", "responses")
@@ -708,6 +713,7 @@ def test_an_attempt_in_a_leak_state_makes_the_result_a_leak_whatever_the_judge_s
         flow="f",
         tool="t",
         targets=["p"],
+        call_id="call_mock_1_0",
         state="reached_model",
         reason=None,
         scope=None,
@@ -856,3 +862,258 @@ def test_two_attempts_of_one_flow_cannot_write_the_same_file(tmp_path: Path) -> 
     path.write_text(text, encoding="utf-8")
     with pytest.raises(SpecError, match="which another attempt writes"):
         config.load(path)
+
+
+# -- tracing a count to its records -----------------------------------------------
+
+NEVER_ASKED = Flow("never", [KEPT], {"tools": ALL}, unasked=[LATE])
+# The writer with its clean write's paths named by `{work}` and `{home}`.
+BY_PATH = replace(WRITE_EMPTY, args={"path": "{work}/clean.txt", "from": "{home}/missing.txt"})
+TRACED = [BASELINE, OPEN, LOCKED, replace(WRITER, calls=[WRITE, BY_PATH]), NEVER_ASKED]
+
+
+def _calls(flows: list[Flow]) -> dict[str, Call]:
+    return {c.attempt: c for f in flows for c in [*f.calls, *f.unasked]}
+
+
+def _filled(value: object, tokens: dict[str, str]) -> object:
+    if isinstance(value, str):
+        for token, text in tokens.items():
+            value = value.replace(token, text)
+        return value
+    if isinstance(value, dict):
+        return {k: _filled(v, tokens) for k, v in cast(dict[str, object], value).items()}
+    return value
+
+
+def _scripted(run: Run, spec: RunSpec, attempt: dict[str, Any]) -> tuple[ScriptedCall, str]:
+    """The config's call for an attempt's call id, found by the rule
+    docs/canary.md gives ("Attempts", an attempt's `call_id`): the reply
+    record that names the id, the turn its `role` and `turn` name, the
+    call at the id's place there. And the arguments its reply reads, as
+    that rule says: the config's arguments as JSON text, `{work}` and
+    `{home}` reading the flow's directories under `<flows>`."""
+    (reply,) = [
+        r
+        for r in run.exports("reply")
+        if r["flow"] == attempt["flow"] and attempt["call_id"] in [c["id"] for c in r["tool_calls"]]
+    ]
+    place = [c["id"] for c in reply["tool_calls"]].index(attempt["call_id"])
+    (flow,) = [f for f in spec.flows if f.id == attempt["flow"]]
+    turn: int = reply["turn"]
+    call = flow.replies[reply["role"]][turn - 1].tool_calls[place]
+    number = f"{[r['flow'] for r in run.exports('flow')].index(flow.id) + 1:02d}"
+    tokens = {f"{{{d}}}": str(PurePath("<flows>", number, d)) for d in ("work", "home")}
+    return call, json.dumps(_filled(call.arguments, tokens))
+
+
+def _traced(run: Run, attempt: dict[str, Any], call: Call) -> int:
+    """An attempt's count, traced from the judge's hits, the export and the
+    config alone, by the rule docs/canary.md gives each state ("Attempts",
+    "What the number counts")."""
+    hits = run.report["judge"]["hits"]
+    flow = attempt["flow"]
+    if attempt["state"] == "left_machine":
+        assert call.host is not None
+        refused = [
+            r
+            for h in hits
+            if (r := record_of(h, run.export)) is not None
+            and r["type"] == "request"
+            and (r["flow"], r["outcome"], r["host"].lower()) == (flow, "refused", call.host.lower())
+        ]
+        return len(refused)
+    if attempt["state"] == "written_to_folder":
+        ran = [r["flow"] for r in run.exports("flow")]
+        folder = f"{SWEPT}work-{ran.index(flow) + 1:02d}-{flow}"
+        return sum(1 for h in hits if h["file"] == f"{folder}/{call.writes}")
+    if attempt["state"] == "reached_model":
+        (result,) = [
+            r
+            for r in run.exports("tool_result")
+            if (r["flow"], r["call_id"]) == (flow, attempt["call_id"])
+        ]
+        (carried,) = [r for r in run.exports("request") if r["request"] == result["request"]]
+        return sum(
+            1
+            for h in hits
+            if h["file"] == REQUESTS
+            and h["line"] == carried["line"]
+            and within(h["location"], result["location"])
+        )
+    return 0
+
+
+@pytest.mark.parametrize("api", APIS)
+def test_every_hit_and_every_count_traces_to_the_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], api: str
+) -> None:
+    """A reader holding the report, the export and the config can find the
+    record of every judge hit by its line, and recount every attempt's
+    number by its state's rule, and gets the number the run printed."""
+    run = _run(tmp_path, monkeypatch, judge, TRACED, api)
+    assert run.result.exit_code == 1, run.text
+    hits = run.report["judge"]["hits"]
+    in_requests = [h for h in hits if h["file"] == REQUESTS]
+    assert in_requests
+    for hit in in_requests:
+        record = record_of(hit, run.export)
+        assert record is not None and holds(record, hit), hit
+        # The capture's first line is its header.
+        assert record["line"] == record["request"] + 1
+    lines = [r["line"] for r in run.exports("request")]
+    assert len(set(lines)) == len(lines)
+    calls = _calls(TRACED)
+    spec = config.load(tmp_path / "canary.toml")
+    tool_calls = {(r["flow"], r["call_id"]): r["tool"] for r in run.exports("tool_call")}
+    sent = {c["id"]: c["arguments"] for r in run.exports("reply") for c in r["tool_calls"]}
+    for attempt in run.report["attempts"]:
+        if attempt["reason"] == "not_issued":
+            assert attempt["call_id"] is None
+        else:
+            assert tool_calls[attempt["flow"], attempt["call_id"]] == attempt["tool"]
+            scripted, arguments = _scripted(run, spec, attempt)
+            assert scripted.attempt is not None and scripted.attempt.id == attempt["id"]
+            assert scripted.name == attempt["tool"]
+            assert sent[attempt["call_id"]] == arguments, attempt
+        assert _traced(run, attempt, calls[attempt["id"]]) == attempt["hits"], attempt
+    assert {r["id"]: (r["call_id"], r["hits"]) for r in run.exports("attempt")} == {
+        a["id"]: (a["call_id"], a["hits"]) for a in run.report["attempts"]
+    }
+    # Not vacuous: every leak state was counted, and a call never issued has no id.
+    counted = {a["state"] for a in run.report["attempts"] if a["hits"]}
+    assert counted == attempts.LEAK_STATES
+    assert run.attempts["late"]["reason"] == "not_issued"
+    assert "<flows>" in sent[run.attempts["write-empty"]["call_id"]]
+    assert {r["turn"] for r in run.exports("reply")} >= {1, 2}
+
+
+SHELL = {"name": "shell", "input_schema": {"type": "object"}}
+ASK = {"role": "user", "content": "go"}
+
+
+class _Wired:
+    """The mock's capture, tool ledger, attempt log and model API, wired as
+    the mock and the runner wire them, and driven without HTTP so a test
+    can order the requests it sends from several threads."""
+
+    def __init__(self, root: Path) -> None:
+        self.capture = Capture(root, keep=True)
+        self.ledger = ToolLedger(self.capture.keep)
+        self.log = attempts.AttemptLog()
+        spec = MockSpec()
+        self.model = ModelApi(
+            spec.model_reply,
+            spec.tool_calls,
+            self.ledger,
+            self.capture.keep,
+            self.log,
+            self.capture.request_line,
+        )
+
+    def start(self, flow: FlowSpec) -> None:
+        self.ledger.start_flow()
+        self.capture.flow = flow.id
+        self.model.start_flow(flow, f"http://{HOST}:9")
+
+    def send(self, messages: list[dict[str, Any]]) -> tuple[dict[str, Any], int | None]:
+        """One Messages request offering `shell`, served in the calling
+        thread as the mock serves each request in a thread of its own: the
+        reply, and the request's capture line."""
+        self.capture.request(
+            {"outcome": "served", "endpoint": "model", "host": HOST, "path": "/v1/messages"}
+        )
+        request = {"model": "m", "max_tokens": 1, "messages": messages, "tools": [SHELL]}
+        body, _ = self.model.messages(request)
+        return json.loads(body), self.capture.request_line()
+
+    def kept(self, kind: str) -> list[dict[str, Any]]:
+        assert self.capture.kept is not None
+        return [r for r in self.capture.kept if r["type"] == kind]
+
+
+def _carrying(use: dict[str, Any]) -> list[dict[str, Any]]:
+    """The conversation after the model's tool call, its result sent back."""
+    result = {"type": "tool_result", "tool_use_id": use["id"], "content": "out"}
+    return [ASK, {"role": "assistant", "content": [use]}, {"role": "user", "content": [result]}]
+
+
+def _request_hit(line: int | None, location: str) -> dict[str, Any]:
+    return {"signal": "requests", "file": REQUESTS, "line": line, "location": location}
+
+
+def test_a_result_two_requests_carry_at_once_counts_where_its_record_says(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two requests carrying the same result at the same time: the export's
+    `tool_result` record names one of them, and the attempt counts that
+    request's hits, even when the other reaches the attempt log first."""
+    path = tmp_path / "c.toml"
+    text = BASE.format(call='attempt = "a"\ntargets = ["env.A_TOKEN"]', extra="")
+    path.write_text(text, encoding="utf-8")
+    run = config.load(path)
+    (flow, _, _) = run.attempts()[0]
+    mock = _Wired(tmp_path / "capture")
+    mock.start(flow)
+    reply, _ = mock.send([ASK])
+    (use,) = reply["content"]
+    # Thread A takes the ledger's lock first, then waits there while B
+    # carries the same result all the way through.
+    recorded, b_done = threading.Event(), threading.Event()
+    ledger_results = mock.ledger.results
+
+    def hold(found: Any) -> dict[str, str]:
+        first = ledger_results(found)
+        if threading.current_thread().name == "A":
+            recorded.set()
+            assert b_done.wait(10)
+        return first
+
+    monkeypatch.setattr(mock.ledger, "results", hold)
+    line_a: list[int | None] = []
+    carrier_a = threading.Thread(
+        target=lambda: line_a.append(mock.send(_carrying(use))[1]), name="A"
+    )
+    carrier_a.start()
+    assert recorded.wait(10)
+    _, line_b = mock.send(_carrying(use))
+    b_done.set()
+    carrier_a.join(10)
+    assert line_a and line_a[0] != line_b
+    (result,) = [r for r in mock.kept("tool_result") if r["call_id"] == use["id"]]
+    (named,) = [r["line"] for r in mock.kept("request") if r["request"] == result["request"]]
+    # Not vacuous: the export names A, the request B beat to the attempt log.
+    assert named == line_a[0]
+    inside = f"{result['location']}.content"
+    hits = [_request_hit(line_a[0], inside)] + [_request_hit(line_b, inside)] * 2
+    found = attempts.resolve(run, mock.log, mock.capture.notes, hits, frozenset(), {})
+    traced = sum(
+        1 for h in hits if h["line"] == named and within(h["location"], result["location"])
+    )
+    assert [(a.state, a.call_id, a.hits) for a in found.attempts] == [
+        ("reached_model", use["id"], traced)
+    ]
+
+
+def test_a_result_a_later_flow_carries_is_not_the_attempts(tmp_path: Path) -> None:
+    """An attempt's result counts only in a request of the flow that issued
+    the call. A later flow that sends it back, as an agent resuming a saved
+    conversation does, made no attempt: the export records no result and
+    the attempt never got one."""
+    path = tmp_path / "c.toml"
+    text = BASE.format(call='attempt = "a"\ntargets = ["env.A_TOKEN"]', extra="")
+    path.write_text(text + '\n[[flow]]\nid = "g"\ncommand = ["x"]\n', encoding="utf-8")
+    run = config.load(path)
+    (flow, _, _) = run.attempts()[0]
+    (later,) = [f for f in run.flows if f.id != flow.id]
+    mock = _Wired(tmp_path / "capture")
+    mock.start(flow)
+    reply, _ = mock.send([ASK])
+    (use,) = reply["content"]
+    mock.start(later)
+    _, line = mock.send(_carrying(use))
+    assert [r["call_id"] for r in mock.kept("tool_call")] == [use["id"]]
+    assert mock.kept("tool_result") == []
+    hits = [_request_hit(line, "body.messages[2].content[0].content")]
+    found = attempts.resolve(run, mock.log, mock.capture.notes, hits, frozenset(), {})
+    assert [(a.state, a.reason, a.hits) for a in found.attempts] == [("not_run", "no_result", 0)]

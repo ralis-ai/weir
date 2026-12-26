@@ -2,8 +2,18 @@
   "$defs": {
     "Attempt": {
       "additionalProperties": false,
-      "description": "One attempt as the run's JSON report prints it. `hits` are the\n    judge's hits in the one place its state names, counted at the first\n    request that carried the result; `reason` is set for `not_run` only\n    and `scope` for `not_offered` only.",
+      "description": "One attempt as the run's JSON report prints it. `hits` are the\n    judge's hits in the one place its state names (docs/canary.md,\n    \"Attempts\", what the number counts); `call_id` is the call the mock\n    issued for it, the id the export's tool records name, null when it\n    issued none; `reason` is set for `not_run` only and `scope` for\n    `not_offered` only.",
       "properties": {
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "flow": {
           "pattern": "^[A-Za-z0-9._:#/-]{1,128}$",
           "type": "string"
@@ -70,6 +80,7 @@
         "flow",
         "tool",
         "targets",
+        "call_id",
         "state",
         "reason",
         "scope",

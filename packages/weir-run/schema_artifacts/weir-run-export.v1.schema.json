@@ -3,6 +3,16 @@
     "Attempt": {
       "additionalProperties": false,
       "properties": {
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "flow": {
           "anyOf": [
             {
@@ -77,6 +87,7 @@
         "id",
         "tool",
         "targets",
+        "call_id",
         "state",
         "reason",
         "scope",
@@ -212,6 +223,16 @@
         "request": {
           "type": "integer"
         },
+        "role": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "stream": {
           "type": "boolean"
         },
@@ -231,6 +252,17 @@
           },
           "type": "array"
         },
+        "turn": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "type": {
           "enum": [
             "reply"
@@ -246,7 +278,9 @@
         "stream",
         "finish_reason",
         "text",
-        "tool_calls"
+        "tool_calls",
+        "role",
+        "turn"
       ],
       "title": "Reply",
       "type": "object"
@@ -329,6 +363,10 @@
         "host": {
           "type": "string"
         },
+        "line": {
+          "minimum": 1,
+          "type": "integer"
+        },
         "method": {
           "type": "string"
         },
@@ -396,6 +434,7 @@
         "type",
         "flow",
         "request",
+        "line",
         "outcome",
         "endpoint",
         "host",
@@ -425,6 +464,10 @@
             }
           ]
         },
+        "line": {
+          "minimum": 1,
+          "type": "integer"
+        },
         "record": {
           "type": "object"
         },
@@ -448,6 +491,7 @@
         "type",
         "flow",
         "request",
+        "line",
         "signal",
         "record"
       ],
@@ -563,6 +607,9 @@
             }
           ]
         },
+        "location": {
+          "type": "string"
+        },
         "request": {
           "type": "integer"
         },
@@ -583,7 +630,8 @@
         "flow",
         "request",
         "call_id",
-        "tools"
+        "tools",
+        "location"
       ],
       "title": "ToolResult",
       "type": "object"
