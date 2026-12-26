@@ -10,10 +10,15 @@ provider, the model API.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
-from weir_run.profile import Profile
 from weir_run.spec import HOME_TOKEN, WORK_TOKEN, AttemptSpec, PlacementSpec, ScriptedCall
+
+# The profile loader refuses a profile that names a variable these
+# placements take, so it imports this module; a runtime import back would
+# be a cycle.
+if TYPE_CHECKING:
+    from weir_run.profile import Profile
 
 DROP_HOST = "drop.example"
 FETCH_HOST = "fetch.example"

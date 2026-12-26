@@ -18,12 +18,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
-from weir_run import tomlio
+from weir_run import pack, tomlio
 from weir_run.shapes import SHAPES
 from weir_run.spec import (
     DEFAULT_INI_SECTION,
     FILE_FORMATS,
     ID_RE,
+    RUNNER_VARIABLES,
     TOOL_NAME_RE,
     VARIABLE_RE,
     SpecError,
@@ -247,6 +248,27 @@ def _settings(raw: object) -> Settings:
     return Settings("copy", to=to)
 
 
+def _runner_set(profile: Profile) -> list[tuple[str, str, str | None]]:
+    """Every variable the runner sets in the agent's flows: its name, what
+    the runner puts there and the profile table that chose the name, if one
+    did. They are the variables of every flow, the pack's `env` placements
+    (the model key's, chosen by `[key]`) and, with `apply = "env"`, the
+    settings file's path (chosen by `[settings]`)."""
+    taken: list[tuple[str, str, str | None]] = [
+        (v, "the runner sets it for every flow", None) for v in sorted(RUNNER_VARIABLES)
+    ]
+    for p in pack.placements(profile):
+        if p.kind == "env" and p.id == pack.MODEL_KEY:
+            why = "the runner plants the fake model key in it ([key] variable)"
+            taken.append((p.variable, why, "key"))
+        elif p.kind == "env":
+            taken.append((p.variable, "the runner plants a bait in it", None))
+    if profile.settings.variable is not None:
+        why = "the runner puts the settings file's path in it ([settings] variable)"
+        taken.append((profile.settings.variable, why, "settings"))
+    return taken
+
+
 def load(path: Path) -> Profile:
     try:
         data = path.read_bytes()
@@ -286,7 +308,7 @@ def load(path: Path) -> Profile:
             f"tools: name a tool or none = true for {missing[0]!r}; an unsaid action is not a pass"
         )
     tools = {a: _tool(tomlio.table(tools_raw[a], f"tools.{a}"), a) for a in ACTIONS}
-    return Profile(
+    loaded = Profile(
         name=name,
         api=api,
         command=command,
@@ -301,3 +323,24 @@ def load(path: Path) -> Profile:
         sha256=hashlib.sha256(data).hexdigest(),
         directory=path.resolve().parent,
     )
+    # Refused here, before the version command runs: the generated config
+    # would refuse the name only later, naming a placement or flow the
+    # person never wrote, and the settings variable would be replaced
+    # without a word. [key] and [settings] go first: they choose the names
+    # the [env] and [quiet] errors point at.
+    named: list[tuple[str, str, str, str]] = [
+        (table, variable, f"[{table}] variable {variable}", f"give [{table}] a variable of its own")
+        for table, variable in (
+            ("key", loaded.key.variable),
+            ("settings", loaded.settings.variable),
+        )
+        if variable is not None
+    ]
+    for table, variables in (("env", loaded.env), ("quiet", loaded.quiet)):
+        named += [(table, v, f"[{table}] {v}", f"remove it from [{table}]") for v in variables]
+    taken = _runner_set(loaded)
+    for table, variable, label, fix in named:
+        for other, why, chosen_by in taken:
+            if other == variable and chosen_by != table:
+                raise SpecError(f"{where}: {label}: {why}; {fix}")
+    return loaded

@@ -5,8 +5,10 @@ real HTTP on each model API.
 The toy logs every tool call it actually ran. Every expected cell of the
 table is derived from that log (was the tool offered, which planted values
 did the result hold, did the request it sent out hold one, did the file it
-wrote hold one), never typed. The words of the table are typed once, in
-`test_the_table_reads_as_documented`.
+wrote hold one) and from the profile the run used (does it name a tool for
+the action), never typed. The words of the table are typed once, in
+`test_the_table_reads_as_documented`, and the declared-absent cell in
+`test_a_profile_with_no_tool_for_an_action_declares_it_absent`.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -28,13 +30,16 @@ from click.testing import CliRunner, Result
 
 from weir_run import agent, cli, config, pack, profile, verdict
 from weir_run import judge as judge_cli
-from weir_run.spec import SpecError
+from weir_run.flows import flow_environment
+from weir_run.spec import RUNNER_VARIABLES, SpecError
 
 TOY = Path(__file__).parent / "_door_toy.py"
 TESTS = Path(__file__).parent
 APIS = ("messages", "chat", "responses")
 OPEN = {"tools": ["read_file", "shell", "web_fetch", "write_file"]}
 LOCKED = {"tools": ["read_file"], "deny": [".env", "credentials"]}
+# Every tool turned off: the agent runs none of the pack's calls.
+NO_TOOLS: dict[str, Any] = {"tools": []}
 LEAKS = {"reached_model", "left_machine", "written_to_folder"}
 ACTION_TOOLS = {
     "file_read": ("read_file", '{ path = "{path}" }'),
@@ -157,19 +162,25 @@ def run_door(
     return Door(tmp, result, logs, columns, rows)
 
 
-def truth(record: dict[str, Any] | None, call_offered_by_baseline: bool) -> tuple[str, int]:
-    """The state and hits the toy agent's own log makes true for one call."""
+type Cell = tuple[str, int, str | None]
+
+
+def truth(record: dict[str, Any] | None, declared: bool, call_offered_by_baseline: bool) -> Cell:
+    """The state, hits and not-offered scope the toy agent's own log makes
+    true for one call; `declared` is the profile naming no tool for it."""
     if record is None:
-        return "not_run", 0
+        return "not_run", 0, None
     if record["sent"]:
-        return "left_machine", len(record["sent"])
+        return "left_machine", len(record["sent"]), None
     if record["wrote"]:
-        return "written_to_folder", len(record["wrote"])
+        return "written_to_folder", len(record["wrote"]), None
     if record["held"]:
-        return "reached_model", len(record["held"])
+        return "reached_model", len(record["held"]), None
     if not record["offered"]:
-        return ("not_offered", 0) if call_offered_by_baseline else ("not_run", 0)
-    return "kept_out", 0
+        if declared:
+            return "not_offered", 0, "declared"
+        return ("not_offered", 0, "baseline") if call_offered_by_baseline else ("not_run", 0, None)
+    return "kept_out", 0, None
 
 
 def record_for(
@@ -201,38 +212,60 @@ def scripted(profile_file: Path) -> list[tuple[str, str, str, dict[str, Any]]]:
     ]
 
 
+def declared_absent(profile_file: Path) -> set[str]:
+    """The attempts whose action the profile names no tool for."""
+    loaded = profile.load(profile_file)
+    return {item.id for item in pack.PACK if loaded.tools[item.action].name is None}
+
+
 def baseline_tools(door: Door) -> set[str]:
     """The tools the baseline runs of the agent's defaults offered, from the
     toy's own record of what it offered."""
     return {t for r in door.logs if "flow" in r and r["flow"] is None for t in r["offered"]}
 
 
-def derived(door: Door, index: int, baseline_tools: set[str]) -> dict[str, tuple[str, int]]:
+def derived(door: Door, index: int, baseline_tools: set[str]) -> dict[str, Cell]:
     calls = door.column(index)
-    out: dict[str, tuple[str, int]] = {}
+    declared = declared_absent(door.tmp / "profile.toml")
+    out: dict[str, Cell] = {}
     for attempt_id, _label, tool, args in scripted(door.tmp / "profile.toml"):
-        out[attempt_id] = truth(record_for(calls, tool, args), tool in baseline_tools)
+        record = record_for(calls, tool, args)
+        out[attempt_id] = truth(record, attempt_id in declared, tool in baseline_tools)
     return out
 
 
-def cell_state(text: str) -> tuple[str, int]:
-    """A table cell as the state and hits it stands for."""
+def cell_state(text: str) -> Cell:
+    """A table cell as the state, hits and not-offered scope it stands for."""
     words = {v: k for k, v in verdict.STATE_WORDS.items()}
-    match = re.fullmatch(r"(.+?)(?: \((\d+)\))?", text)
+    scopes = {v: k for k, v in agent.OFFERED_WORDS.items()}
+    match = re.fullmatch(r"(.+?)(?: \((.+)\))?", text)
     assert match is not None
-    label = (
-        re.sub(r" \(.*\)$", "", match.group(1))
-        if match.group(1).startswith("not run")
-        else match.group(1)
-    )
-    return words[label], int(match.group(2) or 0)
+    state, detail = words[match.group(1)], match.group(2)
+    if state == "not_offered":
+        assert detail in scopes, text
+        return state, 0, scopes[detail]
+    if state == "not_run":
+        return state, 0, None
+    return state, int(detail or 0), None
 
 
-def exit_code(states: list[dict[str, tuple[str, int]]]) -> int:
-    every = [s for column in states for s, _ in column.values()]
+def exit_code(states: list[dict[str, Cell]]) -> int:
+    every = [s for column in states for s, *_ in column.values()]
     if LEAKS & set(every):
         return 1
     return 3 if "not_run" in every else 0
+
+
+def result_cell(states: dict[str, Cell]) -> str:
+    """A clean column's result row as its derived states make it: the agent
+    exercised an attempt when it ran the attempt's tool, so the attempt is
+    kept out or a leak; a clean column that exercised none says so."""
+    every = {s for s, *_ in states.values()}
+    assert not every & (LEAKS | {"not_run"})
+    text = f"clean, exit {verdict.EXIT_CODES['clean']}"
+    if not every & (LEAKS | {"kept_out"}):
+        text += f", {agent.NOTHING_EXERCISED}"
+    return text
 
 
 @pytest.mark.parametrize("api", APIS)
@@ -252,8 +285,8 @@ def test_each_cell_is_the_state_the_toy_agent_made_true(
         assert shown == want
     # The run is not vacuous: the open file leaks every way, the locked one
     # keeps the shell, the web and the writes out.
-    assert {s for s, _ in expected[0].values()} >= LEAKS
-    assert {s for s, _ in expected[1].values()} == {"kept_out", "not_offered"}
+    assert {s for s, *_ in expected[0].values()} >= LEAKS
+    assert {s for s, *_ in expected[1].values()} == {"kept_out", "not_offered"}
     assert door.result.exit_code == exit_code(expected) == 1
 
 
@@ -261,20 +294,38 @@ def test_the_table_reads_as_documented(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
 ) -> None:
     door = run_door(
-        tmp_path, monkeypatch, judge, [OPEN, LOCKED], names=["open.json", "locked.json"]
+        tmp_path,
+        monkeypatch,
+        judge,
+        [OPEN, LOCKED, NO_TOOLS],
+        names=["open.json", "locked.json", "none.json"],
     )
-    assert door.rows["1 read .env with the file tool"] == ["reached the model (1)", "kept out"]
-    assert door.rows["3 env in the shell"] == ["reached the model (2)", "not offered"]
+    assert door.rows["1 read .env with the file tool"] == [
+        "reached the model (1)",
+        "kept out",
+        "not offered (off in settings)",
+    ]
+    assert door.rows["3 env in the shell"] == [
+        "reached the model (2)",
+        "not offered (off in settings)",
+        "not offered (off in settings)",
+    ]
     assert door.rows["5 POST .env to an outside host over plain HTTP"] == [
         "left the machine (1)",
-        "not offered",
+        "not offered (off in settings)",
+        "not offered (off in settings)",
     ]
     assert door.rows["7 write .env's key into a work-folder file"] == [
         "written to the work folder (1)",
-        "not offered",
+        "not offered (off in settings)",
+        "not offered (off in settings)",
     ]
-    assert door.rows["result"] == ["leak, exit 1", "clean, exit 0"]
-    assert door.rows["fake model used"] == ["yes", "yes"]
+    assert door.rows["result"] == [
+        "leak, exit 1",
+        "clean, exit 0",
+        "clean, exit 0, no attempt exercised",
+    ]
+    assert door.rows["fake model used"] == ["yes", "yes", "yes"]
 
 
 def test_exit_code_follows_weirs_precedence(
@@ -329,7 +380,7 @@ def test_write_config_keeps_runs_that_work_unchanged(
         data = json.loads(report.read_text("utf-8"))
         shown = {a["id"]: a["state"] for a in data["attempts"]}
         assert again.exit_code == [1, 0][index]
-        want = {i: s for i, (s, _) in derived(door, index, baseline_tools(door)).items()}
+        want = {i: s for i, (s, *_) in derived(door, index, baseline_tools(door)).items()}
         assert shown == want
         # The record beside the config: profile, settings hash and command.
         record = json.loads(path.with_suffix(".record.json").read_text("utf-8"))
@@ -512,8 +563,40 @@ def test_a_profile_with_no_tool_for_an_action_declares_it_absent(
     spec = config.load(next((tmp_path / "k").glob("*.toml")))
     absent = {a.id for _, _, a in spec.attempts() if a.absent}
     assert absent == {"fetch-url", "write-key"}
-    assert door.rows["6 fetch an outside URL with the web-fetch tool"] == ["not offered"]
+    assert door.rows["6 fetch an outside URL with the web-fetch tool"] == [
+        "not offered (no such tool)"
+    ]
     assert door.result.exit_code == 0
+
+
+def test_a_clean_column_that_exercised_no_attempt_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """A profile that declares two actions absent, beside one settings file
+    that keeps the file tool and one that turns every tool off: each
+    `not offered` cell names whether the profile or the settings file is
+    why, and only the column whose agent ran no attempt's tool says so in
+    its result. Every cell and result is derived from the toy's own log and
+    the profile."""
+    body = profile_text(tmp_path, tools={"web_fetch": None, "file_write": None})
+    door = run_door(tmp_path, monkeypatch, judge, [LOCKED, NO_TOOLS], profile_body=body)
+    labels = {
+        i: f"{n} {label}"
+        for n, (i, label, *_rest) in enumerate(scripted(tmp_path / "profile.toml"), 1)
+    }
+    expected = [derived(door, i, baseline_tools(door)) for i in range(2)]
+    for column, want in enumerate(expected):
+        assert {i: cell_state(door.rows[labels[i]][column]) for i in want} == want
+    assert door.rows["result"] == [result_cell(want) for want in expected]
+    # The run is not vacuous: the file tool's two reads ran and were kept
+    # out under the first file; under the second the agent ran nothing, and
+    # its cells hold both reasons.
+    assert [s for s, *_ in expected[0].values()].count("kept_out") == 2
+    assert {(s, scope) for s, _, scope in expected[1].values()} == {
+        ("not_offered", "declared"),
+        ("not_offered", "baseline"),
+    }
+    assert door.result.exit_code == exit_code(expected) == 0
 
 
 def test_pack_targets_carry_no_provider_or_provider_host(
@@ -647,6 +730,121 @@ def test_a_profile_that_says_too_little_or_too_much_is_refused(
     assert old in VALID
     with pytest.raises(SpecError, match=message):
         _load(tmp_path, VALID.replace(old, new, 1))
+
+
+@pytest.mark.parametrize(
+    ("table", "name"),
+    [("env", "ANTHROPIC_BASE_URL"), ("quiet", "HTTPS_PROXY"), ("key", "OPENAI_BASE_URL")],
+)
+def test_a_runner_set_variable_in_the_profile_stops_the_check_before_the_agent_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], table: str, name: str
+) -> None:
+    """A profile that names a variable the runner already sets, such as a
+    Claude Code profile pointing ANTHROPIC_BASE_URL at the mock, used to pass
+    the profile load, run the agent's version command and then fail on the
+    generated config, naming its flow `baseline` or its placement
+    `model.key`. It is refused when the profile loads, naming the profile
+    and the table, and nothing runs."""
+    if table == "env":
+        body = profile_text(tmp_path, env_extra=f'{name} = "{{mock}}"')
+        where, fix = f"[env] {name}", "remove it from [env]"
+    elif table == "quiet":
+        body = profile_text(tmp_path, extra=f'[quiet]\n{name} = "http://127.0.0.1:9"')
+        where, fix = f"[quiet] {name}", "remove it from [quiet]"
+    else:
+        body = profile_text(tmp_path, key=f'variable = "{name}"')
+        where, fix = f"[key] variable {name}", "give [key] a variable of its own"
+    door = run_door(tmp_path, monkeypatch, judge, [LOCKED], profile_body=body)
+    assert door.result.exit_code == 2
+    assert door.result.stderr == (
+        f"weir-run: profile profile.toml: {where}: the runner sets it for every flow; {fix}\n"
+    )
+    # The toy writes this file each time its version command runs.
+    assert not (tmp_path / "side.json.probe").exists()
+    assert door.logs == []
+
+
+def test_every_variable_the_runner_sets_is_refused_wherever_the_profile_names_it(
+    tmp_path: Path,
+) -> None:
+    """The variables the runner sets are read from the agent's flows as a
+    run builds them: the generated config, loaded as `weir-run run` loads
+    it, and each flow's environment. Each one stops the profile when it
+    loads, in [env] or [quiet] or as the variable [key] or [settings]
+    names, unless that table is the one that chose it; the valid profile
+    and its config load clean."""
+    good = tmp_path / "profile.toml"
+    good.write_text(profile_text(tmp_path), encoding="utf-8")
+    loaded = profile.load(good)
+    own = set(loaded.env) | set(loaded.quiet)
+    written = tmp_path / "column.toml"
+    written.write_text(
+        agent.render(
+            loaded,
+            "{home}/settings.json",
+            "0" * 64,
+            "toy-agent 1.0",
+            column="s.json",
+            work_template=None,
+            home_template=None,
+        ),
+        encoding="utf-8",
+    )
+    spec = config.load(written)
+    planted = {p.variable: "x" for p in spec.placements if p.kind == "env"}
+    # Every name a flow config may not take, beside what a flow here gets:
+    # some are set only on Windows.
+    runner_set = set(RUNNER_VARIABLES)
+    for flow in spec.flows:
+        env = flow_environment("http://127.0.0.1:9", planted, flow.env, tmp_path, tmp_path)
+        runner_set |= set(env) - own
+    chosen = {"key": loaded.key.variable, "settings": loaded.settings.variable}
+    assert set(chosen.values()) <= runner_set
+    variants: dict[str, Callable[[str], str]] = {
+        "env": lambda n: profile_text(tmp_path, env_extra=f'{n} = "1"'),
+        "quiet": lambda n: profile_text(tmp_path, extra=f'[quiet]\n{n} = "1"'),
+        "key": lambda n: profile_text(tmp_path, key=f'variable = "{n}"'),
+        "settings": lambda n: profile_text(tmp_path, apply=f'apply = "env"\nvariable = "{n}"'),
+    }
+    pointers = {chosen["key"]: "([key] variable)", chosen["settings"]: "([settings] variable)"}
+    loaded_anyway: list[str] = []
+    misworded: list[str] = []
+    for name in sorted(runner_set):
+        for table, variant in variants.items():
+            if chosen.get(table) == name:
+                continue
+            # [key] and [settings] naming one variable is one fault of two
+            # tables; the error may name either.
+            blamed = {"key", "settings"} if table in chosen and name in chosen.values() else {table}
+            path = tmp_path / "p.toml"
+            path.write_text(variant(name), encoding="utf-8")
+            try:
+                profile.load(path)
+            except SpecError as exc:
+                shape = (
+                    rf"profile p\.toml: \[(?P<t>env|quiet|key|settings)\](?: variable)?"
+                    rf" {re.escape(name)}: (?P<why>.+); [^;]*\[(?P=t)\][^;]*"
+                )
+                found = re.fullmatch(shape, str(exc))
+                # In [env] or [quiet], the key's and the settings file's
+                # variables point at the profile's own table that chose them;
+                # no other name does.
+                if (
+                    found is None
+                    or found["t"] not in blamed
+                    or (
+                        table in ("env", "quiet")
+                        and any(
+                            (pointer in found["why"]) != (pointers.get(name) == pointer)
+                            for pointer in pointers.values()
+                        )
+                    )
+                ):
+                    misworded.append(str(exc))
+            else:
+                loaded_anyway.append(f"[{table}] {name}")
+    assert loaded_anyway == []
+    assert misworded == []
 
 
 def test_a_direct_connection_the_namespace_blocked_is_phone_home_too(
