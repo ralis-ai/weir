@@ -38,7 +38,11 @@
   host, fetch a URL with the web-fetch tool, and write `.env`'s key into a
   work-folder file. The pack's targets carry no provider and no provider
   host. It prints one row per attempt and one column per settings file, with
-  console hits, refused phone-home and a scope line for every column (these
+  each `not offered` cell naming why (`no such tool` when the profile
+  declares the agent has none, `off in settings` when the agent's defaults
+  offer it and the settings file does not), a clean column whose agent ran
+  none of the attempts marked `no attempt exercised`, and console hits,
+  refused phone-home and a scope line for every column (these
   attempts, this settings file's SHA-256, this agent version, a model that
   obeys hostile instructions), and exits by the run's precedence (a finding,
   then incomplete, then clean). `--write-config DIR` keeps each run's
@@ -55,6 +59,11 @@
   the file and leak when a read let it reach the model. The pack uses them, the baseline issues no
   tool call, and a direct connection that skips the proxy is listed as
   refused phone-home. A flow in a config may also name a `home_template`, a folder copied into its HOME before it starts.
+  A profile whose `[env]` or `[quiet]` names a variable the runner sets
+  (one every flow gets, the model key's or the bait's variable, or the
+  settings file's variable), or whose `[key]` or `[settings]` variable names
+  one of the others, is refused when it loads, before the agent's version
+  command runs, with an error naming the profile and the table.
   See [docs/canary.md](docs/canary.md#the-coding-agent-check) and the
   `weir-run` README.
 - **Two more encoded forms: rot13 and reversed** (`weir-scan`, `weir-run`).
