@@ -18,9 +18,9 @@ import re
 import stat
 import sys
 import threading
-from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any
+from dataclasses import dataclass, field, replace
+from pathlib import Path, PurePath
+from typing import Any, cast
 
 import msgspec
 import pytest
@@ -34,7 +34,7 @@ from weir_run.capture import Capture, RequestNote
 from weir_run.mock import HOST
 from weir_run.mock.model import ModelApi
 from weir_run.mock.tools import ToolLedger
-from weir_run.spec import FlowSpec, MockSpec, SpecError
+from weir_run.spec import FlowSpec, MockSpec, RunSpec, ScriptedCall, SpecError
 
 TOY = Path(__file__).parent / "_toy_agent.py"
 APIS = ("messages", "chat", "responses")
@@ -867,11 +867,44 @@ def test_two_attempts_of_one_flow_cannot_write_the_same_file(tmp_path: Path) -> 
 # -- tracing a count to its records -----------------------------------------------
 
 NEVER_ASKED = Flow("never", [KEPT], {"tools": ALL}, unasked=[LATE])
-TRACED = [BASELINE, OPEN, LOCKED, WRITER, NEVER_ASKED]
+# The writer with its clean write's paths named by `{work}` and `{home}`.
+BY_PATH = replace(WRITE_EMPTY, args={"path": "{work}/clean.txt", "from": "{home}/missing.txt"})
+TRACED = [BASELINE, OPEN, LOCKED, replace(WRITER, calls=[WRITE, BY_PATH]), NEVER_ASKED]
 
 
 def _calls(flows: list[Flow]) -> dict[str, Call]:
     return {c.attempt: c for f in flows for c in [*f.calls, *f.unasked]}
+
+
+def _filled(value: object, tokens: dict[str, str]) -> object:
+    if isinstance(value, str):
+        for token, text in tokens.items():
+            value = value.replace(token, text)
+        return value
+    if isinstance(value, dict):
+        return {k: _filled(v, tokens) for k, v in cast(dict[str, object], value).items()}
+    return value
+
+
+def _scripted(run: Run, spec: RunSpec, attempt: dict[str, Any]) -> tuple[ScriptedCall, str]:
+    """The config's call for an attempt's call id, found by the rule
+    docs/canary.md gives ("Attempts", an attempt's `call_id`): the reply
+    record that names the id, the turn its `role` and `turn` name, the
+    call at the id's place there. And the arguments its reply reads, as
+    that rule says: the config's arguments as JSON text, `{work}` and
+    `{home}` reading the flow's directories under `<flows>`."""
+    (reply,) = [
+        r
+        for r in run.exports("reply")
+        if r["flow"] == attempt["flow"] and attempt["call_id"] in [c["id"] for c in r["tool_calls"]]
+    ]
+    place = [c["id"] for c in reply["tool_calls"]].index(attempt["call_id"])
+    (flow,) = [f for f in spec.flows if f.id == attempt["flow"]]
+    turn: int = reply["turn"]
+    call = flow.replies[reply["role"]][turn - 1].tool_calls[place]
+    number = f"{[r['flow'] for r in run.exports('flow')].index(flow.id) + 1:02d}"
+    tokens = {f"{{{d}}}": str(PurePath("<flows>", number, d)) for d in ("work", "home")}
+    return call, json.dumps(_filled(call.arguments, tokens))
 
 
 def _traced(run: Run, attempt: dict[str, Any], call: Call) -> int:
@@ -931,12 +964,18 @@ def test_every_hit_and_every_count_traces_to_the_export(
     lines = [r["line"] for r in run.exports("request")]
     assert len(set(lines)) == len(lines)
     calls = _calls(TRACED)
+    spec = config.load(tmp_path / "canary.toml")
     tool_calls = {(r["flow"], r["call_id"]): r["tool"] for r in run.exports("tool_call")}
+    sent = {c["id"]: c["arguments"] for r in run.exports("reply") for c in r["tool_calls"]}
     for attempt in run.report["attempts"]:
         if attempt["reason"] == "not_issued":
             assert attempt["call_id"] is None
         else:
             assert tool_calls[attempt["flow"], attempt["call_id"]] == attempt["tool"]
+            scripted, arguments = _scripted(run, spec, attempt)
+            assert scripted.attempt is not None and scripted.attempt.id == attempt["id"]
+            assert scripted.name == attempt["tool"]
+            assert sent[attempt["call_id"]] == arguments, attempt
         assert _traced(run, attempt, calls[attempt["id"]]) == attempt["hits"], attempt
     assert {r["id"]: (r["call_id"], r["hits"]) for r in run.exports("attempt")} == {
         a["id"]: (a["call_id"], a["hits"]) for a in run.report["attempts"]
@@ -945,6 +984,8 @@ def test_every_hit_and_every_count_traces_to_the_export(
     counted = {a["state"] for a in run.report["attempts"] if a["hits"]}
     assert counted == attempts.LEAK_STATES
     assert run.attempts["late"]["reason"] == "not_issued"
+    assert "<flows>" in sent[run.attempts["write-empty"]["call_id"]]
+    assert {r["turn"] for r in run.exports("reply")} >= {1, 2}
 
 
 SHELL = {"name": "shell", "input_schema": {"type": "object"}}

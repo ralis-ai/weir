@@ -93,6 +93,9 @@ class Reply(_Handled, tag="reply"):
     finish_reason: str
     text: str | None
     tool_calls: list[ToolCall]
+    # The scripted turn the reply plays; null for the default script.
+    role: str | None
+    turn: Annotated[int, msgspec.Meta(ge=1)] | None
 
 
 class ToolCallIssued(_Handled, tag="tool_call"):

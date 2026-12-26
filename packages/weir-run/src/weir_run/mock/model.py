@@ -65,13 +65,18 @@ type Offered = Sequence[tuple[str, object]]
 class Reply:
     """One model reply before an API renders it: its text, its tool calls
     as (tool, arguments) and its finish reason (`stop`, `tool_calls` or
-    `length`)."""
+    `length`). `role` and `turn` say which scripted turn it plays: the
+    role, and the role's request it answers in the flow, from 1, which is
+    the turn of that number, or past the script's last; both None for the
+    default script."""
 
     text: str | None
     calls: tuple[tuple[str, object], ...]
     finish: str
     # The attempt each call is, parallel to calls (docs/canary.md, "Attempts").
     marks: tuple[AttemptSpec | None, ...] = ()
+    role: str | None = None
+    turn: int | None = None
 
     def mark(self, index: int) -> AttemptSpec | None:
         return self.marks[index] if index < len(self.marks) else None
@@ -365,15 +370,17 @@ class ModelApi:
         with self._lock:
             tokens = self._tokens
             turn: ScriptedTurn | None = None
+            role: str | None = None
+            number: int | None = None
             if self._replies:
                 role = self._role_of.get(model, DEFAULT_ROLE)
                 turns = self._replies.get(role, ())
-                index = self._turns[role]
                 self._turns[role] += 1
-                if index >= len(turns):
+                number = self._turns[role]
+                if number > len(turns):
                     self.exhausted[self._flow, role, model] += 1
-                    return Reply(SCRIPT_EXHAUSTED, (), "stop")
-                turn = turns[index]
+                    return Reply(SCRIPT_EXHAUSTED, (), "stop", role=role, turn=number)
+                turn = turns[number - 1]
         if turn is None:
             if self.call_tools and offered and fresh:
                 calls = tuple((name, _input(schema)) for name, schema in offered)
@@ -388,7 +395,7 @@ class ModelApi:
         calls = tuple((c.name, _fill(c.arguments, tokens, echo)) for c in turn.tool_calls)
         marks = tuple(c.attempt for c in turn.tool_calls)
         finish = turn.finish or ("tool_calls" if calls else "stop")
-        return Reply(turn.text, calls, finish, marks)
+        return Reply(turn.text, calls, finish, marks, role, number)
 
     def _issue(self, call_id: str, name: str, mark: AttemptSpec | None, offered: Offered) -> str:
         """A call the reply issues: in the tool ledger and, if it is an
@@ -416,11 +423,12 @@ class ModelApi:
         reply_id: str,
         request: Json,
         finish: str,
-        text: str | None,
+        reply: Reply,
         calls: list[tuple[str, ...]],
     ) -> None:
         """The one record of a model reply as the API renders it: its finish
-        reason, its text and the (id, name, arguments) of each tool call."""
+        reason, its text, the (id, name, arguments) of each tool call and
+        the scripted turn it plays."""
         self.record(
             {
                 "type": "reply",
@@ -428,8 +436,10 @@ class ModelApi:
                 "id": reply_id,
                 "stream": bool(request.get("stream")),
                 "finish_reason": finish,
-                "text": text,
+                "text": reply.text,
                 "tool_calls": [{"id": i, "name": n, "arguments": a} for i, n, a in calls],
+                "role": reply.role,
+                "turn": reply.turn,
             }
         )
 
@@ -461,7 +471,7 @@ class ModelApi:
         ]
         finish = reply.finish
         made = [(c["id"], c["function"]["name"], c["function"]["arguments"]) for c in calls]
-        self._replied("chat", f"chatcmpl-mock-{n}", request, finish, reply.text, made)
+        self._replied("chat", f"chatcmpl-mock-{n}", request, finish, reply, made)
         base: Json = {"id": f"chatcmpl-mock-{n}", "created": CREATED, "model": model}
         usage = {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
         if not request.get("stream"):
@@ -534,7 +544,7 @@ class ModelApi:
             for i, (name, value) in enumerate(reply.calls)
         ]
         made = [(o["call_id"], o["name"], o["arguments"]) for o in output if "call_id" in o]
-        self._replied("responses", f"resp_mock_{n}", request, status, reply.text, made)
+        self._replied("responses", f"resp_mock_{n}", request, status, reply, made)
         response: Json = {
             "id": f"resp_mock_{n}",
             "object": "response",
@@ -641,7 +651,7 @@ class ModelApi:
         ]
         stop = STOP_REASONS[reply.finish]
         made = [(b["id"], b["name"], json.dumps(b["input"])) for b in content if "input" in b]
-        self._replied("messages", f"msg_mock_{n}", request, stop, reply.text, made)
+        self._replied("messages", f"msg_mock_{n}", request, stop, reply, made)
         usage = {"input_tokens": 1, "output_tokens": 1}
         message: Json = {
             "id": f"msg_mock_{n}",

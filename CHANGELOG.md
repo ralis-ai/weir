@@ -11,9 +11,11 @@
   its number plus one, the capture's first line being its header). A
   `tool_result` record names the `location` of the result in the request
   that carried it, as a judge hit's location reads, and each attempt in
-  the JSON report and the export names the `call_id` of its call; an
-  attempt's result is counted in the first request of its own flow that
-  carried it, the one its `tool_result` record names. docs/canary.md says
+  the JSON report and the export names the `call_id` of its call; a
+  `reply` record names the scripted turn it plays, by `role` and `turn`, so
+  a call is found in the config without counting requests; an attempt's
+  result is counted in the first request of its own flow that carried it,
+  the one its `tool_result` record names. docs/canary.md says
   how to join a hit to its record, what an attempt's number counts in each
   state, and how to recount it from the report, the export and the
   config. The export keeps `weir-run-export/1`; schemas are regenerated

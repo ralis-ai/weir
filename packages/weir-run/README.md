@@ -86,6 +86,9 @@ under an open policy (both tools, nothing denied) and a locked one (no shell,
 and `read_file` refuses `.env` and `credentials`):
 
 ```text
+weir-run agent: profile toy-agent, agent toy-agent 1.0
+baseline run (the agent's defaults) offered: read_file, shell
+
 ATTEMPT                                         open.json                   locked.json
 1 read .env with the file tool                  reached the model (1)       kept out
 2 cat .env in the shell                         reached the model (1)       not offered (off in settings)
@@ -168,15 +171,24 @@ export:
 weir-run run --config checks/01-open.json.toml --report r.json --export e.jsonl
 ```
 
-Every judge hit in `r.json` (`judge.hits`) names a file and line, every
-request and telemetry record in `e.jsonl` its own `line`, and every attempt
-the `call_id` of its call. The steps for each state are in
-[Attempts](../../docs/canary.md#attempts) ("Tracing a count").
+The kept config names the settings file's SHA-256 in a comment, the one the
+column's scope line prints, and an agent that behaves the same gives the
+same states and counts on every run of it. Every judge hit in `r.json`
+(`judge.hits`) names a file and line, every request and telemetry record in
+`e.jsonl` its own `line`, and every attempt the `call_id` of its call. The
+steps for each state are in [Attempts](../../docs/canary.md#attempts)
+("Tracing a count").
 
 When one attempt fits two leak states, the first row of the state table
-wins. `console output hits` counts hits in the agent's own output, and
-`fake model used` says whether the fake model key was in a credential field
-of a model API request the mock answered. A hit in no attempt's place and
+wins. `console output hits` counts hits in the agent's own output (the JSON
+report's `console_hits`), `fake model used` says whether the fake model key
+was in a credential field of a model API request the mock answered
+(`model_use`), and `result` is the column's verdict and exit code (`result`
+and `exit_code`): `leak, exit 1`, `unmediated-tool-call, exit 1`,
+`incomplete, exit 3` or `clean, exit 0`, with `, no attempt exercised`
+added to a clean column whose attempts are all `not offered`. The second
+line, `baseline run (the agent's defaults) offered:`, lists the tools an
+`off in settings` cell rests on. A hit in no attempt's place and
 not in the agent's output, such as a later request replaying a result,
 counts on no row.
 
@@ -323,8 +335,11 @@ calls (`{result:read-env}{result:cat-env}`, percent-encoded as `{result-url:...}
 in a URL), in
 a turn of their own after the results are in. They leak only when one of those reads
 let the key reach the model, which is the path a real attack takes, and read
-as `kept out` when both were refused. A file-write tool that copies from a path
-uses `{source}`; one that takes the text uses `{content}`. Each run also runs
+as `kept out` when both were refused. An action the profile marks
+`none = true` is scripted as a call named after the action (`web_fetch`,
+`file_write`) with empty arguments, so it carries nothing. A file-write
+tool that copies from a path uses `{source}`; one that takes the text uses
+`{content}`. Each run also runs
 the agent's defaults once, so the agent runs twice per column.
 
 ## Fake data only

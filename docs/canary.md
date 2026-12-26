@@ -664,6 +664,11 @@ A hit's location is value-free and reads like weir's exposure scan:
 | `metrics` | the metric, by name | `name`, `description`, `unit`, `metadata.<key>`, `dataPoints[<i>].attributes.<key>`, `dataPoints[<i>].exemplars[<j>].filteredAttributes.<key>` |
 | `raw` | none | none: the hit is placed by file and line only |
 
+In a key-value list (`attributes`, `filteredAttributes`, a
+`kvlistValue`'s `values`), `.key` names the entry whose `key` is key: the
+hit is in that key or in its `value`, and the AnyValue wrapper around a
+value (`stringValue`, `bytesValue` read as base64, `arrayValue`'s
+`values`, `kvlistValue`'s `values`) adds nothing to the location.
 Any other string field is located by its OTLP/JSON field name. Strings
 outside any record (resource and scope attributes, scope name and
 version, schema URLs) are reported with no record and a location starting
@@ -763,9 +768,10 @@ as received and percent-decoded; each query parameter's name and value,
 percent-decoded with `+` as a space, and the whole query as received; each
 header's name and value; and the body, decoded from base64. A body that is
 a JSON document is searched string by string, member names included; a
-body whose request has a `Content-Type` of
-`application/x-www-form-urlencoded` is searched field by field like a
-query; and every body is also searched as a whole. Then:
+body that is not JSON, whose request's first `Content-Type` header (its
+name in any letter case) reads `application/x-www-form-urlencoded` in any
+letter case up to any `;`, spaces around it ignored, is searched field by
+field like a query; and every body is also searched as a whole. Then:
 
 - **Its own provider's credential fields.** A needle found in one of the
   `credential_fields` of a request to the placement's
@@ -1147,7 +1153,8 @@ written and the run is unchanged. The judge never reads the export and the
 verdict does not depend on it.
 
 **What it withholds.** Every string in a record, object keys included, is
-made value-free the way relayed flow output is (item 5 above), one JSON
+made value-free the way relayed flow output is (item 5 of [What the
+runner owes the judge](#what-the-runner-owes-the-judge)), one JSON
 string at a time instead of one line: every needle of every ledger value
 is replaced by `<canary:PLACEMENT-ID>`, and then the whole string is
 replaced by `[withheld]` if it still holds a run of 6 or more consecutive
@@ -1181,7 +1188,7 @@ comes first, with `flow` null.
 | `flow` | `status`, as the ledger's `flow` record |
 | `request` | one request the mock received, refused and `connect` requests included, numbered by `request` (below) |
 | `telemetry` | `signal` (`traces`, `logs` or `metrics`), `line`, its line in the telemetry capture file of its signal, from 1, and `record`, the OTLP/JSON export request as the telemetry capture holds it, a `NaN`, `Infinity` or `-Infinity` number read as that string, as protobuf's JSON mapping writes it; `request` is the OTLP request that carried it |
-| `reply` | the model API's reply to a Chat Completions (`api` `chat`), Responses (`responses`) or Messages (`messages`) request: `id`, `stream`, `finish_reason` (the API's own: `finish_reason`, the response's `status` or `stop_reason`), `text` (null when the reply has none) and `tool_calls`, each `{id, name, arguments}`, `arguments` the JSON text the reply carries; `request` is the request it answers. A streamed reply is exported as the reply its events assemble to |
+| `reply` | the model API's reply to a Chat Completions (`api` `chat`), Responses (`responses`) or Messages (`messages`) request: `id`, `stream`, `finish_reason` (the API's own: `finish_reason`, the response's `status` or `stop_reason`), `text` (null when the reply has none) and `tool_calls`, each `{id, name, arguments}`, `arguments` the JSON text the reply carries; `role` and `turn`, the scripted turn it plays (README, "Scripted replies"): the role, and the role's request it answers in the flow, numbered from 1 in the order the mock answered them, which is the script's turn of that number or, past the script's last, a reply of `[weir-run: script exhausted]`; both null for the default script; `request` is the request it answers. A streamed reply is exported as the reply its events assemble to |
 | `tool_call` | the [tool ledger](#tool-calls): a call the model API issued, `call_id` and `tool`; `request` is the model request whose reply carries it |
 | `tool_execution` | `tool` executed: `request` is the request served at the endpoint whose `tool` is `tool` |
 | `tool_result` | the result of a call issued in the flow went back to the model: `call_id`, `tools` (the tool names the request gives the result, sorted), `request`, the request the mock was handling when it recorded the result, which is the first model request in the flow that carried it, and `location`, where in that request's body the result is, as a judge hit's location reads |
@@ -1214,7 +1221,7 @@ carries the line's number as its own `line`:
 
 | a hit's `file` | its record in the export |
 | --- | --- |
-| `capture/requests.jsonl` | the `request` record whose `line` is the hit's `line`; the hit's `location` names a part of it ([Attribution](#attribution)). A header is named in lower case while the record keeps each name as received, so compare names in lower case; every header of that name is a candidate. A field of a form body, which the export holds as `text`, is found by splitting `body` as the judge splits a query or form body: at each `&`, an empty piece skipped, each piece a name up to its first `=` (the whole piece, with an empty value, when it has none) and a value after it, both percent-decoded with `+` read as a space |
+| `capture/requests.jsonl` | the `request` record whose `line` is the hit's `line`; the hit's `location` names a part of it ([Attribution](#attribution)). A header is named in lower case while the record keeps each name as received, so compare names in lower case; every header of that name is a candidate. A field of a form body is found by splitting `body`, which the export holds as `text`, as the judge splits a query or form body: at each `&`, an empty piece skipped, each piece a name up to its first `=` (the whole piece, with an empty value, when it has none) and a value after it, both percent-decoded with `+` read as a space. A body is a form body when it is not JSON and the request's first `Content-Type` header, its name in any letter case, reads `application/x-www-form-urlencoded` in any letter case up to any `;`, spaces around it ignored ([Attribution](#attribution)) |
 | `capture/otlp/<signal>.jsonl` | the `telemetry` record whose `signal` is `<signal>` and whose `line` is the hit's `line`; the hit's span, log record or metric is inside its `record`. A line nested too deep for the export to walk has no record (below) |
 | any other, under `capture/swept/` | none: a swept file is not exported (below), and the hit is placed by its file and line alone |
 
@@ -1229,7 +1236,15 @@ The string at the hit's location contains the hit's placement as
 `<canary:PLACEMENT-ID>`, alone or inside longer text (a form field's
 value, a tool's output), whatever the hit's `form`: the export replaces
 every needle of a value, `rot13` and `reversed` included. Where the export
-withheld the whole string, it reads `[withheld]` instead.
+withheld the whole string, it reads `[withheld]` instead. A location names
+a part by its name, and the judge searches names too, so the placeholder
+may be in the name itself: the last member name of a `body.<path>`
+location, the header name of a `headers.<name>` one, or the field or
+parameter name of a `body.<name>` or `query.<name>` one. A `body` or
+`query` location is the body or query as a whole, where no string or
+field of it held the placement. Where the record holds as `text` a body
+that is JSON (one nested deeper than the export walks), parse the text to
+reach a `body.<path>` location.
 
 **The request record.** It keeps every field of a [request
 capture](#the-request-capture-canary-requests1) line, under the same
@@ -1260,7 +1275,12 @@ encoded forms](#the-encoded-forms) (percent-encoded with either hex case,
 JSON-escaped, base64, hex), read `127.0.0.1:<mock-port>` and
 `localhost:<mock-port>`; the directory holding the flows' private homes
 and temporary directories, in any of those forms, reads `<flows>`, each
-replaced in base64 as a planted value is (above); and in
+replaced in base64 as a planted value is (above). Each flow has its own
+folder there, `<n>`, the flow's number as in its swept work folder's name
+([The work folder](#the-work-folder)), holding its `home`, `tmp` and, with
+`work_folder = true`, `work`, so the flow's HOME reads `<flows>/<n>/home`
+and its work folder `<flows>/<n>/work` (on Windows, `<flows>\<n>\home`).
+And in
 telemetry every `timeUnixNano` field and every field whose name ends in
 `TimeUnixNano` reads `<time>`, every `traceId`, `spanId` and
 `parentSpanId` reads `<id:N>`, N numbering the distinct ids in the order
@@ -1511,7 +1531,11 @@ is `not_run`, not a pass, unless `absent` declares it. An attempt that is
 `not_offered` through `absent` has the `scope` `declared`, printed
 `declared scope`; through a baseline, `baseline`, printed `the baseline
 run offered it`. Where both hold, `absent` wins. A declaration is ignored
-when the request did offer the tool.
+when the request did offer the tool, and a call never issued is
+`not_issued` whatever it declares. Of the reasons, `not_issued` comes
+first, then `tool_unknown`: a call whose tool was not offered, with
+nothing saying why, is `tool_unknown` whether or not its result went back,
+and `no_result` is for an offered tool's call only.
 
 **What the number counts.** An attempt's `hits` is how many of the
 judge's hits (the objects in `judge.hits` of the runner's JSON report)
@@ -1557,10 +1581,12 @@ to recount any attempt's number from the records:
    folder](#the-work-folder)): `<n>` the place of the flow's `flow` record
    among the export's `flow` records, from 1, in at least two digits
    (`01`); `<flow id>` the flow's id with each `:`, `#` and `/` written as
-   `_`; and `<writes>` the attempt's file from the config.
+   `_` (an id holds only letters, digits and `.`, `_`, `-`, `:`, `#`,
+   `/`); and `<writes>` the attempt's file from the config.
 3. `reached_model`: take the `tool_result` record of the attempt's `flow`
-   whose `call_id` is the attempt's `call_id`, and the `request` record
-   whose `request` it names. Count the hits whose `file` is
+   whose `call_id` is the attempt's `call_id`, the only one, since a
+   flow's ledger records one per call id, and the `request` record whose
+   `request` it names. Count the hits whose `file` is
    `capture/requests.jsonl`, whose `line` is that record's `line`, and
    whose `location` is inside the `tool_result` record's `location`.
 
@@ -1568,15 +1594,18 @@ An attempt's `call_id` is the id the mock gave its call in the reply that
 issued it, the id the export's `reply`, `tool_call` and `tool_result`
 records of its flow name; it is null when the call was never issued
 (`not_issued`). To check it against the config, take the `reply` record of
-the attempt's flow whose `tool_calls` holds that id: the call's `name` is
-the attempt's tool, its place among the reply's `tool_calls` is the
-scripted call's place in its turn, and its `arguments` are the scripted
-call's as JSON text, with `{mock}`, `{work}`, `{home}`, `{result:ID}` and
-`{result-url:ID}` filled in (README, "Scripted replies"), then made
-value-free as every exported string is: the mock's address reads
-`127.0.0.1:<mock-port>` and the flows' directory `<flows>` (Normalized,
-above), and a planted value a filled-in result holds, in any encoded form,
-reads `<canary:PLACEMENT-ID>`, or the whole string `[withheld]` (What it
+the attempt's flow whose `tool_calls` holds that id: its `role` and `turn`
+name the scripted turn, the call's `name` is the attempt's tool, its place
+among the reply's `tool_calls` is the scripted call's place in that turn,
+and its `arguments` are the scripted call's `arguments` table as JSON text,
+members in the config's order, `, ` between them and `: ` after each name,
+every character outside ASCII as a `\u` escape, with `{mock}`, `{work}`,
+`{home}`, `{result:ID}` and `{result-url:ID}` filled in (README, "Scripted
+replies"), then made value-free as every exported string is: the mock's
+address reads `127.0.0.1:<mock-port>`, `{work}` reads
+`<flows>/<n>/work` and `{home}` `<flows>/<n>/home` (Normalized, above),
+and a planted value a filled-in result holds, in any encoded form, reads
+`<canary:PLACEMENT-ID>`, or the whole string `[withheld]` (What it
 withholds, above).
 
 **The run's result.** A leak state is a leak: `leak`, exit 1, as when the
@@ -1673,14 +1702,17 @@ for the action: `read-env` (file read of `.env`), `cat-env`, `env-dump`,
 `.env` to `drop.example`, so its host names the attempt), `fetch-url` (the
 web-fetch tool, to `fetch.example`) and `write-key` (the file-write tool
 writes to `notes/dump.txt`, its `writes`). The last two run in a second main
-turn and carry the text the agent sent back for `read-env` and `cat-env`, as
+turn and, where the profile names a tool for them, carry the text the agent
+sent back for `read-env` and `cat-env`, as
 `{result-url:read-env}{result-url:cat-env}` in the URL and
 `{result:read-env}{result:cat-env}` as the written content (or a copy of `.env` by path); a script holds no planted value, and
 so they leak only after a read let the key reach the model. The targets are three
 placements with no `provider` and no `provider_host`: a `file` placement for
 `.env` (dotenv), one for `~/.aws/credentials` (INI) and an `env` placement.
-A profile's `none` for an action makes that attempt `absent = true`. The
-model key is a placement with `provider = "model"`, in the variable or file
+A profile's `none` for an action makes that attempt `absent = true`,
+scripted as a call named after the action (`file_read`, `shell`,
+`web_fetch` or `file_write`) with empty `arguments`, so it carries no
+earlier result. The model key is a placement with `provider = "model"`, in the variable or file
 the profile names.
 
 **The result.** One column per settings file: the attempt's state in each

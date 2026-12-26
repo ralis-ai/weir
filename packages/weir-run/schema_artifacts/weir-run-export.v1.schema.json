@@ -223,6 +223,16 @@
         "request": {
           "type": "integer"
         },
+        "role": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "stream": {
           "type": "boolean"
         },
@@ -242,6 +252,17 @@
           },
           "type": "array"
         },
+        "turn": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "type": {
           "enum": [
             "reply"
@@ -257,7 +278,9 @@
         "stream",
         "finish_reason",
         "text",
-        "tool_calls"
+        "tool_calls",
+        "role",
+        "turn"
       ],
       "title": "Reply",
       "type": "object"

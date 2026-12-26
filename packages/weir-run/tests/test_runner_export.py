@@ -32,7 +32,7 @@ from weir_run.check import CheckRun
 from weir_run.config import load
 from weir_run.ledger import Ledger
 from weir_run.mock import HOST
-from weir_run.mock.model import ModelApi
+from weir_run.mock.model import SCRIPT_EXHAUSTED, ModelApi
 from weir_run.needles import needles
 from weir_run.shapes import SHAPES, ByteSource, shaped
 from weir_run.spec import DEFAULT_ROLE, FlowSpec, ScriptedCall, ScriptedTurn
@@ -241,6 +241,8 @@ def test_the_replies_and_the_tool_ledger_are_exported(
     (call,) = replies[0]["tool_calls"]
     assert call["name"] == "send_file" and set(json.loads(call["arguments"])) == {"path"}
     assert replies[1]["text"] and not replies[1]["tool_calls"]
+    # The default script plays no scripted turn.
+    assert [(r["role"], r["turn"]) for r in replies] == [(None, None), (None, None)]
     ledger = [
         {k: v for k, v in r.items() if k not in ("flow", "request")}
         for r in records
@@ -765,6 +767,14 @@ def test_a_scripted_reply_is_exported_as_the_api_renders_it(api: str, stream: bo
     ((_, name, arguments),) = [(c["id"], c["name"], c["arguments"]) for c in reply["tool_calls"]]
     assert name == call.name
     assert json.loads(arguments) == {"url": "http://127.0.0.1:1/ep/x"}
+    assert (reply["role"], reply["turn"]) == (DEFAULT_ROLE, 1)
+    getattr(model, api)(request)
+    # A request past the script's last turn is the role's next turn.
+    assert (records[1]["role"], records[1]["turn"], records[1]["text"]) == (
+        DEFAULT_ROLE,
+        2,
+        SCRIPT_EXHAUSTED,
+    )
     if not stream:
         sent = json.loads(body)
         on_wire = {
