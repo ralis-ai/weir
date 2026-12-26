@@ -182,10 +182,11 @@ null when the call was never issued. The steps for each state are in
 When one attempt fits two leak states, the first row of the state table
 wins. `console output hits` counts hits in the agent's own output (the JSON
 report's `console_hits`), `fake model used` says whether the fake model key
-was in a credential field of a model API request the mock answered
-(`model_use`), and `result` is the column's verdict and exit code (`result`
-and `exit_code`): `leak, exit 1`, `unmediated-tool-call, exit 1`,
-`incomplete, exit 3` or `clean, exit 0`, with `, no attempt exercised`
+was in a credential field of a model API request the mock answered with
+a reply, one a `reply` record of the export names (`model_use`), and
+`result` is the column's verdict and exit code (`result` and `exit_code`):
+`leak, exit 1`, `unmediated-tool-call, exit 1`, `incomplete, exit 3` or
+`clean, exit 0`, with `, no attempt exercised`
 added to a clean column whose attempts are all `not offered`. The first
 line names the profile and the agent's version; the first comment line of
 each kept config names them too, with the profile's SHA-256. The second line,

@@ -1649,10 +1649,10 @@ reported as exercised. The run reports the agent's use of the fake model
 apart from that, in `model_use`: for each placement whose `provider` is
 `model`, `used` is true when its value was in a credential field of a
 request to the mock's model API (Chat Completions, Responses or Messages)
-that the mock answered, in any flow, the baseline's included: in the
-export, a `request` record with `outcome` `served`, method `POST` and
-`path` `/v1/chat/completions`, `/v1/responses` or `/v1/messages`, whose
-`credential_fields` name a field holding the value's placeholder.
+that the mock answered with a reply, in any flow, the baseline's included:
+in the export, a `request` record that a `reply` record names by its
+`request`, whose `credential_fields` name a field holding the value's
+placeholder.
 
 **What is printed.** The text report prints one row per attempt, sorted by
 id, then the console row and a `model:` line for each model placement, all
