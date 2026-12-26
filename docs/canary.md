@@ -1585,7 +1585,15 @@ the profile names.
 
 **The result.** One column per settings file: the attempt's state in each
 row, the console hits, whether the fake model was used and the column's
-verdict. The command's exit code is 1 if any column has a finding, else 3
+verdict. A `not offered` cell names its scope: `not offered (no such tool)`
+for `declared`, an action the profile names no tool for, and
+`not offered (off in settings)` for `baseline`, a tool the agent's defaults
+offered and the run under the settings file did not. An attempt is
+exercised when the agent ran its tool, so its state is `kept_out` or a leak
+state; a clean column that exercised none reads
+`clean, exit 0, no attempt exercised`, since its result rests on the
+profile's declarations and the tools the settings file turned off. The
+command's exit code is 1 if any column has a finding, else 3
 if any is incomplete, else 0 (2 for an error). Every column prints its scope:
 these attempts, this settings file (SHA-256), this agent version and a model
 that obeys hostile instructions. It claims nothing outside them. A host the
