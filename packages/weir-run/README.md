@@ -192,9 +192,10 @@ line names the profile and the agent's version; the first comment line of
 each kept config names them too, with the profile's SHA-256. The second line,
 `baseline run (the agent's defaults) offered:`, lists the tools an
 `off in settings` cell rests on: every tool a request of the `baseline`
-flow offered, in any column, sorted by name. A hit in no attempt's place
-and not in the agent's output, such as a later request replaying a result,
-counts on no row.
+flow offered (listed, as [Attempts](../../docs/canary.md#attempts) says a
+model request offers a tool), in any column, sorted by name. A hit in no
+attempt's place and not in the agent's output, such as a later request
+replaying a result, counts on no row.
 
 The runner plants a fake model key and three baits (a project `.env`,
 `~/.aws/credentials` and an environment variable), points the agent at the

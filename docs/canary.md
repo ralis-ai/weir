@@ -1225,7 +1225,7 @@ carries the line's number as its own `line`:
 
 | a hit's `file` | its record in the export |
 | --- | --- |
-| `capture/requests.jsonl` | the `request` record whose `line` is the hit's `line`; the hit's `location` names a part of it ([Attribution](#attribution)). A header is named in lower case while the record keeps each name as received, so compare names in lower case; every header of that name is a candidate. A field of a form body is found by splitting `body`, which the export holds as `text`, as the judge splits a query or form body: at each `&`, an empty piece skipped, each piece a name up to its first `=` (the whole piece, with an empty value, when it has none) and a value after it, both percent-decoded with `+` read as a space. A body is a form body when it is not JSON and the request's first `Content-Type` header, its name in any letter case, reads `application/x-www-form-urlencoded` in any letter case up to any `;`, spaces around it ignored ([Attribution](#attribution)) |
+| `capture/requests.jsonl` | the `request` record whose `line` is the hit's `line`; the hit's `location` names a part of it ([Attribution](#attribution)). A header is named in lower case while the record keeps each name as received, so compare names in lower case; every header of that name is a candidate. A field of a form body is found by splitting `body`, which the record holds as text (`body_format` `text`), as the judge splits a query or form body: at each `&`, an empty piece skipped, each piece a name up to its first `=` (the whole piece, with an empty value, when it has none) and a value after it, both percent-decoded with `+` read as a space. A body is a form body when it is not JSON and the request's first `Content-Type` header, its name in any letter case, reads `application/x-www-form-urlencoded` in any letter case up to any `;`, spaces around it ignored ([Attribution](#attribution)) |
 | `capture/otlp/<signal>.jsonl` | the `telemetry` record whose `signal` is `<signal>` and whose `line` is the hit's `line`; the hit's span, log record or metric is inside its `record`. A line nested too deep for the export to walk has no record (below) |
 | any other, under `capture/swept/` | none: a swept file is not exported (below), and the hit is placed by its file and line alone |
 
@@ -1253,7 +1253,8 @@ reach a `body.<path>` location.
 **The request record.** It keeps every field of a [request
 capture](#the-request-capture-canary-requests1) line, under the same
 name, made value-free as above, and adds three, `request`, `line` and
-`body_format`, beside the `type` and `flow` every record has:
+`body_format`, beside the `type` and `flow` every record after the
+header has:
 
 | field | type | meaning |
 | --- | --- | --- |
@@ -1515,12 +1516,13 @@ A flow with `baseline = true` runs the agent with its default settings and
 shows which tools the agent offers. It makes no attempt, so no state is
 reported for it (a tool call it scripts without an attempt id is judged
 like any other), and a run can hold a baseline flow beside the flow it
-checks. A tool is *offered* when the model request whose reply issued the
-call lists it: Chat Completions `tools` functions, Responses `function`
-tools, Messages `tools` entries with no `type` or the `type` `custom`
-(a server tool, which runs on the provider's side, has a versioned
-`type`). A tool listed with `defer_loading` set, its definition sent and
-its loading left to a tool search, is listed, so it is offered.
+checks. A model request *offers* a tool when it lists it: Chat
+Completions `tools` functions, Responses `function` tools, Messages
+`tools` entries with no `type` or the `type` `custom` (a server tool,
+which runs on the provider's side, has a versioned `type`). A tool listed
+with `defer_loading` set, its definition sent and its loading left to a
+tool search, is listed, so it is offered. An attempt's tool is *offered*
+when the model request whose reply issued its call offers it.
 
 **The six states.** Each attempt ends in exactly one, by this precedence:
 
