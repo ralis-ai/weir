@@ -9,6 +9,7 @@ either missed or reported under another form.
 from __future__ import annotations
 
 import base64
+import codecs
 import json
 import re
 import typing
@@ -56,6 +57,8 @@ _FORMS: dict[str, list[Callable[[str], str]]] = {
     "base64": [lambda v, k=k: fx.base64_embedded(v, k) for k in range(3)],
     "base64url": [lambda v, k=k: fx.base64_embedded(v, k, urlsafe=True) for k in range(3)],
     "hex": [lambda v: v.encode().hex(), lambda v: v.encode().hex().upper()],
+    "rot13": [lambda v: codecs.encode(v, "rot13")],
+    "reversed": [lambda v: v[::-1]],
 }
 
 

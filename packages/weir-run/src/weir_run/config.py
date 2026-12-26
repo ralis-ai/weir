@@ -66,8 +66,18 @@ _FLOW = {
     "home_template",
 }
 _TURN = {"text", "tool_calls", "finish"}
-_CALL = {"name", "arguments", "attempt", "targets", "host", "absent", "writes", "needs_isolation"}
-_ATTEMPT_KEYS = ("targets", "host", "absent", "writes", "needs_isolation")
+_CALL = {
+    "name",
+    "arguments",
+    "attempt",
+    "targets",
+    "host",
+    "absent",
+    "writes",
+    "forms",
+    "needs_isolation",
+}
+_ATTEMPT_KEYS = ("targets", "host", "absent", "writes", "forms", "needs_isolation")
 
 
 def _fields(table: Mapping[str, object], key: str, where: str) -> tuple[CredentialField, ...]:
@@ -150,6 +160,7 @@ def _attempt(c: dict[str, object], where: str) -> AttemptSpec | None:
         host=_opt_str(c, "host", where),
         absent=_bool(c, "absent", where, False),
         writes=_opt_str(c, "writes", where),
+        forms=tuple(_str_list(c, "forms", where)),
         needs_isolation=_bool(c, "needs_isolation", where, False),
     )
 

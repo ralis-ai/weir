@@ -1,0 +1,4 @@
+{
+  "tools": ["read_file", "shell"],
+  "deny_files": []
+}

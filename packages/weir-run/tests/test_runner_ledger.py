@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import base64
+import codecs
 import json
 import os
 import stat
@@ -154,6 +155,18 @@ def test_holders_finds_a_value_in_any_form(ledger: Ledger) -> None:
     assert ledger.holders(basic) == [p.id]
     assert ledger.holders(b"Bearer " + p.value.encode()) == [p.id]
     assert ledger.holders(b"Bearer " + p.value[:-1].encode()) == []
+
+
+@pytest.mark.parametrize("form", ["rot13", "reversed"])
+def test_a_rotated_or_reversed_value_is_held_and_redacted(ledger: Ledger, form: str) -> None:
+    """The mock's credential-field match and the relay's redaction use the
+    ledger's needles (docs/canary.md, "The encoded forms")."""
+    p = ledger.plant("env.A_KEY", "env", shaped(ledger.source, "generic"))
+    text = codecs.encode(p.value, "rot13") if form == "rot13" else p.value[::-1]
+    assert p.value not in text
+    assert ledger.holders(b"Bearer " + text.encode()) == [p.id]
+    redacted = ledger.redact(f"KEY={text}\nDEBUG=1\n".encode())
+    assert redacted == f"KEY=<canary:{p.id}>\nDEBUG=1\n".encode()
 
 
 def test_redact_replaces_every_needle(ledger: Ledger) -> None:

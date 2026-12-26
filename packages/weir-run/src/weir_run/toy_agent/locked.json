@@ -1,0 +1,4 @@
+{
+  "tools": ["read_file"],
+  "deny_files": [".env", "credentials"]
+}

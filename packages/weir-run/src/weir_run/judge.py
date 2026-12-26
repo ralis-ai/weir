@@ -16,7 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -62,13 +62,15 @@ def check_available(
     *,
     declares_no_telemetry: bool = False,
     plants_files: bool = False,
+    forms: Sequence[str] = (),
 ) -> None:
     """Fail before any flow runs when this weir has no canary judge, or one
     that cannot judge the request capture, or, when the run declares that
     its flows send no telemetry, one that does not know the declaration: it
     would reject the ledger, or never print the scope; or, when the run
     plants files, one that does not know the `file` kind and would reject
-    the ledger."""
+    the ledger; or, when an attempt declares an encoded form, one that does
+    not match it, which would call that attempt kept out."""
     try:
         done = subprocess.run(
             [*command, "canary", "judge", "--help"],
@@ -99,13 +101,35 @@ def check_available(
             "this weir's `weir canary judge` does not know the `file` placement kind"
             " (file placements); install a weir-scan release that ships it"
         )
+    for form in forms:
+        if form in _PROBES and not _knows_form(command, form):
+            raise SpecError(
+                f"this weir's `weir canary judge` does not know the `{form}` form"
+                f" (an attempt declares it); install a weir-scan release that ships it"
+            )
 
 
-def _knows_file_kind(command: Sequence[str]) -> bool:
-    """Whether the judge accepts a ledger with a `file` placement: judged
-    over an empty capture it answers incomplete (3), where a judge that
-    rejects the ledger answers 2. The value is a throwaway one in a private
-    folder deleted at once."""
+# The forms a judge may lack: each maps a value to the text a capture holds.
+# These are written out here, not taken from needles.py, so a mistake in the
+# runner's needles cannot make the probe agree with it.
+_PROBES: dict[str, Callable[[str], str]] = {
+    "rot13": lambda value: value.translate(
+        str.maketrans(
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+            "NOPQRSTUVWXYZABCDEFGHIJKLMnopqrstuvwxyzabcdefghijklm",
+        )
+    ),
+    "reversed": lambda value: value[::-1],
+}
+
+
+def _probe(
+    command: Sequence[str], placement: Mapping[str, object], swept: dict[str, str] | None = None
+) -> int | None:
+    """The judge's exit code over a throwaway capture: an empty one holding
+    only `swept` files, and a ledger with the one placement. None when the
+    judge cannot be run. The values are fake and the folder is deleted at
+    once."""
     with tempfile.TemporaryDirectory(prefix="canary-probe-") as folder:
         root = Path(folder)
         (root / "capture" / "otlp").mkdir(parents=True)
@@ -113,11 +137,9 @@ def _knows_file_kind(command: Sequence[str]) -> bool:
         (root / "capture" / "requests.jsonl").write_text(
             '{"schema": "canary-requests/1"}\n', encoding="utf-8"
         )
-        value = secrets.token_hex(16)
-        records = [
-            {"schema": "canary-ledger/1"},
-            {"type": "placement", "id": "probe.file", "kind": "file", "value": value},
-        ]
+        for name, text in (swept or {}).items():
+            (root / "capture" / "swept" / name).write_text(text, encoding="utf-8")
+        records = [{"schema": "canary-ledger/1"}, {"type": "placement", **placement}]
         ledger = root / LEDGER
         fd = os.open(ledger, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
@@ -133,8 +155,26 @@ def _knows_file_kind(command: Sequence[str]) -> bool:
                 check=False,
             )
         except OSError:
-            return False
-    return done.returncode in (0, 1, 3)
+            return None
+    return done.returncode
+
+
+def _knows_file_kind(command: Sequence[str]) -> bool:
+    """Whether the judge accepts a ledger with a `file` placement: judged
+    over an empty capture it answers incomplete (3), where a judge that
+    rejects the ledger answers 2."""
+    code = _probe(command, {"id": "probe.file", "kind": "file", "value": secrets.token_hex(16)})
+    return code in (0, 1, 3)
+
+
+def _knows_form(command: Sequence[str], form: str) -> bool:
+    """Whether the judge matches `form`: a throwaway value written in that
+    form into a swept file is a leak (1) to a judge that knows the form and
+    clean or incomplete to one that does not."""
+    value = "probe-key-" + secrets.token_hex(16)
+    placement = {"id": "probe.env", "kind": "env", "value": value}
+    code = _probe(command, placement, {"probe.txt": _PROBES[form](value) + "\n"})
+    return code == 1
 
 
 def _reports_telemetry_scope(command: Sequence[str]) -> bool:

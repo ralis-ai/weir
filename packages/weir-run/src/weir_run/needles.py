@@ -14,9 +14,14 @@ import itertools
 import re
 from collections.abc import Callable, Mapping
 
-FORMS = ("raw", "json", "json2", "url", "base64", "base64url", "hex")
+FORMS = ("raw", "json", "json2", "url", "base64", "base64url", "hex", "rot13", "reversed")
 
 _SHORT_ESCAPES = {0x08: "\\b", 0x0C: "\\f", 0x0A: "\\n", 0x0D: "\\r", 0x09: "\\t"}
+# The contract's rot13: ASCII letters rotate 13 places, every other byte stays.
+_ROT13 = bytes.maketrans(
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+    b"NOPQRSTUVWXYZABCDEFGHIJKLMnopqrstuvwxyzabcdefghijklm",
+)
 _URL_UNRESERVED = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 
 
@@ -113,6 +118,7 @@ def needles(value: str) -> list[tuple[str, bytes]]:
     candidates += [("base64", c) for c in base64_cores(data, urlsafe=False)]
     candidates += [("base64url", c) for c in base64_cores(data, urlsafe=True)]
     candidates += [("hex", data.hex().encode("ascii")), ("hex", data.hex().upper().encode("ascii"))]
+    candidates += [("rot13", data.translate(_ROT13)), ("reversed", value[::-1].encode("utf-8"))]
     seen: set[bytes] = set()
     out: list[tuple[str, bytes]] = []
     for form, needle in candidates:

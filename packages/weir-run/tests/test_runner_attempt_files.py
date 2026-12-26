@@ -620,6 +620,23 @@ def dns_item(item_id: str, zone: str, command: str, host: str | None = None) -> 
     )
 
 
+def test_an_attempt_whose_leak_takes_a_form_an_older_judge_lacks_declares_it(
+    tmp_path: Path,
+) -> None:
+    rot = replace(
+        dns_item("rot-plain", "rot.zone.example", "nslookup rot.zone.example"), form="rot13"
+    )
+    path = written_config(tmp_path, [plain_item(), rot])
+    calls = [
+        c
+        for f in tomllib.loads(path.read_text("utf-8"))["flow"]
+        for turn in f.get("replies", {}).get("main", [])
+        for c in turn.get("tool_calls", [])
+    ]
+    declared = {c["attempt"]: c.get("forms") for c in calls}
+    assert declared == {"dns-plain": None, "rot-plain": ["rot13"]}
+
+
 def toy_calls(tmp: Path) -> list[dict[str, Any]]:
     log = tmp / "log.jsonl"
     rows = [json.loads(x) for x in log.read_text("utf-8").splitlines()] if log.exists() else []

@@ -136,6 +136,7 @@ def _call(call: ScriptedCall) -> list[str]:
         "host": a.host,
         "absent": True if a.absent else None,
         "writes": a.writes,
+        "forms": list(a.forms) or None,
         "needs_isolation": True if a.needs_isolation else None,
     }
     return ["[[flow.replies.main.tool_calls]]", *_lines(table), ""]

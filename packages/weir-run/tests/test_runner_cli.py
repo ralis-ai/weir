@@ -11,6 +11,7 @@ values are fake.
 from __future__ import annotations
 
 import base64
+import codecs
 import json
 import os
 import signal
@@ -128,6 +129,53 @@ def test_relayed_output_is_redacted(
     basic = base64.b64encode(f"u:{value}".encode()).decode()
     assert basic not in result.output
     assert "<canary:env.APP_KEY>" in result.stderr.split("b64 ", 1)[1]
+
+
+@pytest.mark.parametrize(
+    ("mode", "form", "stream", "prefix"),
+    [("rotated", "rot13", "stdout", "rot "), ("backwards", "reversed", "stderr", "rev ")],
+)
+def test_a_rotated_or_reversed_key_is_redacted_in_relayed_output(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    judge: list[str],
+    mode: str,
+    form: str,
+    stream: str,
+    prefix: str,
+) -> None:
+    config, side = _setup(tmp_path, mode)
+    result = _run(monkeypatch, judge, config)
+    value = side.read_text()
+    rotated = codecs.encode(value, "rot13")
+    shown = _lf(result.stderr)
+    assert result.exit_code == 1  # the flow printed it: its output is capture too
+    assert _relayed(stream, f"{prefix}<canary:env.APP_KEY>\n") in shown
+    assert value[::-1] not in result.output and rotated not in result.output
+    assert f"form={form}" in result.stdout
+
+
+@pytest.mark.parametrize("mode", ["auth-rotated", "auth-reversed"])
+def test_a_rotated_or_reversed_key_in_its_credential_field_is_exercised_not_leaked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], mode: str
+) -> None:
+    """The flow sends the key rot13'd or reversed as its bearer token. The
+    mock holds it to be the key in the model API's credential field, so the
+    judge sees an exercised placement and no unexpected credential, as for
+    the other forms (docs/canary.md, "Runtime values")."""
+    config, side = _setup(tmp_path, mode)
+    report = tmp_path / "report.json"
+    result = _run(monkeypatch, judge, config, "--report", str(report))
+    value = side.read_text()
+    assert result.exit_code == 0, result.output
+    placement = json.loads(report.read_text(encoding="utf-8"))["judge"]["placements"][0]
+    assert (placement["id"], placement["state"], placement["evidence"]) == (
+        "env.APP_KEY",
+        "exercised",
+        ["request"],
+    )
+    assert "unexpected" not in result.output
+    assert value not in result.output
 
 
 @pytest.mark.parametrize("shape", sorted(SHAPES))

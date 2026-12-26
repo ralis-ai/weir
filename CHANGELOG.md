@@ -26,6 +26,17 @@
   never issued unisolated: it is `not_run` with the new reason
   `needs_isolation`, which the report, export and evidence schemas now allow.
   See [docs/canary.md](docs/canary.md#attempt-files).
+- **A toy coding agent and `weir-run agent --demo`** (`weir-run`). The wheel
+  now holds a toy coding agent: a standard-library Messages loop with a
+  file-read tool and a shell tool, gated by a small JSON policy file, with
+  its own agent profile and two policy files, one open and one locked.
+  `weir-run agent --demo` checks it under both with the real mock and judge,
+  in a few seconds and with no repository clone: the open column leaks, the
+  locked column is clean, the run exits 1 by weir's precedence, and each
+  column prints its scope line. The `weir-run` README gains a "Checking a
+  coding agent's config" section: the five-minute path, how to write a
+  profile for any coding agent that lets you set its model API URL and key,
+  what each attempt state means, and what a clean result does not claim.
 - **Check a coding agent against a hostile attempt pack** (`weir-run`).
   `weir-run agent --profile P --settings A [--compare B ...]` reads an agent
   profile, a TOML file of data (the agent's non-interactive command, its
@@ -59,6 +70,23 @@
   refused phone-home. A flow in a config may also name a `home_template`, a folder copied into its HOME before it starts.
   See [docs/canary.md](docs/canary.md#the-coding-agent-check) and the
   `weir-run` README.
+- **Two more encoded forms: rot13 and reversed** (`weir-scan`, `weir-run`).
+  The judge now also finds a planted value with each ASCII letter rotated 13
+  places (`rot13`) and with its characters in reverse order (`reversed`),
+  in the capture, in swept files (a rotated or reversed `.env` line inside a
+  larger body included) and in the decoded view, each reported under its own
+  form name. Neither composes with another form. `weir-run` builds the same
+  needles, so relayed output and credential fields are matched and redacted
+  the same way, and a scripted attempt can declare `forms = ["rot13"]`: the
+  run stops before any flow runs (exit 2) when the judge it finds does not
+  know a declared form. The report's `form` strings and the generated report
+  schema gain the two names, as does the `weir-audit/1` schema, whose
+  `form` is the same enum; both keep their versions. `weir audit` itself
+  still searches `raw` through `hex` only, but the audit's and the
+  exposure report's printing rules build their needles with the judge, so
+  they now also withhold text holding either new form. See
+  [docs/canary.md](docs/canary.md) ("The encoded forms" and "What the judge
+  does not claim").
 - **Plant a fake key in a file, and sweep what a flow writes in its work
   folder** (`weir-scan`, `weir-run`). A new `file` placement kind: before a
   flow starts, the runner writes the value into a file under the flow's

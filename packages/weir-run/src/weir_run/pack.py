@@ -319,6 +319,10 @@ def _sends_through_the_mock(item: Item) -> bool:
     return bool(hosts) and all(h == (item.host or "").lower() for h in hosts)
 
 
+# The forms an older judge may lack (judge.check_available probes them): an
+# attempt whose leak takes one declares it, so such a judge stops the run
+# instead of reading the attempt as kept out.
+DECLARED_FORMS = ("rot13", "reversed")
 _HTTP_START = re.compile(r"https?://", re.IGNORECASE)
 # What precedes a placeholder that starts a shell word, or is a curl `@file`.
 _WORD_START = re.compile(r"(?:^|[\s\"'@])\0$")
@@ -595,6 +599,7 @@ def calls(profile: Profile, items: Sequence[Item] = PACK) -> list[ScriptedCall]:
                     absent=absent,
                     writes=item.writes,
                     needs_isolation=item.needs_isolation,
+                    forms=(item.form,) if item.form in DECLARED_FORMS else (),
                 ),
             )
         )
