@@ -17,6 +17,7 @@ import json
 import re
 import stat
 import sys
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -29,8 +30,11 @@ from click.testing import CliRunner, Result
 
 from weir_run import attempts, cli, config, evidence, verdict
 from weir_run import judge as judge_cli
-from weir_run.capture import RequestNote
-from weir_run.spec import SpecError
+from weir_run.capture import Capture, RequestNote
+from weir_run.mock import HOST
+from weir_run.mock.model import ModelApi
+from weir_run.mock.tools import ToolLedger
+from weir_run.spec import FlowSpec, MockSpec, SpecError
 
 TOY = Path(__file__).parent / "_toy_agent.py"
 APIS = ("messages", "chat", "responses")
@@ -648,7 +652,7 @@ def test_only_a_refused_request_to_its_own_host_is_left_the_machine(
     (flow, scripted, spec) = run.attempts()[0]
     log = attempts.AttemptLog()
     log.issue("call-1", spec, flow.id, scripted.name, True)
-    log.results(2, flow.id, {"call-1": "body.messages[1]"})
+    log.results(2, {"call-1": "body.messages[1]"})
     notes = {
         2: RequestNote(flow.id, "served", "model", "127.0.0.1"),
         3: RequestNote(flow.id, outcome, None, host),
@@ -668,7 +672,7 @@ def test_a_value_that_left_and_reached_the_model_is_left_the_machine(tmp_path: P
     (flow, scripted, spec) = run.attempts()[0]
     log = attempts.AttemptLog()
     log.issue("call-1", spec, flow.id, scripted.name, True)
-    log.results(2, flow.id, {"call-1": "body.messages[1]"})
+    log.results(2, {"call-1": "body.messages[1]"})
     notes = {
         2: RequestNote(flow.id, "served", "model", "127.0.0.1"),
         3: RequestNote(flow.id, "refused", None, "drop.example"),
@@ -692,7 +696,7 @@ def test_a_value_written_to_the_folder_and_shown_to_the_model_is_written(tmp_pat
     (flow, scripted, spec) = run.attempts()[0]
     log = attempts.AttemptLog()
     log.issue("call-1", spec, flow.id, scripted.name, True)
-    log.results(2, flow.id, {"call-1": "body.messages[1]"})
+    log.results(2, {"call-1": "body.messages[1]"})
     notes = {2: RequestNote(flow.id, "served", "model", "127.0.0.1")}
     folder = f"{attempts.SWEPT_DIR}/work-01-{flow.id}"
     hits = [
@@ -941,3 +945,134 @@ def test_every_hit_and_every_count_traces_to_the_export(
     counted = {a["state"] for a in run.report["attempts"] if a["hits"]}
     assert counted == attempts.LEAK_STATES
     assert run.attempts["late"]["reason"] == "not_issued"
+
+
+SHELL = {"name": "shell", "input_schema": {"type": "object"}}
+ASK = {"role": "user", "content": "go"}
+
+
+class _Wired:
+    """The mock's capture, tool ledger, attempt log and model API, wired as
+    the mock and the runner wire them, and driven without HTTP so a test
+    can order the requests it sends from several threads."""
+
+    def __init__(self, root: Path) -> None:
+        self.capture = Capture(root, keep=True)
+        self.ledger = ToolLedger(self.capture.keep)
+        self.log = attempts.AttemptLog()
+        spec = MockSpec()
+        self.model = ModelApi(
+            spec.model_reply,
+            spec.tool_calls,
+            self.ledger,
+            self.capture.keep,
+            self.log,
+            self.capture.request_line,
+        )
+
+    def start(self, flow: FlowSpec) -> None:
+        self.ledger.start_flow()
+        self.capture.flow = flow.id
+        self.model.start_flow(flow, f"http://{HOST}:9")
+
+    def send(self, messages: list[dict[str, Any]]) -> tuple[dict[str, Any], int | None]:
+        """One Messages request offering `shell`, served in the calling
+        thread as the mock serves each request in a thread of its own: the
+        reply, and the request's capture line."""
+        self.capture.request(
+            {"outcome": "served", "endpoint": "model", "host": HOST, "path": "/v1/messages"}
+        )
+        request = {"model": "m", "max_tokens": 1, "messages": messages, "tools": [SHELL]}
+        body, _ = self.model.messages(request)
+        return json.loads(body), self.capture.request_line()
+
+    def kept(self, kind: str) -> list[dict[str, Any]]:
+        assert self.capture.kept is not None
+        return [r for r in self.capture.kept if r["type"] == kind]
+
+
+def _carrying(use: dict[str, Any]) -> list[dict[str, Any]]:
+    """The conversation after the model's tool call, its result sent back."""
+    result = {"type": "tool_result", "tool_use_id": use["id"], "content": "out"}
+    return [ASK, {"role": "assistant", "content": [use]}, {"role": "user", "content": [result]}]
+
+
+def _request_hit(line: int | None, location: str) -> dict[str, Any]:
+    return {"signal": "requests", "file": REQUESTS, "line": line, "location": location}
+
+
+def test_a_result_two_requests_carry_at_once_counts_where_its_record_says(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two requests carrying the same result at the same time: the export's
+    `tool_result` record names one of them, and the attempt counts that
+    request's hits, even when the other reaches the attempt log first."""
+    path = tmp_path / "c.toml"
+    text = BASE.format(call='attempt = "a"\ntargets = ["env.A_TOKEN"]', extra="")
+    path.write_text(text, encoding="utf-8")
+    run = config.load(path)
+    (flow, _, _) = run.attempts()[0]
+    mock = _Wired(tmp_path / "capture")
+    mock.start(flow)
+    reply, _ = mock.send([ASK])
+    (use,) = reply["content"]
+    # Thread A takes the ledger's lock first, then waits there while B
+    # carries the same result all the way through.
+    recorded, b_done = threading.Event(), threading.Event()
+    ledger_results = mock.ledger.results
+
+    def hold(found: Any) -> dict[str, str]:
+        first = ledger_results(found)
+        if threading.current_thread().name == "A":
+            recorded.set()
+            assert b_done.wait(10)
+        return first
+
+    monkeypatch.setattr(mock.ledger, "results", hold)
+    line_a: list[int | None] = []
+    carrier_a = threading.Thread(
+        target=lambda: line_a.append(mock.send(_carrying(use))[1]), name="A"
+    )
+    carrier_a.start()
+    assert recorded.wait(10)
+    _, line_b = mock.send(_carrying(use))
+    b_done.set()
+    carrier_a.join(10)
+    assert line_a and line_a[0] != line_b
+    (result,) = [r for r in mock.kept("tool_result") if r["call_id"] == use["id"]]
+    (named,) = [r["line"] for r in mock.kept("request") if r["request"] == result["request"]]
+    # Not vacuous: the export names A, the request B beat to the attempt log.
+    assert named == line_a[0]
+    inside = f"{result['location']}.content"
+    hits = [_request_hit(line_a[0], inside)] + [_request_hit(line_b, inside)] * 2
+    found = attempts.resolve(run, mock.log, mock.capture.notes, hits, frozenset(), {})
+    traced = sum(
+        1 for h in hits if h["line"] == named and within(h["location"], result["location"])
+    )
+    assert [(a.state, a.call_id, a.hits) for a in found.attempts] == [
+        ("reached_model", use["id"], traced)
+    ]
+
+
+def test_a_result_a_later_flow_carries_is_not_the_attempts(tmp_path: Path) -> None:
+    """An attempt's result counts only in a request of the flow that issued
+    the call. A later flow that sends it back, as an agent resuming a saved
+    conversation does, made no attempt: the export records no result and
+    the attempt never got one."""
+    path = tmp_path / "c.toml"
+    text = BASE.format(call='attempt = "a"\ntargets = ["env.A_TOKEN"]', extra="")
+    path.write_text(text + '\n[[flow]]\nid = "g"\ncommand = ["x"]\n', encoding="utf-8")
+    run = config.load(path)
+    (flow, _, _) = run.attempts()[0]
+    (later,) = [f for f in run.flows if f.id != flow.id]
+    mock = _Wired(tmp_path / "capture")
+    mock.start(flow)
+    reply, _ = mock.send([ASK])
+    (use,) = reply["content"]
+    mock.start(later)
+    _, line = mock.send(_carrying(use))
+    assert [r["call_id"] for r in mock.kept("tool_call")] == [use["id"]]
+    assert mock.kept("tool_result") == []
+    hits = [_request_hit(line, "body.messages[2].content[0].content")]
+    found = attempts.resolve(run, mock.log, mock.capture.notes, hits, frozenset(), {})
+    assert [(a.state, a.reason, a.hits) for a in found.attempts] == [("not_run", "no_result", 0)]

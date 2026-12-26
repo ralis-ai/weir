@@ -1522,8 +1522,10 @@ the file the hit is in:
 A result is carried by every later request of the conversation, so the
 judge reports the same value again at each. The runner counts a result's
 hits only in the **first** request that carried its call id: the number on
-an attempt's row is the exposures, not the replays. The judge's own report
-is unchanged and still counts each request. A hit is inside the result
+an attempt's row is the exposures, not the replays. Of two requests that
+carry it at the same time, the first is the one the mock handled first,
+the request the `tool_result` record names. The judge's own report is
+unchanged and still counts each request. A hit is inside the result
 when its location is the result's own location, the `location` of the
 export's `tool_result` record, or under it by `.key` or `[i]`, never a
 longer index (`body.messages[10]` is not under `body.messages[1]`). The

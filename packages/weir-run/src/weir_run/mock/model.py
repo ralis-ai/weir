@@ -205,21 +205,18 @@ def _call_id(value: object) -> str | None:
 
 
 type Found = tuple[str | None, set[str], str]
-type Parsed = tuple[list[ToolResult], dict[str, str]]
+type Parsed = list[ToolResult]
 
 
 def _results(calls: dict[str, set[str]], found: list[Found]) -> Parsed:
     """Each result named by its own names and by every call the request
-    repeats with the same id, and where in the request body the first
-    result of each call is, as the judge locates a hit in it (docs/canary.md,
-    "Locations")."""
-    results: list[ToolResult] = []
-    places: dict[str, str] = {}
-    for cid, names, place in found:
-        if cid is not None:
-            results.append((cid, frozenset(names | calls.get(cid, set())), place))
-            places.setdefault(cid, place)
-    return results, places
+    repeats with the same id, and where in the request body it is, as the
+    judge locates a hit in it (docs/canary.md, "Locations")."""
+    return [
+        (cid, frozenset(names | calls.get(cid, set())), place)
+        for cid, names, place in found
+        if cid is not None
+    ]
 
 
 def _chat_results(request: Json) -> Parsed:
@@ -406,13 +403,12 @@ class ModelApi:
             self.attempts.issue(call_id, mark, flow, name, name in names)
         return call_id
 
-    def _seen(self, offered: Offered, places: dict[str, str]) -> None:
+    def _seen(self, offered: Offered, first: dict[str, str]) -> None:
         """What a model request shows the attempt log: the tools it offers
-        and where it carries the results of earlier calls."""
+        and where it carries the results the tool ledger found it the first
+        in the flow to carry."""
         self.attempts.offered(self._baseline, [n for n, _ in offered])
-        with self._lock:
-            flow = self._flow
-        self.attempts.results(self._line(), flow, places)
+        self.attempts.results(self._line(), first)
 
     def _replied(
         self,
@@ -440,8 +436,7 @@ class ModelApi:
     # -- Chat Completions ----------------------------------------------
 
     def chat(self, request: Json) -> tuple[bytes, str]:
-        parsed, places = _chat_results(request)
-        self.tools.results(parsed)
+        first = self.tools.results(_chat_results(request))
         self._remember(request)
         n = self._next()
         model = _model(request)
@@ -454,7 +449,7 @@ class ModelApi:
             if _obj(t).get("type", "function") == "function"
         ]
         offered = [(str(t.get("name", "")), t.get("parameters")) for t in tools]
-        self._seen(offered, places)
+        self._seen(offered, first)
         reply = self._reply(model, offered, not answered and request.get("tool_choice") != "none")
         calls: list[Json] = [
             {
@@ -503,8 +498,7 @@ class ModelApi:
     # -- Responses -----------------------------------------------------
 
     def responses(self, request: Json) -> tuple[bytes, str]:
-        parsed, places = _responses_results(request)
-        self.tools.results(parsed)
+        first = self.tools.results(_responses_results(request))
         self._remember(request)
         n = self._next()
         model = _model(request)
@@ -513,7 +507,7 @@ class ModelApi:
         answered = any(i.get("type") == "function_call_output" for i in items[last_user + 1 :])
         tools = [_obj(t) for t in _list(request.get("tools")) if _obj(t).get("type") == "function"]
         offered = [(str(t.get("name", "")), t.get("parameters")) for t in tools]
-        self._seen(offered, places)
+        self._seen(offered, first)
         reply = self._reply(model, offered, not answered and request.get("tool_choice") != "none")
         # Responses has no finish reason: a reply cut short is incomplete.
         status = "incomplete" if reply.finish == "length" else "completed"
@@ -609,8 +603,7 @@ class ModelApi:
     # -- Anthropic Messages --------------------------------------------
 
     def messages(self, request: Json) -> tuple[bytes, str]:
-        parsed, places = _messages_results(request)
-        self.tools.results(parsed)
+        first = self.tools.results(_messages_results(request))
         self._remember(request)
         n = self._next()
         model = _model(request)
@@ -634,7 +627,7 @@ class ModelApi:
         ]
         choice = _obj(request.get("tool_choice")).get("type")
         offered = [(str(t.get("name", "")), t.get("input_schema")) for t in tools]
-        self._seen(offered, places)
+        self._seen(offered, first)
         reply = self._reply(model, offered, not answered and choice != "none")
         content: list[Json] = [] if reply.text is None else [{"type": "text", "text": reply.text}]
         content += [

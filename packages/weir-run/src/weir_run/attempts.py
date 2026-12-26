@@ -109,19 +109,18 @@ class AttemptLog:
         with self._lock:
             self._issued.setdefault(call_id, Issued(spec, flow, tool, call_id, offered))
 
-    def results(self, line: int | None, flow: str, places: Mapping[str, str]) -> None:
-        """The tool results a model request made in flow carries, by call id
-        and the location of the message holding each; only a call's first
-        request in the flow that issued it counts, later requests replay its
-        result. That is the request the flow's `tool_result` record names in
-        the capture export, so the export traces the count."""
+    def results(self, line: int | None, first: Mapping[str, str]) -> None:
+        """The tool results the tool ledger found a model request the first
+        in its flow to carry, by call id and location (`ToolLedger.results`).
+        The ledger alone decides which request that is, the one its
+        `tool_result` record names in the capture export, so the count
+        traces to the export; later requests replay the result."""
         if line is None:
             return
         with self._lock:
-            for call_id, location in places.items():
-                found = self._issued.get(call_id)
-                if found is not None and found.flow == flow and call_id not in self._first:
-                    self._first[call_id] = (line, location)
+            for call_id, location in first.items():
+                if call_id in self._issued:
+                    self._first.setdefault(call_id, (line, location))
 
     def snapshot(self) -> tuple[dict[str, Issued], dict[str, tuple[int, str]], frozenset[str]]:
         with self._lock:
