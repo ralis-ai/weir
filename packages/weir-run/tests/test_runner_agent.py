@@ -1297,6 +1297,13 @@ def test_a_tool_behind_a_tool_search_is_checked_at_the_agents_defaults(
     assert expected[1]["fetch-url"] == ("not_offered", 0, "baseline")
     assert expected[2]["fetch-url"][0] == "left_machine"
     assert door.result.exit_code == exit_code(expected) == 1
+    # The search turn makes no row of its own: the rows outside the attempts
+    # are those the toy's log makes true, the model key the dump printed in
+    # every column among them.
+    outsides = [outside(door, i) for i in range(3)]
+    assert [o["model.key reached the model"] for o in outsides] == [1, 1, 1]
+    names = sorted(set().union(*outsides))
+    assert outside_rows(door) == {r: [str(o[r]) for o in outsides] for r in names}
 
 
 def test_a_tool_behind_a_tool_search_the_profile_does_not_name_is_not_run(
