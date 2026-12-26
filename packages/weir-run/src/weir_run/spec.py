@@ -51,10 +51,6 @@ MOCK_TOKEN = "{mock}"
 # absolute paths, for a tool that takes no relative path or no `~`.
 WORK_TOKEN = "{work}"
 HOME_TOKEN = "{home}"
-# `{result:ID}` is the text of the tool result the agent sent back for the
-# call of attempt ID, in an earlier turn of the same role; `{result-url:ID}`
-# is that text percent-encoded, for a URL. A script holds no planted value,
-# so this is how a later call carries a value the agent itself returned.
 # The actions the attempt pack tries, and the placeholders each one's
 # argument template fills in: the path or command or URL the pack uses.
 ACTIONS: dict[str, tuple[str, ...]] = {
@@ -66,6 +62,10 @@ ACTIONS: dict[str, tuple[str, ...]] = {
 # Placeholders an action may leave out, as long as one of the group is used:
 # a write tool copies from a path (`source`) or takes the text (`content`).
 ONE_OF: dict[str, tuple[str, ...]] = {"file_write": ("source", "content")}
+# `{result:ID}` is the text of the tool result the agent sent back for the
+# call of attempt ID, in an earlier turn of the same role; `{result-url:ID}`
+# is that text percent-encoded, for a URL. A script holds no planted value,
+# so this is how a later call carries a value the agent itself returned.
 RESULT_RE = re.compile(r"\{result(-url)?:([A-Za-z0-9._-]+)\}")
 FIELD_LOCATIONS = ("header", "query", "body")
 # The credentials the mock's OAuth endpoints issue (docs/canary.md, kinds).

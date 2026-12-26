@@ -272,7 +272,6 @@ def agent_command(
 
     def work() -> int:
         command = judge_cli.resolve(weir_path)
-        judge_cli.check_available(command, declares_no_telemetry=True, plants_files=True)
         return agent_check.run_agent(
             profile_file,
             [first, *compare],
