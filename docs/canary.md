@@ -1623,8 +1623,9 @@ ASCII as a `\u` escape, and `"` and `\` escaped as JSON escapes them, so a
 value-free as every exported string is: `{mock}`, the mock's base URL
 `http://127.0.0.1:<port>`, reads `http://127.0.0.1:<mock-port>`, `{work}`
 reads `<flows>/<n>/work` and `{home}` `<flows>/<n>/home` (Normalized,
-above), and a planted value a filled-in result holds, in any encoded form,
-reads `<canary:PLACEMENT-ID>`. Where the text still holds part of a value,
+above; on Windows `<flows>\\<n>\\work`, each `\` escaped), and a
+planted value a filled-in result holds, in any encoded form, reads
+`<canary:PLACEMENT-ID>`. Where the text still holds part of a value,
 the whole of it reads `[withheld]` (What it withholds, above), and the call
 checks by its name and place alone.
 
@@ -1648,7 +1649,10 @@ reported as exercised. The run reports the agent's use of the fake model
 apart from that, in `model_use`: for each placement whose `provider` is
 `model`, `used` is true when its value was in a credential field of a
 request to the mock's model API (Chat Completions, Responses or Messages)
-that the mock answered.
+that the mock answered, in any flow, the baseline's included: in the
+export, a `request` record with `outcome` `served`, method `POST` and
+`path` `/v1/chat/completions`, `/v1/responses` or `/v1/messages`, whose
+`credential_fields` name a field holding the value's placeholder.
 
 **What is printed.** The text report prints one row per attempt, sorted by
 id, then the console row and a `model:` line for each model placement, all
@@ -1664,7 +1668,8 @@ model: env.AGENT_API_KEY used by the agent
 
 The JSON report (`canary-report/2`) holds `attempts` (each with `id`,
 `flow`, `tool`, `targets`, `call_id`, `state`, `reason`, `scope` and
-`hits`),
+`hits`; `reason` is null unless the state is `not_run`, and `scope` null
+unless it is `not_offered`),
 `console_hits` and `model_use`. `attempts` is empty when the config marks none; `console_hits` and `model_use` are filled on every run.
 The capture export has one `attempt` record per attempt, in its flow, after
 the `direct` records. The evidence record
