@@ -48,8 +48,9 @@
   A profile whose `[env]` or `[quiet]` names a variable the runner sets
   (one every flow gets, the model key's or the bait's variable, or the
   settings file's variable), or whose `[key]` or `[settings]` variable names
-  one of the others, is refused when it loads, before the agent's version
-  command runs, with an error naming the profile and the table.
+  one of the others, or that sets one variable in both `[env]` and `[quiet]`,
+  is refused when it loads, before the agent's version command runs, with an
+  error naming the profile and the table or tables.
   See [docs/canary.md](docs/canary.md#the-coding-agent-check) and the
   `weir-run` README.
 - **Two more encoded forms: rot13 and reversed** (`weir-scan`, `weir-run`).
