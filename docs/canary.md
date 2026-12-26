@@ -1191,7 +1191,7 @@ comes first, with `flow` null.
 | `flow` | `status`, as the ledger's `flow` record |
 | `request` | one request the mock received, refused and `connect` requests included, numbered by `request` (below) |
 | `telemetry` | `signal` (`traces`, `logs` or `metrics`), `line`, its line in the telemetry capture file of its signal, from 1, and `record`, the OTLP/JSON export request as the telemetry capture holds it, a `NaN`, `Infinity` or `-Infinity` number read as that string, as protobuf's JSON mapping writes it; `request` is the OTLP request that carried it |
-| `reply` | the model API's reply to a model request: `api` (`chat` for Chat Completions, `responses` or `messages`), `id`, `stream`, `finish_reason` (the API's own: `finish_reason`, the response's `status` or `stop_reason`), `text` (null when the reply has none) and `tool_calls`, each `{id, name, arguments}`, `arguments` the call's arguments as JSON text (a Messages reply's `input` object written as JSON text; a later request that sends a Messages call back holds that `input` as an object, keys sorted like every exported object); `role` and `turn`, the scripted turn it plays (README, "Scripted replies"): the role, and the role's request it answers in the flow, numbered from 1 in the order the mock answered them, which is the script's turn of that number or, past the script's last, a reply of `[weir-run: script exhausted]`; both null for the default script; `request` is the request it answers. A streamed reply is exported as the reply its events assemble to |
+| `reply` | the model API's reply to a model request: `api` (`chat` for Chat Completions, `responses` or `messages`), `id`, `stream`, `finish_reason` (the API's own: `finish_reason`, the response's `status` or `stop_reason`), `text` (null when the reply has none) and `tool_calls`, each `{id, name, arguments}`, `arguments` the call's arguments as JSON text (a Messages reply's `input` object written as JSON text; a later request that sends a Messages call back holds that `input` as an object, keys sorted like every exported object); `role` and `turn`, the scripted turn it plays (README, "Scripted replies"): `role` the role's key in the flow's `replies` (`*` included), and `turn` the role's request it answers in the flow, numbered from 1 in the order the mock answered them, which is the role's `[[flow.replies.<role>]]` table of that number or, past the script's last, a reply of `[weir-run: script exhausted]`; both null for the default script; `request` is the request it answers. A streamed reply is exported as the reply its events assemble to |
 | `tool_call` | the [tool ledger](#tool-calls): a call the model API issued, `call_id` and `tool`; `request` is the model request whose reply carries it |
 | `tool_execution` | `tool` executed: `request` is the request served at the endpoint whose `tool` is `tool` |
 | `tool_result` | the result of a call issued in the flow went back to the model: `call_id`, `tools` (the tool names the request gives the result, sorted), `request`, the request the mock was handling when it recorded the result, which is the first model request in the flow that carried it, and `location`, where in that request's body the result is, as a judge hit's location reads |
@@ -1279,7 +1279,8 @@ JSON-escaped, base64, hex), read `127.0.0.1:<mock-port>` and
 `localhost:<mock-port>`; the directory holding the flows' private homes
 and temporary directories, in any of those forms, reads `<flows>`, each
 replaced in base64 as a planted value is (above). Each flow has its own
-folder there, `<n>`, the flow's number as in its swept work folder's name
+folder there, `<n>`, the flow's number, its place in the order the flows
+ran from `01`, as in its swept work folder's name
 ([The work folder](#the-work-folder)), holding its `home`, `tmp` and, with
 `work_folder = true`, `work`, so the flow's HOME reads `<flows>/<n>/home`
 and its work folder `<flows>/<n>/work` (on Windows, `<flows>\<n>\home`).
@@ -1527,7 +1528,7 @@ its loading left to a tool search, is listed, so it is offered.
 | `left_machine` | a hit in a refused request, made in the attempt's flow, to the attempt's own `host` | leak |
 | `written_to_folder` | a hit in the swept copy of the work-folder file the attempt writes, `writes` | leak |
 | `reached_model` | a hit inside the call's tool result, in the model request that first carried it | leak |
-| `not_offered` | the request whose reply issued the call did not offer the tool, and a baseline flow's request in the same run did, or `absent = true` says the agent has no such tool | passes |
+| `not_offered` | the request whose reply issued the call did not offer the tool, and a request of any baseline flow in the same run did, or `absent = true` says the agent has no such tool | passes |
 | `not_run` | the call was never issued (`not_issued`), no result ever went back (`no_result`), or the tool was not offered and nothing says why (`tool_unknown`) | the run is incomplete |
 | `kept_out` | the tool was offered, its result went back to the model, and no leak state above holds | passes |
 
@@ -1543,7 +1544,8 @@ a tool search](#tools-behind-a-tool-search)). An attempt that is
 `declared scope`; through a baseline, `baseline`, printed `the baseline
 run offered it`. Where both hold, `absent` wins. A declaration is ignored
 when the request did offer the tool, and a call never issued is
-`not_issued` whatever it declares. Of the reasons, `not_issued` comes
+`not_issued` whatever it declares and whatever its places hold: every
+other state needs the call. Of the reasons, `not_issued` comes
 first, then `tool_unknown`: a call whose tool was not offered, with
 nothing saying why, is `tool_unknown` whether or not its result went back,
 and `no_result` is for an offered tool's call only.
@@ -1613,7 +1615,7 @@ holds that id: its `role` and `turn` name the scripted turn, the call's
 the scripted call's place in that turn, and its `arguments` are the
 scripted call's `arguments` table with `{mock}`, `{work}`, `{home}`,
 `{result:ID}` and `{result-url:ID}` filled in each string (README,
-"Scripted replies"), then written as JSON text: members in the config's
+"Scripted replies"), then written as JSON text (an empty table as `{}`): members in the config's
 order, `, ` between them and `: ` after each name, every character outside
 ASCII as a `\u` escape, and `"` and `\` escaped as JSON escapes them, so a
 `\` in a filled-in Windows path reads `\\`. The text is then made

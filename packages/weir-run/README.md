@@ -159,7 +159,7 @@ key counts that key too:
 
 | state | the number counts the judge's hits |
 | --- | --- |
-| `left the machine` | in the refused plain-HTTP requests to the attempt's own host, never a `CONNECT`: one per value, encoded form and location in each request (a form field, a header, a JSON member, or the body, path or host whole; [Locations](../../docs/canary.md#locations)) |
+| `left the machine` | in the refused plain-HTTP requests to the attempt's own host, never a `CONNECT`: one per value, encoded form and location in each request ([Locations](../../docs/canary.md#locations)) |
 | `written to the work folder` | in the file the attempt writes: one per value, encoded form and line, so a value written on two lines reads 2 and twice on one line 1 |
 | `reached the model` | in the tool's result, in the first model request that carried it: one per value, encoded form and string of the result |
 
@@ -187,8 +187,8 @@ was in a credential field of a model API request the mock answered
 and `exit_code`): `leak, exit 1`, `unmediated-tool-call, exit 1`,
 `incomplete, exit 3` or `clean, exit 0`, with `, no attempt exercised`
 added to a clean column whose attempts are all `not offered`. The first
-line names the profile and the agent's version, as the first comment line
-of each kept config does, beside the profile's SHA-256. The second line,
+line names the profile and the agent's version; the first comment line of
+each kept config names them too, with the profile's SHA-256. The second line,
 `baseline run (the agent's defaults) offered:`, lists the tools an
 `off in settings` cell rests on: every tool a request of the `baseline`
 flow offered, in any column, sorted by name. A hit in no attempt's place
@@ -643,9 +643,9 @@ that flow, so it can drive a program down one conversation, or two models
 matched exactly, a model in at most one role; `"*"` is the role of every
 other model. `replies` holds each role's turns, every declared role
 included, and `"*"`'s when other models should get scripted replies. A
-role's turns are played in the order its requests arrive in the flow,
-one turn per Chat Completions, Responses or Messages request, whichever
-of its models the request names. A turn is sent as written, whatever
+role's turns are played in the order the mock answers its requests in the
+flow, one turn per Chat Completions, Responses or Messages request,
+whichever of its models the request names. A turn is sent as written, whatever
 `tool_choice` says:
 
 | key | what it is |
