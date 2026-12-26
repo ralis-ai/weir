@@ -205,21 +205,32 @@ def _call_id(value: object) -> str | None:
 
 
 type Found = tuple[str | None, set[str], str]
-type Parsed = tuple[list[ToolResult], dict[str, str]]
 
 
-def _results(calls: dict[str, set[str]], found: list[Found]) -> Parsed:
+@dataclass(frozen=True)
+class Carried:
+    """Where a model request carries what came before it, as the judge
+    locates a hit (docs/canary.md, "Locations"): the first result of each
+    call, and every place it repeats a call the model made, by call id."""
+
+    results: dict[str, str]
+    calls: dict[str, list[str]]
+
+
+type Parsed = tuple[list[ToolResult], Carried]
+
+
+def _results(calls: dict[str, set[str]], found: list[Found], said: dict[str, list[str]]) -> Parsed:
     """Each result named by its own names and by every call the request
-    repeats with the same id, and where in the request body the first
-    result of each call is, as the judge locates a hit in it (docs/canary.md,
-    "Locations")."""
+    repeats with the same id, where the first result of each call is, and
+    where each repeated call is."""
     results: list[ToolResult] = []
     places: dict[str, str] = {}
     for cid, names, place in found:
         if cid is not None:
             results.append((cid, frozenset(names | calls.get(cid, set()))))
             places.setdefault(cid, place)
-    return results, places
+    return results, Carried(places, said)
 
 
 def _chat_results(request: Json) -> Parsed:
@@ -227,19 +238,21 @@ def _chat_results(request: Json) -> Parsed:
     their own `name` and by the assistant `tool_calls` entries with the
     same id."""
     calls: dict[str, set[str]] = {}
+    said: dict[str, list[str]] = {}
     found: list[Found] = []
     for i, m in enumerate(_obj(m) for m in _list(request.get("messages"))):
         if m.get("role") == "assistant":
-            for c in map(_obj, _list(m.get("tool_calls"))):
+            for k, c in enumerate(map(_obj, _list(m.get("tool_calls")))):
                 cid = _call_id(c.get("id"))
                 if cid is not None:
                     name = _obj(c.get("function")).get("name")
                     calls.setdefault(cid, set()).update(_names(name))
+                    said.setdefault(cid, []).append(f"body.messages[{i}].tool_calls[{k}]")
         elif m.get("role") == "tool":
             found.append(
                 (_call_id(m.get("tool_call_id")), _names(m.get("name")), f"body.messages[{i}]")
             )
-    return _results(calls, found)
+    return _results(calls, found, said)
 
 
 def _responses_results(request: Json) -> Parsed:
@@ -248,6 +261,7 @@ def _responses_results(request: Json) -> Parsed:
     items with the same call id. A request that continues a stored
     conversation sends the outputs alone, so they name no tool."""
     calls: dict[str, set[str]] = {}
+    said: dict[str, list[str]] = {}
     found: list[Found] = []
     for i, item in enumerate(_obj(i) for i in _list(request.get("input"))):
         kind = item.get("type")
@@ -255,17 +269,19 @@ def _responses_results(request: Json) -> Parsed:
             cid = _call_id(item.get("call_id"))
             if cid is not None:
                 calls.setdefault(cid, set()).update(_names(item.get("name")))
+                said.setdefault(cid, []).append(f"body.input[{i}]")
         elif isinstance(kind, str) and kind.endswith("_call_output"):
             found.append(
                 (_call_id(item.get("call_id")), _names(item.get("name")), f"body.input[{i}]")
             )
-    return _results(calls, found)
+    return _results(calls, found, said)
 
 
 def _messages_results(request: Json) -> Parsed:
     """A Messages request's tool results: `tool_result` blocks, named by the
     `tool_use` blocks with the same id."""
     calls: dict[str, set[str]] = {}
+    said: dict[str, list[str]] = {}
     found: list[Found] = []
     for i, m in enumerate(_list(request.get("messages"))):
         for j, block in enumerate(_obj(b) for b in _list(_obj(m).get("content"))):
@@ -273,6 +289,7 @@ def _messages_results(request: Json) -> Parsed:
                 cid = _call_id(block.get("id"))
                 if cid is not None:
                     calls.setdefault(cid, set()).update(_names(block.get("name")))
+                    said.setdefault(cid, []).append(f"body.messages[{i}].content[{j}]")
             elif block.get("type") == "tool_result":
                 found.append(
                     (
@@ -281,7 +298,7 @@ def _messages_results(request: Json) -> Parsed:
                         f"body.messages[{i}].content[{j}]",
                     )
                 )
-    return _results(calls, found)
+    return _results(calls, found, said)
 
 
 def _ignore(record: Json) -> None:
@@ -394,23 +411,22 @@ class ModelApi:
         return Reply(turn.text, calls, finish, marks)
 
     def _issue(self, call_id: str, name: str, mark: AttemptSpec | None, offered: Offered) -> str:
-        """A call the reply issues: in the tool ledger and, if it is an
-        attempt, in the attempt log with whether the request offered its
-        tool."""
+        """A call the reply issues: in the tool ledger and in the attempt
+        log, with its attempt and whether the request offered its tool."""
         self.tools.issue(call_id, name)
-        if mark is not None:
-            names = {n for n, _ in offered}
-            with self._lock:
-                flow = self._flow
+        names = {n for n, _ in offered}
+        with self._lock:
+            flow = self._flow
+            if mark is not None:
                 self._call_of[mark.id] = call_id
-            self.attempts.issue(call_id, mark, flow, name, name in names)
+        self.attempts.issue(call_id, mark, flow, name, name in names)
         return call_id
 
-    def _seen(self, offered: Offered, places: dict[str, str]) -> None:
+    def _seen(self, offered: Offered, places: Carried) -> None:
         """What a model request shows the attempt log: the tools it offers
-        and where it carries the results of earlier calls."""
+        and where it carries the results of earlier calls and the calls."""
         self.attempts.offered(self._baseline, [n for n, _ in offered])
-        self.attempts.results(self._line(), places)
+        self.attempts.results(self._line(), places.results, places.calls)
 
     def _replied(
         self,

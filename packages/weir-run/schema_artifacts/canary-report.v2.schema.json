@@ -2,7 +2,7 @@
   "$defs": {
     "Attempt": {
       "additionalProperties": false,
-      "description": "One attempt as the run's JSON report prints it. `hits` are the\n    judge's hits in the one place its state names, counted at the first\n    request that carried the result; `reason` is set for `not_run` only\n    and `scope` for `not_offered` only.",
+      "description": "One attempt as the run's JSON report prints it. `hits` are the\n    judge's hits of its targets in the one place its state names, counted\n    at the first request that carried the result; `reason` is set for\n    `not_run` only and `scope` for `not_offered` only.",
       "properties": {
         "flow": {
           "pattern": "^[A-Za-z0-9._:#/-]{1,128}$",
@@ -97,6 +97,52 @@
       "title": "ModelUse",
       "type": "object"
     },
+    "OtherHits": {
+      "additionalProperties": false,
+      "description": "Judge hits that no attempt and not the console output account for,\n    and that copy no earlier hit, by placement, place, capture file and\n    sink (docs/canary.md, \"Hits outside the attempts\").",
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "hits": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "place": {
+          "enum": [
+            "capture",
+            "model",
+            "outside_host",
+            "request",
+            "telemetry",
+            "work_folder"
+          ]
+        },
+        "placement": {
+          "pattern": "^[A-Za-z0-9._:#/-]{1,128}$",
+          "type": "string"
+        },
+        "sink": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "placement",
+        "place",
+        "file",
+        "sink",
+        "hits"
+      ],
+      "title": "OtherHits",
+      "type": "object"
+    },
     "Report": {
       "additionalProperties": false,
       "description": "canary-report/2: what `weir-run run --report` writes.",
@@ -138,6 +184,13 @@
           "description": "For each placement whose provider is the model API: whether the agent used the fake model, apart from that placement's own state in the judge's report.",
           "items": {
             "$ref": "#/$defs/ModelUse"
+          },
+          "type": "array"
+        },
+        "other_hits": {
+          "description": "The judge's hits that no attempt and not the console output account for, and that copy no earlier hit (docs/canary.md, 'Hits outside the attempts'), grouped and sorted by placement, place, file and sink; filled on every run, so with no attempt it holds every hit outside the console.",
+          "items": {
+            "$ref": "#/$defs/OtherHits"
           },
           "type": "array"
         },

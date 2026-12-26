@@ -113,7 +113,9 @@ def receive(
         except ValueError:
             line = None
     if line is None:
-        name = capture.swept_file(f"otlp-{signal}-undecodable", raw if body is None else body)
+        name = capture.swept_file(
+            f"otlp-{signal}-undecodable", raw if body is None else body, telemetry=True
+        )
         capture.otlp_line(signal, json.dumps({"undecodable": name}).encode())
         return 400, b'{"code":3,"message":"undecodable export request"}', "application/json"
     capture.otlp_line(signal, line)

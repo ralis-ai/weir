@@ -304,6 +304,7 @@ class CheckRun:
                 resolved.attempts,
                 resolved.console_hits,
                 model_use,
+                resolved.other_hits,
             )
             self.json_verdict = judge_cli.Verdict(code, data, as_json.stderr)
         return self.verdict
@@ -322,8 +323,11 @@ class CheckRun:
             o.id: f"{attempt_states.SWEPT_DIR}/{self.capture.work_dir(i, o.id).name}"
             for i, o in enumerate(self.outcomes, 1)
         }
+        telemetry = frozenset(
+            f"{attempt_states.SWEPT_DIR}/{name}" for name in self.capture.telemetry_swept
+        )
         return attempt_states.resolve(
-            self.spec, self.mock.attempts, self.capture.notes, hits, console, work_dirs
+            self.spec, self.mock.attempts, self.capture.notes, hits, console, work_dirs, telemetry
         )
 
     def _model_use(self) -> list[attempt_states.ModelUse]:

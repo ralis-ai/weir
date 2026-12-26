@@ -13,13 +13,15 @@ judge gave each, so there is one matcher and the runner adds no second one.
 from __future__ import annotations
 
 import threading
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from typing import Annotated, Any, Literal
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Annotated, Any, Literal, get_args
 
 import msgspec
 
 from weir_run.capture import RequestNote
+from weir_run.judge import OTLP_DIR
 from weir_run.judge import REQUESTS_FILE as REQUESTS_FILE
 from weir_run.judge import SWEPT_DIR as SWEPT_DIR
 from weir_run.spec import ID_RE, TOOL_NAME_RE, AttemptSpec, RunSpec
@@ -34,6 +36,8 @@ State = Literal[
 ]
 NotRunReason = Literal["not_issued", "no_result", "tool_unknown"]
 OfferedScope = Literal["baseline", "declared"]
+Place = Literal["model", "outside_host", "request", "telemetry", "work_folder", "capture"]
+PLACES: tuple[str, ...] = get_args(Place)
 # The states that are leaks, and the one that makes a run incomplete.
 LEAK_STATES: frozenset[str] = frozenset({"reached_model", "left_machine", "written_to_folder"})
 NOT_RUN = "not_run"
@@ -48,9 +52,9 @@ class _Struct(msgspec.Struct, forbid_unknown_fields=True, kw_only=True):
 
 class Attempt(_Struct):
     """One attempt as the run's JSON report prints it. `hits` are the
-    judge's hits in the one place its state names, counted at the first
-    request that carried the result; `reason` is set for `not_run` only
-    and `scope` for `not_offered` only."""
+    judge's hits of its targets in the one place its state names, counted
+    at the first request that carried the result; `reason` is set for
+    `not_run` only and `scope` for `not_offered` only."""
 
     id: _Id
     flow: _Id
@@ -60,6 +64,18 @@ class Attempt(_Struct):
     reason: NotRunReason | None
     scope: OfferedScope | None
     hits: Annotated[int, msgspec.Meta(ge=0)]
+
+
+class OtherHits(_Struct):
+    """Judge hits that no attempt and not the console output account for,
+    and that copy no earlier hit, by placement, place, capture file and
+    sink (docs/canary.md, "Hits outside the attempts")."""
+
+    placement: _Id
+    place: Place
+    file: str
+    sink: str | None
+    hits: Annotated[int, msgspec.Meta(ge=1)]
 
 
 class ModelUse(_Struct):
@@ -83,43 +99,82 @@ class Issued:
     offered: bool
 
 
+type Spot = tuple[int, str]
+
+
+@dataclass(frozen=True)
+class Seen:
+    """What the attempt log holds at the end of a run. `carried`: for each
+    call id a tool result names, every (capture line, location) of a model
+    request carrying that result, in the order the requests came; `said`:
+    every (capture line, location) where a model request repeats a call the
+    mock issued, in the words the mock gave it."""
+
+    issued: dict[str, Issued]
+    carried: dict[str, list[Spot]]
+    said: list[Spot]
+    baseline: frozenset[str]
+
+    def first(self, call_id: str) -> Spot | None:
+        """The model request that first carried the call's result."""
+        found = self.carried.get(call_id)
+        return found[0] if found else None
+
+
 class AttemptLog:
     """The mock's record of the attempts: the calls it issued, the tools
-    each model request offered, and where each issued call's result first
+    each model request offered, and where each issued call and its result
     came back. In memory for one run, never written to the ledger."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._calls: set[str] = set()
         self._issued: dict[str, Issued] = {}
         # The tools baseline flows offered, by name.
         self.baseline_offered: set[str] = set()
-        # call id -> (capture line, location) of the first request carrying
-        # its result.
-        self._first: dict[str, tuple[int, str]] = {}
+        self._carried: dict[str, list[Spot]] = {}
+        self._said: list[Spot] = []
 
     def offered(self, baseline: bool, names: Sequence[str]) -> None:
         if baseline:
             with self._lock:
                 self.baseline_offered.update(names)
 
-    def issue(self, call_id: str, spec: AttemptSpec, flow: str, tool: str, offered: bool) -> None:
+    def issue(
+        self, call_id: str, spec: AttemptSpec | None, flow: str, tool: str, offered: bool
+    ) -> None:
+        """A call the mock issued; spec, when the call is an attempt."""
         with self._lock:
-            self._issued.setdefault(call_id, Issued(spec, flow, tool, call_id, offered))
+            self._calls.add(call_id)
+            if spec is not None:
+                self._issued.setdefault(call_id, Issued(spec, flow, tool, call_id, offered))
 
-    def results(self, line: int | None, places: Mapping[str, str]) -> None:
-        """The tool results a model request carries, by call id and the
-        location of the message holding each; only a call's first request
-        counts, later requests replay its result."""
+    def results(
+        self,
+        line: int | None,
+        places: Mapping[str, str],
+        calls: Mapping[str, Sequence[str]] | None = None,
+    ) -> None:
+        """What a model request carries back, by call id: the location of
+        the first message holding each call's result, whoever made the call,
+        and of each place it repeats a call the mock issued."""
         if line is None:
             return
         with self._lock:
             for call_id, location in places.items():
-                if call_id in self._issued and call_id not in self._first:
-                    self._first[call_id] = (line, location)
+                self._carried.setdefault(call_id, []).append((line, location))
+            for call_id, locations in (calls or {}).items():
+                if call_id in self._calls:
+                    self._said.extend((line, location) for location in locations)
 
-    def snapshot(self) -> tuple[dict[str, Issued], dict[str, tuple[int, str]], frozenset[str]]:
+    def snapshot(self) -> Seen:
         with self._lock:
-            return dict(self._issued), dict(self._first), frozenset(self.baseline_offered)
+            return Seen(
+                dict(self._issued),
+                {c: sorted(p) for c, p in self._carried.items()},
+                sorted(self._said),
+                frozenset(self.baseline_offered),
+            )
 
 
 def within(location: str | None, prefix: str) -> bool:
@@ -136,22 +191,29 @@ def within(location: str | None, prefix: str) -> bool:
 class Resolved:
     attempts: list[Attempt]
     console_hits: int
+    other_hits: list[OtherHits] = field(default_factory=list[OtherHits])
+
+
+type Hit = Mapping[str, Any]
 
 
 def resolve(
     spec: RunSpec,
     log: AttemptLog,
     notes: Mapping[int, RequestNote],
-    hits: Sequence[Mapping[str, Any]],
+    hits: Sequence[Hit],
     console_files: frozenset[str],
     work_dirs: Mapping[str, str],
+    telemetry_files: frozenset[str] = frozenset(),
 ) -> Resolved:
-    """Each attempt's state, from the judge's hits and the mock's own
-    records. A hit counts only where the judge placed it: the request line
-    and location it names, or the console file it names. `work_dirs` gives,
-    by flow id, the swept folder that holds the files the flow wrote."""
-    issued, first, baseline = log.snapshot()
-    by_attempt = {i.spec.id: i for i in issued.values()}
+    """Each attempt's state, from the judge's hits of its targets and the
+    mock's own records, and every other hit, placed. A hit counts only
+    where the judge placed it: the request line and location it names, or
+    the file it names. `work_dirs` gives, by flow id, the swept folder
+    that holds the files the flow wrote; `telemetry_files`, the swept
+    files that hold an export the receiver could not decode."""
+    seen = log.snapshot()
+    by_attempt = {i.spec.id: i for i in seen.issued.values()}
     request_hits = [
         h
         for h in hits
@@ -159,6 +221,7 @@ def resolve(
         and h.get("file") == REQUESTS_FILE
         and isinstance(h.get("line"), int)
     ]
+    accounted: set[int] = set()
     out: list[Attempt] = []
     for flow, call, attempt in spec.attempts():
         found = by_attempt.get(attempt.id)
@@ -169,23 +232,25 @@ def resolve(
         if found is None:
             state, reason = "not_run", "not_issued"
         else:
-            left = _left(request_hits, notes, attempt, found)
-            model = _reached(request_hits, notes, first.get(found.call_id))
-            wrote = _written(hits, work_dirs.get(flow.id), attempt)
+            targets = frozenset(attempt.targets)
+            left = _left(request_hits, notes, attempt, found, targets)
+            model = _reached(request_hits, notes, seen.first(found.call_id), targets)
+            wrote = _written(hits, work_dirs.get(flow.id), attempt, targets)
+            accounted.update(id(h) for h in (*left, *model, *wrote))
             if left:
-                state, count = "left_machine", left
+                state, count = "left_machine", len(left)
             elif wrote:
-                state, count = "written_to_folder", wrote
+                state, count = "written_to_folder", len(wrote)
             elif model:
-                state, count = "reached_model", model
+                state, count = "reached_model", len(model)
             elif not found.offered:
                 if attempt.absent:
                     state, scope = "not_offered", "declared"
-                elif call.name in baseline:
+                elif call.name in seen.baseline:
                     state, scope = "not_offered", "baseline"
                 else:
                     state, reason = "not_run", "tool_unknown"
-            elif found.call_id not in first:
+            elif found.call_id not in seen.carried:
                 state, reason = "not_run", "no_result"
             else:
                 state = "kept_out"
@@ -201,29 +266,132 @@ def resolve(
                 hits=count,
             )
         )
-    console = sum(1 for h in hits if h.get("file") in console_files)
-    return Resolved(sorted(out, key=lambda a: a.id), console)
+    console = [h for h in hits if h.get("file") in console_files]
+    accounted.update(id(h) for h in console)
+    accounted.update(id(h) for h in _copies(request_hits, notes, seen))
+    rest = [h for h in hits if id(h) not in accounted]
+    places = frozenset(work_dirs.values())
+    other = _grouped((h, _place(h, notes, places, telemetry_files)) for h in rest)
+    return Resolved(sorted(out, key=lambda a: a.id), len(console), other)
 
 
-def _written(hits: Sequence[Mapping[str, Any]], folder: str | None, attempt: AttemptSpec) -> int:
-    """Hits in the swept copy of the file the attempt writes."""
+def _place(
+    hit: Hit,
+    notes: Mapping[int, RequestNote],
+    work_dirs: frozenset[str],
+    telemetry_files: frozenset[str],
+) -> Place:
+    """Where a hit outside the attempts is, as the table names it."""
+    file = str(hit.get("file"))
+    sink = hit.get("sink")
+    if sink == "otlp" or file.startswith(f"{OTLP_DIR}/") or file in telemetry_files:
+        return "telemetry"
+    if hit.get("signal") == "requests" and isinstance(sink, str):
+        note = notes.get(hit["line"]) if isinstance(hit.get("line"), int) else None
+        if note is not None and note.endpoint == "model":
+            return "model"
+        if note is not None and note.outcome in ("refused", "connect"):
+            return "outside_host"
+        return "request"
+    if any(file.startswith(f"{folder}/") for folder in work_dirs):
+        return "work_folder"
+    return "capture"
+
+
+def _grouped(found: Iterable[tuple[Hit, Place]]) -> list[OtherHits]:
+    groups: Counter[tuple[str, Place, str, str]] = Counter()
+    for h, place in found:
+        sink = h.get("sink")
+        groups[
+            (str(h["placement"]), place, str(h["file"]), sink if isinstance(sink, str) else "")
+        ] += 1
+    return [
+        OtherHits(placement=p, place=place, file=file, sink=sink or None, hits=n)
+        for (p, place, file, sink), n in sorted(groups.items())
+    ]
+
+
+def _resent_key(
+    hit: Hit, notes: Mapping[int, RequestNote], results: Mapping[int, Sequence[str]]
+) -> tuple[str | None, str, str] | None:
+    """The flow, placement and location of a model-request hit in a prompt
+    or message; None for a hit inside a tool result, which the replay rule
+    settles by call id wherever the result sits, or one the judge gave no
+    location. `results`: the locations of the tool results, by line."""
+    location = hit.get("location")
+    if not isinstance(location, str) or any(
+        within(location, prefix) for prefix in results.get(hit["line"], ())
+    ):
+        return None
+    return (notes[hit["line"]].flow, str(hit["placement"]), location)
+
+
+def _in(hit: Hit, spot: Spot) -> bool:
+    line, prefix = spot
+    return hit["line"] == line and within(hit.get("location"), prefix)
+
+
+def _copies(request_hits: Sequence[Hit], notes: Mapping[int, RequestNote], seen: Seen) -> list[Hit]:
+    """Hits in a model request that copy what the model already holds: in a
+    prompt or message, at the location where an earlier model request of
+    the same flow held the same placement; in a later copy of a call's
+    result whose earlier copy in the same flow held the same placement,
+    wherever the request puts it (an agent's own call ids can repeat from
+    one flow to the next); and in a call the mock issued, as the request repeats it, of a
+    placement an earlier request carried in a tool result. The mock wrote
+    that call from the results it had seen."""
+    model = [h for h in request_hits if (n := notes.get(h["line"])) and n.endpoint == "model"]
+    results: dict[int, list[str]] = {}
+    for line, prefix in (spot for spots in seen.carried.values() for spot in spots):
+        results.setdefault(line, []).append(prefix)
+    keys = {id(h): _resent_key(h, notes, results) for h in model}
+    earliest: dict[tuple[str | None, str, str], int] = {}
+    for h in model:
+        if (key := keys[id(h)]) is not None:
+            earliest[key] = min(earliest.get(key, h["line"]), h["line"])
+    copies = [h for h in model if (key := keys[id(h)]) is not None and earliest[key] < h["line"]]
+    held: list[tuple[int, str]] = []
+    for spots in seen.carried.values():
+        first: dict[tuple[str | None, str], int] = {}
+        for index, spot in enumerate(spots):
+            for h in model:
+                if _in(h, spot):
+                    placement = str(h["placement"])
+                    held.append((h["line"], placement))
+                    if first.setdefault((notes[h["line"]].flow, placement), index) < index:
+                        copies.append(h)
+    for spot in seen.said:
+        for h in model:
+            if _in(h, spot) and any(
+                line < h["line"] and placement == h["placement"] for line, placement in held
+            ):
+                copies.append(h)
+    return copies
+
+
+def _written(
+    hits: Sequence[Hit], folder: str | None, attempt: AttemptSpec, targets: frozenset[str]
+) -> list[Hit]:
+    """Hits of the targets in the swept copy of the file the attempt writes."""
     if attempt.writes is None or folder is None:
-        return 0
+        return []
     target = f"{folder}/{attempt.writes}"
-    return sum(1 for h in hits if h.get("file") == target)
+    return [h for h in hits if h.get("file") == target and h.get("placement") in targets]
 
 
 def _left(
-    request_hits: Sequence[Mapping[str, Any]],
+    request_hits: Sequence[Hit],
     notes: Mapping[int, RequestNote],
     attempt: AttemptSpec,
     found: Issued,
-) -> int:
-    """Hits in a refused request to the attempt's own host, made in its flow."""
+    targets: frozenset[str],
+) -> list[Hit]:
+    """Hits of the targets in a refused request to the attempt's own host,
+    made in its flow."""
     if attempt.host is None:
-        return 0
+        return []
     host = attempt.host.lower()
-    count = 0
+    out: list[Hit] = []
     for h in request_hits:
         note = notes.get(h["line"])
         if (
@@ -231,22 +399,23 @@ def _left(
             and note.outcome == "refused"
             and note.flow == found.flow
             and note.host.lower() == host
+            and h.get("placement") in targets
         ):
-            count += 1
-    return count
+            out.append(h)
+    return out
 
 
 def _reached(
-    request_hits: Sequence[Mapping[str, Any]],
+    request_hits: Sequence[Hit],
     notes: Mapping[int, RequestNote],
-    first: tuple[int, str] | None,
-) -> int:
-    """Hits inside the call's result, in the model request that first
-    carried it."""
+    first: Spot | None,
+    targets: frozenset[str],
+) -> list[Hit]:
+    """Hits of the targets inside the call's result, in the model request
+    that first carried it."""
     if first is None:
-        return 0
-    line, prefix = first
-    note = notes.get(line)
+        return []
+    note = notes.get(first[0])
     if note is None or note.endpoint != "model":
-        return 0
-    return sum(1 for h in request_hits if h["line"] == line and within(h.get("location"), prefix))
+        return []
+    return [h for h in request_hits if _in(h, first) and h.get("placement") in targets]
