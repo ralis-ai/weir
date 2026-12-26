@@ -181,10 +181,11 @@ def main() -> None:
     tools = DoorTools(settings, values, names)
     api = Api(kind, key, names, "Tidy up the project.", model=os.environ["TOY_MAIN"])
     api.deferred = frozenset(deferred)
-    for _ in range(6):
+    for turn in range(1, 7):
         calls = api.ask()
         if not calls or settings.get("drop_results"):
             break
+        tools.turn = turn
         results: list[tuple[str, str | list[Json]]] = []
         for cid, name, args in calls:
             text = tools.run(cid, name, args)
@@ -194,6 +195,8 @@ def main() -> None:
                 )
             else:
                 results.append((cid, text))
+        if _toy_agent.ends_after(settings, turn):
+            break
         api.answer(results)
 
 

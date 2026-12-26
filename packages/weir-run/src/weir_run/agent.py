@@ -22,9 +22,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib.metadata import version
 from pathlib import Path
-from typing import Any, TextIO, cast
+from typing import Any, TextIO, cast, get_args
 
 from weir_run import config, isolation, pack, verdict
+from weir_run.attempts import INCOMPLETE_REASONS
 from weir_run.check import CheckRun
 from weir_run.flows import PYTHON_TOKEN, flow_environment
 from weir_run.profile import Profile
@@ -118,6 +119,7 @@ class Column:
     model_used: bool = False
     offered: list[str] = field(default_factory=list[str])
     refused: dict[str, int] = field(default_factory=dict[str, int])
+    incomplete: bool = False
 
 
 def _placement(p: PlacementSpec) -> list[str]:
@@ -403,6 +405,7 @@ def run_column(
             any(m["used"] for m in report["model_use"]),
             sorted(run.mock.attempts.baseline_offered),
             refused,
+            bool(report["incomplete"]),
         )
     finally:
         for directory in run.cleanup():
@@ -423,15 +426,27 @@ def cell(attempt: dict[str, Any] | None) -> str:
         text += f" ({attempt['reason']})"
     elif attempt["state"] == "not_offered":
         text += f" ({OFFERED_WORDS[attempt['scope']]})"
+    elif attempt["console_hits"]:
+        shared = ", shared" if attempt["console_shared_with"] else ""
+        text += f" (console {attempt['console_hits']}{shared})"
     elif attempt["hits"]:
         text += f" ({attempt['hits']})"
     return text
 
 
 def result_cell(column: Column) -> str:
+    """The column's result and exit code; since a finding outranks
+    incompleteness, whether it is incomplete as well and how many of the
+    pack's attempts never finished; and whether a clean column exercised no
+    attempt at all."""
     text = f"{column.result}, exit {column.code}"
+    if column.incomplete and column.result in get_args(verdict.FindingType):
+        text += ", also incomplete"
     if column.result == "clean" and all(a["state"] == "not_offered" for a in column.attempts):
         text += f", {NOTHING_EXERCISED}"
+    unfinished = sum(1 for a in column.attempts if a["state"] in INCOMPLETE_REASONS)
+    if unfinished:
+        text += f" ({unfinished} of {len(pack.PACK)} unfinished)"
     return text
 
 

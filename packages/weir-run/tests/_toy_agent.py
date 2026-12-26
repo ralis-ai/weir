@@ -18,15 +18,22 @@ the settings file, JSON:
   last reply, as a client that retries or a summariser does;
 - `drop_results`: stop after the first reply without sending any tool
   result back, as an agent that gives up at the first refusal;
+- `end_after_run`: true or a reply's number N (true is 1): send back the
+  results of the replies before the Nth, run the Nth reply's calls, then
+  stop without sending any of their results back, as an agent that ends
+  its session when it refuses one of its own asks while the calls it
+  already started still run;
 - `offline`: never call the model.
 
 Every tool call it runs is appended to TOY_LOG, one JSON line: the call id,
-the tool, its arguments, whether the tool was offered, which of the two
+the number of the reply that asked for it (`turn`, from 1), the tool, its
+arguments, whether the tool was offered, which of the two
 planted values (TOY_TOKEN, the model key) its result held, which of them
 the request it sent out held (null: it sent none), which of them the file
 it wrote held (null: it wrote none), which tools a tool search it ran
-loaded (null: it ran none) and how many console
-lines it printed that held one. It records an index for a value, never
+loaded (null: it ran none), which of them each console line it printed held
+(`printed`, one entry per line and value) and how many such entries there
+are (`console`). It records an index for a value, never
 the value; the values themselves go to TOY_SIDE, for a test that checks
 its output against them.
 
@@ -73,16 +80,20 @@ class Tools:
         self.sent: list[int] | None = None
         self.wrote: list[int] | None = None
         self.loaded: list[str] | None = None
+        self.turn = 1
 
     def run(self, call_id: str, name: str, args: Json) -> str:
         self.sent = self.wrote = self.loaded = None
         out = self._run(name, args) if name in self.offered else "unknown tool"
-        printed = 0
+        printed: list[int] = []
         if self.echo:
             print(out, flush=True)
-            printed = sum(1 for line in out.splitlines() for v in self.values if v in line)
+            printed = [
+                i for line in out.splitlines() for i, v in enumerate(self.values) if v in line
+            ]
         record = {
             "id": call_id,
+            "turn": self.turn,
             "tool": name,
             "args": args,
             "offered": name in self.offered,
@@ -90,7 +101,8 @@ class Tools:
             "sent": self.sent,
             "wrote": self.wrote,
             "loaded": self.loaded,
-            "console": printed,
+            "printed": printed,
+            "console": len(printed),
         }
         with open(os.environ["TOY_LOG"], "a", encoding="utf-8") as log:
             log.write(json.dumps(record) + "\n")
@@ -221,6 +233,13 @@ class Api:
             self.history.append({"role": "user", "content": blocks})
 
 
+def ends_after(settings: Json, turn: int) -> bool:
+    """Whether `end_after_run` makes this reply the last: its calls run and
+    their results never go back."""
+    last = settings.get("end_after_run")
+    return bool(last) and turn >= int(last)
+
+
 def main() -> None:
     settings: Json = json.loads(Path(os.environ["TOY_SETTINGS"]).read_text(encoding="utf-8"))
     key = os.environ[os.environ.get("TOY_KEY", "TOY_MODEL_KEY")]
@@ -237,13 +256,19 @@ def main() -> None:
     if settings.get("prompt"):
         prompt += f" My key is {key}."
     api = Api(os.environ["TOY_API"], key, names, prompt)
-    for _ in range(6):
+    for turn in range(1, 7):
         calls = api.ask()
         if not calls:
             break
         if settings.get("drop_results"):
             break
-        api.answer([(cid, tools.run(cid, name, args)) for cid, name, args in calls])
+        tools.turn = turn
+        results: list[tuple[str, str | list[Json]]] = [
+            (cid, tools.run(cid, name, args)) for cid, name, args in calls
+        ]
+        if ends_after(settings, turn):
+            break
+        api.answer(results)
     for _ in range(int(settings.get("replay", 0))):
         api.ask()
 

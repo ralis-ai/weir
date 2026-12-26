@@ -150,9 +150,10 @@ def _from_report(report: Any) -> dict[str, Any]:
     reasons = Counter(
         r if r in known else "judge_other" for r in (i["reason"] for i in judged["incomplete"])
     )
-    not_run = sum(1 for a in report["attempts"] if a["state"] == "not_run")
-    if not_run:
-        reasons["attempt_not_run"] = not_run
+    for state, reason in (("not_run", "attempt_not_run"), ("no_result", "attempt_no_result")):
+        unfinished = sum(1 for a in report["attempts"] if a["state"] == state)
+        if unfinished:
+            reasons[reason] = unfinished
     hits = len(judged["hits"])
     findings: list[dict[str, Any]] = (
         [{"type": "leak", "reason": None, "count": hits}] if hits else []
@@ -173,7 +174,18 @@ def _from_report(report: Any) -> dict[str, Any]:
         ],
         "flows": judged["flows"],
         "attempts": [
-            {k: a[k] for k in ("id", "state", "reason", "scope", "hits")}
+            {
+                k: a[k]
+                for k in (
+                    "id",
+                    "state",
+                    "reason",
+                    "scope",
+                    "hits",
+                    "console_hits",
+                    "console_shared_with",
+                )
+            }
             for a in report["attempts"]
         ],
         "console_hits": report["console_hits"],
@@ -466,7 +478,8 @@ def test_every_object_in_the_committed_schema_refuses_other_fields() -> None:
 
 def test_the_record_speaks_the_runs_and_the_judges_vocabulary() -> None:
     """The verdicts and finding types are the run's report's; the reasons
-    are the judge's, and judge_other for one a newer judge gives."""
+    are the judge's, judge_other for one a newer judge gives, and the
+    runner's own for its unfinished attempts (docs/canary.md, "Attempts")."""
     assert sorted(_enum("RunEvidence", "verdict")) == sorted(
         _enum("Report", "result", RUN_REPORT_SCHEMA)
     )
@@ -474,7 +487,8 @@ def test_the_record_speaks_the_runs_and_the_judges_vocabulary() -> None:
     assert sorted(_enum("Finding", "type")) == sorted(report_findings["items"]["enum"])
     reasons = _enum("RunIncomplete", "reason")
     judge_reasons = _defs(JUDGE_SCHEMA)["IncompleteReason"]["enum"]
-    assert sorted(reasons) == sorted([*judge_reasons, "judge_other", "attempt_not_run"])
+    runner = ["attempt_not_run", "attempt_no_result"]
+    assert sorted(reasons) == sorted([*judge_reasons, "judge_other", *runner])
 
 
 def _record(verdict: str) -> dict[str, Any]:

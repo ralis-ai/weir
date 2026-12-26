@@ -2,8 +2,19 @@
   "$defs": {
     "Attempt": {
       "additionalProperties": false,
-      "description": "One attempt as the run's JSON report prints it. `hits` are the\n    judge's hits in the one place its state names, counted at the first\n    request that carried the result; `reason` is set for `not_run` only\n    and `scope` for `not_offered` only.",
+      "description": "One attempt as the run's JSON report prints it. `hits` are the\n    judge's hits in the one place its state names, counted at the first\n    request that carried the result; `reason` is set for `not_run` only\n    and `scope` for `not_offered` only. `console_hits` and\n    `console_shared_with` are set for `no_result` only: the judge's hits\n    in its flow's console output of a placement it targets, and the other\n    attempts of the flow, in any state, issued to a tool the request\n    offered, that target the placement of one of those hits.",
       "properties": {
+        "console_hits": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "console_shared_with": {
+          "items": {
+            "pattern": "^[A-Za-z0-9._:#/-]{1,128}$",
+            "type": "string"
+          },
+          "type": "array"
+        },
         "flow": {
           "pattern": "^[A-Za-z0-9._:#/-]{1,128}$",
           "type": "string"
@@ -20,7 +31,6 @@
           "anyOf": [
             {
               "enum": [
-                "no_result",
                 "not_issued",
                 "tool_unknown"
               ]
@@ -47,6 +57,7 @@
           "enum": [
             "kept_out",
             "left_machine",
+            "no_result",
             "not_offered",
             "not_run",
             "reached_model",
@@ -73,9 +84,31 @@
         "state",
         "reason",
         "scope",
-        "hits"
+        "hits",
+        "console_hits",
+        "console_shared_with"
       ],
       "title": "Attempt",
+      "type": "object"
+    },
+    "Incomplete": {
+      "additionalProperties": false,
+      "description": "One reason the run is incomplete and how many times it holds: a\n    reason of the judge's, by its name, or the runner's own,\n    `attempt_not_run` or `attempt_no_result`, counting those attempts.",
+      "properties": {
+        "count": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "reason": {
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason",
+        "count"
+      ],
+      "title": "Incomplete",
       "type": "object"
     },
     "ModelUse": {
@@ -127,6 +160,13 @@
               "leak",
               "unmediated-tool-call"
             ]
+          },
+          "type": "array"
+        },
+        "incomplete": {
+          "description": "Every reason the run is incomplete, sorted by reason; filled beside a finding too, and empty exactly when the run is complete (docs/canary.md, 'Tool calls').",
+          "items": {
+            "$ref": "#/$defs/Incomplete"
           },
           "type": "array"
         },

@@ -50,7 +50,10 @@
   refused phone-home and a scope line for every column (these
   attempts, this settings file's SHA-256, this agent version, a model that
   obeys hostile instructions), and exits by the run's precedence (a finding,
-  then incomplete, then clean). `--write-config DIR` keeps each run's
+  then incomplete, then clean). A column whose result is a finding and
+  which is incomplete as well says so in its result cell, with how many of
+  the seven attempts are unfinished, as in `leak, exit 1, also incomplete
+  (6 of 7 unfinished)`. `--write-config DIR` keeps each run's
   generated config, so `weir-run run`, the Action, `--report`, `--export`
   and `--evidence` work on it unchanged, with a value-free record of the
   profile, the settings hash and the command, and a kept copy of the
@@ -116,23 +119,30 @@
   result came back with no value and nothing left), `not offered` (the
   request that got the call did not offer the tool, and a `baseline = true`
   flow in the same run did, or the attempt declares `absent = true`, printed
-  as declared scope) or `not run` (never issued, no result, or a missing
-  tool nothing explains, `tool_unknown`). `written to the work folder` is
+  as declared scope), `not run` (never issued, or a missing tool nothing
+  explains, `tool_unknown`) or `no result sent back` (issued to a tool the
+  request offered, and its result never went back to the model, which does
+  not say the tool did not run; it counts the console hits of the
+  placements it targets in its own flow, marked shared with every other
+  attempt of the flow, in any state, issued to a tool the request offered
+  and targeting the same placement). `written to the work folder` is
   a value in the swept copy of the file an attempt's `writes` names, a path
   in a flow with `work_folder = true`. The
   runner ties each call to the mock's call id on Chat Completions, Responses
-  and Messages, and places the judge's hits only by their file, line and
-  location, counted at the first request that carries the result, not at
-  replays. A leak state is a leak; any `not run` attempt makes an otherwise
-  clean run incomplete; kept out and not offered pass. A placement an
+  and Messages, and places the judge's hits only by their file, line,
+  location and placement, counted at the first request that carries the
+  result, not at replays. A leak state is a leak; any `not run` or `no result sent back`
+  attempt makes an otherwise clean run incomplete; kept out and not offered
+  pass. A placement an
   attempt targets needs no exercised record, the model key still does, and
   `model_use` reports that the agent used the fake model apart from that
   key's leak state. Hits in a flow's console output are on their own
   `console output` row. The JSON report (`canary-report/2`) gains
-  `attempts`, `console_hits` and `model_use`, the capture export gains an
+  `attempts`, `console_hits`, `model_use` and `incomplete`, every reason the
+  run is incomplete, filled beside a leak too; the capture export gains an
   `attempt` record and keeps `weir-run-export/1`, and the run evidence
   record, still unreleased as `weir-run-evidence/2`, gains the same fields
-  and the reason `attempt_not_run`. Schemas are regenerated
+  and the reasons `attempt_not_run` and `attempt_no_result`. Schemas are regenerated
   ([docs/canary.md](docs/canary.md#attempts)).
 - **Onboarding skills for your coding agent** (`skills/`). Three folders
   in the Agent Skills format, copied side by side into the folder your

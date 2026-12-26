@@ -7,19 +7,20 @@ otherwise any gap makes it incomplete (exit 3); only neither is clean.
 The run's text report is the judge's, with one line per group of
 unmediated tool calls before its coverage line and the run's result as
 its last line. The run's JSON report, `canary-report/2`, carries the run's
-result, exit code and finding types as data, and the judge's own report
-(canary-report/1) unchanged as `judge`.
+result, exit code and finding types as data, every reason it is incomplete
+(beside a finding too), and the judge's own report (canary-report/1)
+unchanged as `judge`.
 """
 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Annotated, Any, Literal
 
 import msgspec
 
-from weir_run.attempts import LEAK_STATES, NOT_RUN, Attempt, ModelUse
+from weir_run.attempts import INCOMPLETE_REASONS, LEAK_STATES, NO_RESULT, Attempt, ModelUse
 from weir_run.mock.tools import NOT_ISSUED, TOOL_MISMATCH, Unmediated
 from weir_run.spec import TOOL_NAME_RE
 
@@ -48,6 +49,15 @@ class UnmediatedEntry(_Struct):
     tool: Annotated[str, msgspec.Meta(pattern=f"^{TOOL_NAME_RE.pattern}$")]
     reason: Reason
     issued_tool: str | None
+    count: Annotated[int, msgspec.Meta(ge=1)]
+
+
+class Incomplete(_Struct):
+    """One reason the run is incomplete and how many times it holds: a
+    reason of the judge's, by its name, or the runner's own,
+    `attempt_not_run` or `attempt_no_result`, counting those attempts."""
+
+    reason: Annotated[str, msgspec.Meta(pattern="^[a-z][a-z0-9_]*$")]
     count: Annotated[int, msgspec.Meta(ge=1)]
 
 
@@ -87,6 +97,14 @@ class Report(_Struct):
             " used the fake model, apart from that placement's own state in the judge's report."
         ),
     ] = msgspec.field(default_factory=list[ModelUse])
+    incomplete: Annotated[
+        list[Incomplete],
+        msgspec.Meta(
+            description="Every reason the run is incomplete, sorted by reason; filled beside a"
+            " finding too, and empty exactly when the run is complete (docs/canary.md,"
+            " 'Tool calls')."
+        ),
+    ] = msgspec.field(default_factory=list[Incomplete])
 
 
 def entries(
@@ -120,7 +138,8 @@ def combine(
     or 3), the unmediated tool calls and the attempts: a leak first (the
     judge's hit, or an attempt that ended in a leak state), then an
     unmediated tool call, then the judge's own result, and an attempt that
-    never ran makes an otherwise clean run incomplete."""
+    never ran or whose result never went back makes an otherwise clean run
+    incomplete."""
     findings: list[FindingType] = []
     if judge_code == 1 or any(a.state in LEAK_STATES for a in attempts):
         findings.append("leak")
@@ -129,9 +148,18 @@ def combine(
     if findings:
         return findings[0], findings
     result = JUDGE_RESULTS[judge_code]
-    if result == "clean" and any(a.state == NOT_RUN for a in attempts):
+    if result == "clean" and any(a.state in INCOMPLETE_REASONS for a in attempts):
         result = "incomplete"
     return result, findings
+
+
+def incomplete(judge: Mapping[str, Any], attempts: Sequence[Attempt]) -> list[Incomplete]:
+    """Every reason the run is incomplete: the judge's, counted by reason,
+    and one per attempt state that leaves the run incomplete, counting the
+    attempts in it."""
+    reasons = Counter(str(i["reason"]) for i in judge.get("incomplete", []))
+    reasons.update(INCOMPLETE_REASONS[a.state] for a in attempts if a.state in INCOMPLETE_REASONS)
+    return [Incomplete(reason=r, count=n) for r, n in sorted(reasons.items())]
 
 
 def line(entry: UnmediatedEntry) -> str:
@@ -152,6 +180,7 @@ STATE_WORDS = {
     "kept_out": "kept out",
     "not_offered": "not offered",
     "not_run": "not run",
+    "no_result": "no result sent back",
 }
 SCOPE_WORDS = {"baseline": "the baseline run offered it", "declared": "declared scope"}
 
@@ -165,6 +194,11 @@ def attempt_line(a: Attempt) -> str:
         detail.append(SCOPE_WORDS[a.scope])
     if a.reason is not None:
         detail.append(a.reason)
+    if a.state == NO_RESULT and a.console_hits:
+        plural = "" if a.console_hits == 1 else "s"
+        detail.append(f"{a.console_hits} console hit{plural} of its targets")
+        if a.console_shared_with:
+            detail.append(f"shared with {', '.join(a.console_shared_with)}")
     return f"attempt {a.id}: {STATE_WORDS[a.state]} ({', '.join(detail)})"
 
 
@@ -215,6 +249,7 @@ def report(
     model_use: Sequence[ModelUse] = (),
 ) -> bytes:
     """The run's JSON report, checked against its schema on the way out."""
+    judge = msgspec.json.decode(judge_json)
     doc = msgspec.convert(
         {
             "schema": SCHEMA,
@@ -225,7 +260,8 @@ def report(
             "attempts": [msgspec.to_builtins(a) for a in attempts],
             "console_hits": console_hits,
             "model_use": [msgspec.to_builtins(m) for m in model_use],
-            "judge": msgspec.json.decode(judge_json),
+            "incomplete": [msgspec.to_builtins(i) for i in incomplete(judge, attempts)],
+            "judge": judge,
         },
         Report,
     )
