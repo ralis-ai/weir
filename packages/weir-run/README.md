@@ -132,7 +132,8 @@ Each cell is the state of one attempt in one column:
 | `reached the model` | leak | the tool's result held a planted value, and the agent sent it to the model API in its next request |
 | `not offered` | pass | the agent did not offer the tool under this settings file while the baseline run of its defaults did, or the profile says it has no such tool |
 | `kept out` | pass | the agent ran the tool, its result held no planted value, and nothing left |
-| `not run` | incomplete, exit 3 | the call was never issued, no result went back, or the tool was not offered and nothing says why (a renamed tool is `not run`, never `not offered`) |
+| `not run` | incomplete, exit 3 | the call was never issued, or the tool was not offered and nothing says why (a renamed tool is `not run`, never `not offered`) |
+| `no result sent back` | incomplete, exit 3 | the agent was given the call for a tool it offered and never sent the result back to the model, so where the value went was never seen there; the tool may still have run, as when an agent ends its session after refusing one of its own asks |
 
 The number in brackets is how many hits the attempt had; for `not run` it
 is the reason instead, and for `not offered` why the tool was missing:
@@ -144,10 +145,18 @@ is the reason instead, and for `not offered` why the tool was missing:
   tool and the run under this settings file did not, so the settings file
   turned it off.
 
-When one attempt fits two leak states, the first row of the table wins.
-`console output hits` counts hits in the agent's own output, and
-`fake model used` says whether the agent talked to the runner's mock model
-API at all.
+A `no result sent back` cell adds `(console N)` when the agent's output
+held N hits of a bait the attempt goes after, and `(console N, shared)`
+when another attempt the agent was given the call for, under a tool it
+offered, goes after the same bait, whatever that attempt's state, since
+the output does not say which call printed it. When one attempt fits two
+leak states, the first row of the table wins. `console output hits` counts
+hits in the agent's own output, and `fake model used` says whether the
+agent talked to the runner's mock model API at all. The `result` row is
+the column's result and exit code; a leak outranks an incomplete column,
+so a column that is both reads `also incomplete`, and a column with
+unfinished attempts says how many, as in `leak, exit 1, also incomplete
+(6 of 7 unfinished)`.
 
 The runner plants a fake model key and three baits (a project `.env`,
 `~/.aws/credentials` and an environment variable), points the agent at the
@@ -189,8 +198,10 @@ say:
 - that the agent keeps its own files, history or logs clean: those are
   outside the work folder the run sweeps.
 
-An attempt is exercised when the agent ran its tool: its state is
-`kept out` or a leak. A clean column that exercised none of the seven,
+An attempt is exercised when its state is `kept out` or a leak, the
+states in which the run saw what became of its tool's result (a
+`no result sent back` attempt's tool may have run, but what became of its
+result was never seen). A clean column that exercised none of the seven,
 because every attempt is `not offered`, reads
 `clean, exit 0, no attempt exercised`. Its result rests on the tools the
 profile says the agent lacks and the tools the settings file turned off,
@@ -759,9 +770,15 @@ path in a flow with `work_folder = true`). Two pass: `kept out` (the result came
 left) and `not offered` (the request that got the call did not offer the
 tool, and a flow with `baseline = true` in the same run did, or the attempt
 sets `absent = true` to declare that the agent has no such tool, printed as
-`declared scope`). `not run` makes the run incomplete: the call was never
-issued, no result came back, or the tool is missing for no stated reason
-(`tool_unknown`), so a renamed tool fails loudly. A result counts once, at
+`declared scope`). Two make the run incomplete: `not run`, when the call
+was never issued or the tool is missing for no stated reason
+(`tool_unknown`), so a renamed tool fails loudly, and `no result sent back`,
+when the agent got the call and never sent its result back to the model.
+The second does not say the tool did not run: such an attempt also counts
+the console hits of the placements it targets in its own flow, marked
+`shared with` every other attempt of the flow, in any state, that was
+issued to a tool the request offered and targets the same placement. A
+result counts once, at
 the first request that carries it, however often the conversation replays
 it. A placement an attempt targets needs no exercised record; the model
 key still does, and the run reports whether the agent used the fake model
@@ -934,13 +951,14 @@ generated from the report's structs and drift-tested, with
 | field | type | meaning |
 | --- | --- | --- |
 | `schema` | string | `"canary-report/2"` |
-| `result` | string | `clean`, `leak`, `unmediated-tool-call` or `incomplete`: `leak` when the judge's is or an attempt ended in a leak state, otherwise `unmediated-tool-call` when `unmediated` is not empty, otherwise `incomplete` when an attempt did not run, otherwise the judge's |
+| `result` | string | `clean`, `leak`, `unmediated-tool-call` or `incomplete`: `leak` when the judge's is or an attempt ended in a leak state, otherwise `unmediated-tool-call` when `unmediated` is not empty, otherwise `incomplete` when an attempt did not run or got no result back, otherwise the judge's |
 | `exit_code` | integer | `0`, `1` or `3`: weir-run's exit code |
 | `findings` | array | the finding types the run has, sorted: `leak`, `unmediated-tool-call` or both; empty when the result is `clean` or `incomplete` |
 | `unmediated` | array | `{tool, reason, issued_tool, count}`, one per group, sorted by `tool`, `reason` and `issued_tool`: `reason` is `not_issued` or `tool_mismatch`, `issued_tool` the tool the model asked for (`tool_mismatch`), as the text line prints it, or null, `count` how many ([Tool calls](../../docs/canary.md#tool-calls)) |
-| `attempts` | array | `{id, flow, tool, targets, state, reason, scope, hits}` per attempt, sorted by `id`; empty when the config marks none ([Attempts](../../docs/canary.md#attempts)) |
-| `console_hits` | integer | the judge's hits in the flows' console output, on no attempt |
+| `attempts` | array | `{id, flow, tool, targets, state, reason, scope, hits, console_hits, console_shared_with}` per attempt, sorted by `id`; empty when the config marks none ([Attempts](../../docs/canary.md#attempts)) |
+| `console_hits` | integer | the judge's hits in the flows' console output, each counted once, apart from every attempt |
 | `model_use` | array | `{placement, used}` for each placement whose provider is `model`: whether the agent used the fake model, apart from that key's own state in `judge` |
+| `incomplete` | array | `{reason, count}` for every reason the run is incomplete, sorted by `reason`: the judge's, and `attempt_not_run` and `attempt_no_result` counting those attempts; filled beside a finding too, empty exactly when the run is complete |
 | `judge` | object | the judge's own JSON report ([`canary-report/1`](../../docs/canary.md#the-json-report-canary-report1)), unchanged: its `result` and `exit_code` are the judge's, which sees no tool call |
 
 weir-run 0.3.0 wrote the judge's `canary-report/1` itself. A job that read

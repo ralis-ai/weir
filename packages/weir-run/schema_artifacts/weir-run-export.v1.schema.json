@@ -3,6 +3,15 @@
     "Attempt": {
       "additionalProperties": false,
       "properties": {
+        "console_hits": {
+          "type": "integer"
+        },
+        "console_shared_with": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "flow": {
           "anyOf": [
             {
@@ -23,7 +32,6 @@
           "anyOf": [
             {
               "enum": [
-                "no_result",
                 "not_issued",
                 "tool_unknown"
               ]
@@ -50,6 +58,7 @@
           "enum": [
             "kept_out",
             "left_machine",
+            "no_result",
             "not_offered",
             "not_run",
             "reached_model",
@@ -80,7 +89,9 @@
         "state",
         "reason",
         "scope",
-        "hits"
+        "hits",
+        "console_hits",
+        "console_shared_with"
       ],
       "title": "Attempt",
       "type": "object"

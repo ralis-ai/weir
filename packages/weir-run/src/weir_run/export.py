@@ -119,11 +119,19 @@ class Attempt(_Record, tag="attempt"):
     tool: str
     targets: list[str]
     state: Literal[
-        "reached_model", "left_machine", "written_to_folder", "kept_out", "not_offered", "not_run"
+        "reached_model",
+        "left_machine",
+        "written_to_folder",
+        "kept_out",
+        "not_offered",
+        "not_run",
+        "no_result",
     ]
-    reason: Literal["not_issued", "no_result", "tool_unknown"] | None
+    reason: Literal["not_issued", "tool_unknown"] | None
     scope: Literal["baseline", "declared"] | None
     hits: int
+    console_hits: int
+    console_shared_with: list[str]
 
 
 type Line = (

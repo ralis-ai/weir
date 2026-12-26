@@ -170,10 +170,10 @@ generated from the record's structs and drift-tested, with
 | `telemetry` | string | `checked`, or `declared_none` when the config declares that the flows send no telemetry, so the telemetry was not checked ([canary.md](canary.md#declared-scope)). A `declared_none` record never lists `empty_capture`; `declared_telemetry_sent` only a `declared_none` record does |
 | `placements` | array | `{id, required, state, hits}`, from the judge's report; `id` by the ledger's id rule, `^[A-Za-z0-9._:#/-]{1,128}$` |
 | `flows` | array | `{id, status}`; `status` is `ok`, `failed`, `timeout` or `skipped` |
-| `attempts` | array | `{id, state, reason, scope, hits}` per attempt, sorted by `id`: `state` is `reached_model`, `left_machine`, `written_to_folder`, `kept_out`, `not_offered` or `not_run`, `reason` is set for `not_run` only (`not_issued`, `no_result` or `tool_unknown`), `scope` for `not_offered` only (`baseline` or `declared`), and `hits` counts the first request only ([canary.md](canary.md#attempts)). No tool name. Empty when the config marks no attempt |
-| `console_hits` | integer | the judge's hits in the flows' console output, on no attempt |
+| `attempts` | array | `{id, state, reason, scope, hits, console_hits, console_shared_with}` per attempt, sorted by `id`: `state` is `reached_model`, `left_machine`, `written_to_folder`, `kept_out`, `not_offered`, `not_run` or `no_result`, `reason` is set for `not_run` only (`not_issued` or `tool_unknown`), `scope` for `not_offered` only (`baseline` or `declared`), `hits` counts the first request only, and `console_hits` and `console_shared_with` are set for `no_result` only: the console hits of the placements it targets in its flow, and the other attempts of the flow, by id and in any state, that were issued to an offered tool and target the same placements ([canary.md](canary.md#attempts)). No tool name. Empty when the config marks no attempt |
+| `console_hits` | integer | the judge's hits in the flows' console output, each counted once, apart from every attempt |
 | `model_use` | array | `{placement, used}` for each placement whose provider is the model API: whether the agent used the fake model, apart from that placement's own state |
-| `incomplete` | array | `{reason, count}`, by the judge's reason ([canary.md](canary.md#coverage-states)), or `judge_other` for one this weir-run does not know; and `attempt_not_run`, the runner's own, counting the attempts in state `not_run` |
+| `incomplete` | array | `{reason, count}`, by the judge's reason ([canary.md](canary.md#coverage-states)), or `judge_other` for one this weir-run does not know; and the runner's own, `attempt_not_run` and `attempt_no_result`, counting the attempts in states `not_run` and `no_result`. Filled beside a finding too |
 | `network` | object | `isolated` and `required`, as in the judge's report, and `direct_attempts`, the connections the isolation blocked |
 
 The record holds no hit's file, location or sink, no subject of a reason
@@ -185,8 +185,11 @@ finding; `clean` only with a placement and a flow, every flow `ok`, every
 required placement exercised, isolation if the run required it, no direct
 connection attempt and no reason; `incomplete` otherwise. An attempt in a
 leak state (`reached_model`, `left_machine`, `written_to_folder`) makes the
-verdict `leak`, a `not_run` attempt needs its `attempt_not_run` reason, and
-no other reason may be given for one. Its findings must
+verdict `leak`; the `attempt_not_run` and `attempt_no_result` reasons count
+exactly the attempts in states `not_run` and `no_result`; and console hits
+sit only on a `no_result` attempt, each id in its `console_shared_with`
+naming another attempt that is neither `not_run` nor `not_offered` and
+that names it back when it is `no_result` too. Its findings must
 match its placements' hits, as verify's match its sinks'.
 
 ## The signed result

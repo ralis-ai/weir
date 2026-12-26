@@ -313,11 +313,12 @@ class CheckRun:
         if as_json is None or as_json.code not in verdict.JUDGE_RESULTS:
             return attempt_states.Resolved([], 0)
         hits = json.loads(as_json.stdout)["hits"]
-        console = frozenset(
-            f"{attempt_states.SWEPT_DIR}/{path.name}"
+        console = {
+            o.id: frozenset(
+                f"{attempt_states.SWEPT_DIR}/{path.name}" for path in (o.stdout, o.stderr)
+            )
             for o in self.outcomes
-            for path in (o.stdout, o.stderr)
-        )
+        }
         work_dirs = {
             o.id: f"{attempt_states.SWEPT_DIR}/{self.capture.work_dir(i, o.id).name}"
             for i, o in enumerate(self.outcomes, 1)
