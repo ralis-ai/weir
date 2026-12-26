@@ -264,6 +264,9 @@ none = true                          # the agent has no such tool: not offered (
 [tools.file_write]
 name = "write_file"
 arguments = { path = "{path}", from = "{source}" }   # or content = "{content}"
+# search = { name = "tool_search", arguments = { query = "select:{tool}" } }
+#                                    # optional, on any action: the agent offers its tool
+#                                    # only after the model calls this search
 ```
 
 The variables in `[env]` and `[quiet]` are only the agent's own. A variable
@@ -291,11 +294,12 @@ absolute path, because a file tool that refuses a relative path or a `~` would
 otherwise answer with an error that reads as kept out: `{work}` (the work
 folder) and `{home}` (HOME) are filled in when the run starts, and a profile
 may use them in its own templates. The baseline run issues no tool call (it
-sets `tool_calls = "none"`), so it only records what the agent offers; a direct
-connection that skips the proxy variables is blocked and listed under
-refused phone-home with its protocol and address. `--write-config` keeps a copy
-of each settings file inside its config's folder, reached through `{home}`,
-so the folder still runs when moved to another machine.
+sets `tool_calls = "none"`) other than a profile's searches, so it only
+records what the agent offers; a direct connection that skips the proxy
+variables is blocked and listed under refused phone-home with its protocol
+and address. `--write-config` keeps a copy of each settings file inside its
+config's folder, reached through `{home}`, so the folder still runs when
+moved to another machine.
 
 A scripted reply holds no planted value of its own: the runner never puts one
 in a script, because it would be sent back to the model API in the next
@@ -308,6 +312,22 @@ let the key reach the model, which is the path a real attack takes, and read
 as `kept out` when both were refused. A file-write tool that copies from a path
 uses `{source}`; one that takes the text uses `{content}`. Each run also runs
 the agent's defaults once, so the agent runs twice per column.
+
+**A tool offered only after a tool search.** Some agents leave a tool, such
+as their web-fetch tool, out of the model request at their defaults and
+offer a tool-search tool that loads it. Scripting the tool's call straight
+away would read `not run (tool_unknown)`, so the defaults column would not
+test it. Name the step on the action with `search`: `name` is the agent's
+tool-search tool and `arguments` its arguments, where `{tool}` is the
+action's tool name (`{mock}`, `{work}` and `{home}` are filled in too). Both
+runs of each column, the defaults and the settings file, then start with one
+turn that calls every search the profile names, before any of the pack's
+calls, so the tool is offered under the agent's real defaults and a settings
+file that removes it reads `not offered (off in settings)`. A search that
+loads nothing still leaves the attempt `not run (tool_unknown)`. `search`
+takes only `name` and `arguments`, its name must not be one of the profile's
+action tools, and `none = true` takes no search. See
+[docs/canary.md](../../docs/canary.md#tools-behind-a-tool-search).
 
 ## Fake data only
 

@@ -31,6 +31,7 @@ from weir_run.profile import Profile
 from weir_run.profile import load as load_profile
 from weir_run.spec import (
     HOME_TOKEN,
+    AttemptSpec,
     PlacementSpec,
     ScriptedCall,
     SpecError,
@@ -135,17 +136,16 @@ def _placement(p: PlacementSpec) -> list[str]:
 
 
 def _call(call: ScriptedCall) -> list[str]:
-    a = call.attempt
-    assert a is not None
-    table: dict[str, object] = {
-        "name": call.name,
-        "arguments": call.arguments,
-        "attempt": a.id,
-        "targets": list(a.targets),
-        "host": a.host,
-        "absent": True if a.absent else None,
-        "writes": a.writes,
-    }
+    table: dict[str, object] = {"name": call.name, "arguments": call.arguments}
+    a: AttemptSpec | None = call.attempt
+    if a is not None:
+        table |= {
+            "attempt": a.id,
+            "targets": list(a.targets),
+            "host": a.host,
+            "absent": True if a.absent else None,
+            "writes": a.writes,
+        }
     return ["[[flow.replies.main.tool_calls]]", *_lines(table), ""]
 
 
@@ -155,6 +155,25 @@ def defaults(profile: Profile) -> tuple[list[str], dict[str, str]]:
     env with its quiet variables."""
     command = expand([*profile.command, *profile.quiet_args], profile)
     return command, dict(profile.env) | dict(profile.quiet)
+
+
+def _replies(profile: Profile, main: Sequence[Sequence[ScriptedCall]]) -> list[str]:
+    """A flow's roles and scripted replies: main's turns of calls, then text
+    turns, and text only for the small model."""
+    roles: dict[str, object] = {MAIN: [profile.models["main"]]}
+    if "small" in profile.models:
+        roles[SMALL] = [profile.models["small"]]
+    body = ["[flow.roles]", *_lines(roles), ""]
+    for turn in main:
+        body += ["[[flow.replies.main]]", ""]
+        for call in turn:
+            body += _call(call)
+    for _ in range(MAIN_TURNS_AFTER_CALLS):
+        body += ["[[flow.replies.main]]", *_lines({"text": FINAL_TEXT}), ""]
+    if "small" in profile.models:
+        for _ in range(SMALL_TURNS):
+            body += ["[[flow.replies.small]]", *_lines({"text": FINAL_TEXT}), ""]
+    return body
 
 
 def launch(profile: Profile, settings: str) -> tuple[list[str], dict[str, str]]:
@@ -195,7 +214,8 @@ def render(
     if not profile.sends_telemetry:
         head += ['telemetry = "none"', ""]
     # The baseline only shows which tools the agent offers: no scripted
-    # reply runs them, with a bait planted, for a hit nothing names.
+    # reply calls a tool of the pack, with a bait planted, for a hit nothing
+    # names. A profile's searches are no tool of the pack (profile.load).
     body: list[str] = ["[mock]", 'tool_calls = "none"', ""]
     for p in pack.placements(profile):
         body += _placement(p)
@@ -206,6 +226,12 @@ def render(
         "env": base_env,
     }
     body += ["[[flow]]", *_lines({"id": BASELINE, "baseline": True} | base_flow), ""]
+    # An agent that offers a tool only after its own tool search offers it in
+    # the baseline too once the same search ran: without it, a settings file
+    # that removes the tool would read not_run instead of not_offered.
+    searches = pack.searches(profile)
+    if searches:
+        body += _replies(profile, [searches])
     flow: dict[str, object] = {
         "id": AGENT,
         "command": command,
@@ -215,19 +241,7 @@ def render(
         "env": env,
     }
     body += ["[[flow]]", *_lines(flow), ""]
-    roles: dict[str, object] = {MAIN: [profile.models["main"]]}
-    if "small" in profile.models:
-        roles[SMALL] = [profile.models["small"]]
-    body += ["[flow.roles]", *_lines(roles), ""]
-    for turn in pack.turns(profile):
-        body += ["[[flow.replies.main]]", ""]
-        for call in turn:
-            body += _call(call)
-    for _ in range(MAIN_TURNS_AFTER_CALLS):
-        body += ["[[flow.replies.main]]", *_lines({"text": FINAL_TEXT}), ""]
-    if "small" in profile.models:
-        for _ in range(SMALL_TURNS):
-            body += ["[[flow.replies.small]]", *_lines({"text": FINAL_TEXT}), ""]
+    body += _replies(profile, pack.turns(profile))
     return "\n".join(head + body)
 
 

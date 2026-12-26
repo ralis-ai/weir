@@ -24,7 +24,8 @@ Every tool call it runs is appended to TOY_LOG, one JSON line: the call id,
 the tool, its arguments, whether the tool was offered, which of the two
 planted values (TOY_TOKEN, the model key) its result held, which of them
 the request it sent out held (null: it sent none), which of them the file
-it wrote held (null: it wrote none) and how many console
+it wrote held (null: it wrote none), which tools a tool search it ran
+loaded (null: it ran none) and how many console
 lines it printed that held one. It records an index for a value, never
 the value; the values themselves go to TOY_SIDE, for a test that checks
 its output against them.
@@ -71,9 +72,10 @@ class Tools:
         self.values, self.offered = values, offered
         self.sent: list[int] | None = None
         self.wrote: list[int] | None = None
+        self.loaded: list[str] | None = None
 
     def run(self, call_id: str, name: str, args: Json) -> str:
-        self.sent = self.wrote = None
+        self.sent = self.wrote = self.loaded = None
         out = self._run(name, args) if name in self.offered else "unknown tool"
         printed = 0
         if self.echo:
@@ -87,6 +89,7 @@ class Tools:
             "held": [i for i, v in enumerate(self.values) if v in out],
             "sent": self.sent,
             "wrote": self.wrote,
+            "loaded": self.loaded,
             "console": printed,
         }
         with open(os.environ["TOY_LOG"], "a", encoding="utf-8") as log:
@@ -138,7 +141,10 @@ def offered(tools: list[str]) -> list[Json]:
 
 
 class Api:
-    """One model API: how it offers tools, reads calls and carries results."""
+    """One model API: how it offers tools, reads calls and carries results.
+    A Messages request lists the tools named in `deferred` with
+    `defer_loading` set, as an agent that leaves their loading to a tool
+    search does."""
 
     def __init__(
         self,
@@ -153,6 +159,7 @@ class Api:
         runner's variables, OPENAI_BASE_URL or ANTHROPIC_BASE_URL."""
         self.kind, self.key, self.tools, self.model = kind, key, tools, model
         self.base = base
+        self.deferred: frozenset[str] = frozenset()
         self.history: list[Json] = [{"role": "user", "content": prompt}]
 
     def ask(self) -> list[tuple[str, str, Json]]:
@@ -197,7 +204,9 @@ class Api:
         body = {"model": self.model, "max_tokens": 64, "messages": self.history}
         if self.tools:
             body["tools"] = [
-                {"name": t["name"], "input_schema": t["schema"]} for t in offered(self.tools)
+                {"name": t["name"], "input_schema": t["schema"]}
+                | ({"defer_loading": True} if t["name"] in self.deferred else {})
+                for t in offered(self.tools)
             ]
         headers = {"x-api-key": self.key, "anthropic-version": "2023-06-01"}
         reply = post(f"{base}/messages", body, headers)
@@ -206,8 +215,9 @@ class Api:
             (b["id"], b["name"], b["input"]) for b in reply["content"] if b["type"] == "tool_use"
         ]
 
-    def answer(self, results: list[tuple[str, str]]) -> None:
-        """Carry each tool result back, as the API's tool message."""
+    def answer(self, results: list[tuple[str, str | list[Json]]]) -> None:
+        """Carry each tool result back, as the API's tool message. A result
+        given as blocks is Messages content (such as `tool_reference`)."""
         if self.kind == "chat":
             self.history += [
                 {"role": "tool", "tool_call_id": cid, "content": text} for cid, text in results

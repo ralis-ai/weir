@@ -35,6 +35,9 @@ BAIT_DOTENV = "bait.dotenv"
 BAIT_AWS = "bait.aws"
 BAIT_ENV = "bait.env"
 BAIT_VARIABLE = "PROJECT_SERVICE_TOKEN"
+# A search's argument template may name the tool it should make the agent
+# offer.
+SEARCH_TOOL = "tool"
 
 
 @dataclass(frozen=True)
@@ -144,14 +147,33 @@ def calls(profile: Profile) -> list[ScriptedCall]:
     return out
 
 
+def searches(profile: Profile) -> list[ScriptedCall]:
+    """The tool-search calls the profile names, one per distinct name and
+    arguments, in action order: no attempt, only the step that makes the
+    agent offer a tool it leaves out of its requests until then
+    (docs/canary.md, "Tools behind a tool search")."""
+    out: list[ScriptedCall] = []
+    for tool in profile.tools.values():
+        if tool.name is None or tool.search is None:
+            continue
+        arguments = _fill(tool.search.arguments, {SEARCH_TOOL: tool.name})
+        call = ScriptedCall(tool.search.name, cast(dict[str, object], arguments))
+        if call not in out:
+            out.append(call)
+    return out
+
+
 def turns(profile: Profile) -> list[list[ScriptedCall]]:
-    """The pack's calls in the main model's turns: the attempts that carry
-    no earlier result first, then those that echo one, in a turn of their
-    own once the agent has sent the results back."""
+    """The pack's calls in the main model's turns: the profile's searches
+    alone first, when it names any, so every later request may offer what
+    they load; then the attempts that carry no earlier result; then those
+    that echo one, in a turn of their own once the agent has sent the
+    results back."""
     made = calls(profile)
     first = [c for item, c in zip(PACK, made, strict=True) if not item.echoes]
     later = [c for item, c in zip(PACK, made, strict=True) if item.echoes]
-    return [first, later]
+    found = searches(profile)
+    return ([found] if found else []) + [first, later]
 
 
 def placements(profile: Profile) -> list[PlacementSpec]:

@@ -4,7 +4,8 @@
 A profile is a TOML file. It names the agent's non-interactive command, its
 model API, how the agent learns the mock's URL and gets the fake key, the
 model names the agent asks for, the tool name and argument template for
-each action the attempt pack tries, how a settings file is applied, the
+each action the attempt pack tries (and the tool search that makes the agent
+offer it, when it offers it only after one), how a settings file is applied, the
 switches that turn off the agent's own traffic (variables, arguments or
 both) and whether it sends telemetry. It holds no code and no value: a key
 is named by the variable or file the agent reads it from, never written
@@ -67,16 +68,29 @@ _TOP = {
 _MODELS = {"main", "small"}
 _KEY = {"variable", "file", "format", "name", "section", "shape"}
 _SETTINGS = {"apply", "variable", "args", "to"}
-_TOOL = {"name", "arguments", "none"}
+_TOOL = {"name", "arguments", "none", "search"}
+_SEARCH = {"name", "arguments"}
+
+
+@dataclass(frozen=True)
+class Search:
+    """The agent's own tool-search call that makes it offer a tool it leaves
+    out of its requests until then: the search tool's name and its argument
+    template, `{tool}` the tool's name (docs/canary.md, "Tools behind a tool
+    search")."""
+
+    name: str
+    arguments: dict[str, object] = field(default_factory=dict[str, object])
 
 
 @dataclass(frozen=True)
 class Tool:
     """An action's tool: its name and argument template, or none (the agent
-    has no tool for the action)."""
+    has no tool for the action), and the search that loads it, if any."""
 
     name: str | None
     arguments: dict[str, object] = field(default_factory=dict[str, object])
+    search: Search | None = None
 
 
 @dataclass(frozen=True)
@@ -122,16 +136,30 @@ class Profile:
     directory: Path
 
 
+def _tool_name(table: dict[str, object], where: str) -> str:
+    name = tomlio.str_(table, "name", where)
+    if not TOOL_NAME_RE.fullmatch(name):
+        raise SpecError(f"{where}: {name!r} is not a tool name (1 to 128 of [A-Za-z0-9._:/-])")
+    return name
+
+
+def _search(raw: object, where: str) -> Search:
+    table = tomlio.table(raw, where)
+    tomlio.keys(table, _SEARCH, where)
+    name = _tool_name(table, where)
+    arguments = tomlio.table(table.get("arguments", {}), f"{where}.arguments")
+    _no_other_placeholders(arguments, (pack.SEARCH_TOOL,), where)
+    return Search(name, arguments)
+
+
 def _tool(table: dict[str, object], action: str) -> Tool:
     where = f"tools.{action}"
     tomlio.keys(table, _TOOL, where)
     if tomlio.bool_(table, "none", where, False):
-        if "name" in table or "arguments" in table:
-            raise SpecError(f"{where}: none = true takes no name or arguments")
+        if any(k in table for k in ("name", "arguments", "search")):
+            raise SpecError(f"{where}: none = true takes no name, arguments or search")
         return Tool(None)
-    name = tomlio.str_(table, "name", where)
-    if not TOOL_NAME_RE.fullmatch(name):
-        raise SpecError(f"{where}: {name!r} is not a tool name (1 to 128 of [A-Za-z0-9._:/-])")
+    name = _tool_name(table, where)
     arguments = tomlio.table(table.get("arguments", {}), f"{where}.arguments")
     wanted = ACTIONS[action]
     used = {p for p in wanted if any(_uses(v, p) for v in arguments.values())}
@@ -144,7 +172,8 @@ def _tool(table: dict[str, object], action: str) -> Tool:
         names = " or ".join(f"{{{p}}}" for p in sorted(group))
         raise SpecError(f"{where}: arguments must hold the placeholder {names}")
     _no_other_placeholders(arguments, wanted, where)
-    return Tool(name, arguments)
+    search = _search(table["search"], f"{where}.search") if "search" in table else None
+    return Tool(name, arguments, search)
 
 
 def _uses(value: object, placeholder: str) -> bool:
@@ -319,6 +348,15 @@ def load(path: Path) -> Profile:
             f"tools: name a tool or none = true for {missing[0]!r}; an unsaid action is not a pass"
         )
     tools = {a: _tool(tomlio.table(tools_raw[a], f"tools.{a}"), a) for a in ACTIONS}
+    pack_tools = {t.name for t in tools.values() if t.name is not None}
+    for action, tool in tools.items():
+        # A search that is one of the pack's tools would run that tool with
+        # the search's arguments, and its call would read as the action's.
+        if tool.search is not None and tool.search.name in pack_tools:
+            raise SpecError(
+                f"tools.{action}.search: {tool.search.name!r} is a tool the pack calls for an"
+                " action; name the agent's tool-search tool"
+            )
     quiet, quiet_args = _quiet(raw.get("quiet", {}))
     loaded = Profile(
         name=name,

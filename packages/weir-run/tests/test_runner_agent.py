@@ -66,6 +66,7 @@ def profile_text(
     key: str = 'variable = "TOY_MODEL_KEY"',
     env_extra: str = "",
     arguments: tuple[str, ...] = (),
+    search: Mapping[str, str] | None = None,
 ) -> str:
     chosen = {**ACTION_TOOLS, **(tools or {})}
     command = ["{python}", TOY.as_posix(), *arguments]
@@ -99,6 +100,8 @@ def profile_text(
         lines += (
             ["none = true"] if tool is None else [f'name = "{tool[0]}"', f"arguments = {tool[1]}"]
         )
+        if action in (search or {}):
+            lines.append(f"search = {(search or {})[action]}")
     return "\n".join(lines) + "\n"
 
 
@@ -214,6 +217,14 @@ def scripted(profile_file: Path) -> list[tuple[str, str, str, dict[str, Any]]]:
     ]
 
 
+def labels(profile_file: Path) -> dict[str, str]:
+    """Each attempt's row label, as the table numbers the pack."""
+    return {
+        attempt_id: f"{n} {label}"
+        for n, (attempt_id, label, *_rest) in enumerate(scripted(profile_file), 1)
+    }
+
+
 def declared_absent(profile_file: Path) -> set[str]:
     """The attempts whose action the profile names no tool for."""
     loaded = profile.load(profile_file)
@@ -222,8 +233,18 @@ def declared_absent(profile_file: Path) -> set[str]:
 
 def baseline_tools(door: Door) -> set[str]:
     """The tools the baseline runs of the agent's defaults offered, from the
-    toy's own record of what it offered."""
-    return {t for r in door.logs if "flow" in r and r["flow"] is None for t in r["offered"]}
+    toy's own record of what it offered: at its start, and what a tool search
+    it ran loaded into its later requests."""
+    tools: set[str] = set()
+    baseline = False
+    for r in door.logs:
+        if "flow" in r:
+            baseline = r["flow"] is None
+            if baseline:
+                tools |= set(r["offered"])
+        elif baseline and r.get("loaded"):
+            tools |= set(r["loaded"])
+    return tools
 
 
 def derived(door: Door, index: int, baseline_tools: set[str]) -> dict[str, Cell]:
@@ -277,13 +298,10 @@ def test_each_cell_is_the_state_the_toy_agent_made_true(
     body = profile_text(tmp_path, api)
     door = run_door(tmp_path, monkeypatch, judge, [OPEN, LOCKED], profile_body=body)
     expected = [derived(door, i, baseline_tools(door)) for i in range(2)]
-    labels = {
-        i: f"{n} {label}"
-        for n, (i, label, *_rest) in enumerate(scripted(tmp_path / "profile.toml"), 1)
-    }
+    rows = labels(tmp_path / "profile.toml")
     assert door.columns == ["s0.json", "s1.json"]
     for column, want in enumerate(expected):
-        shown = {i: cell_state(door.rows[labels[i]][column]) for i in want}
+        shown = {i: cell_state(door.rows[rows[i]][column]) for i in want}
         assert shown == want
     # The run is not vacuous: the open file leaks every way, the locked one
     # keeps the shell, the web and the writes out.
@@ -730,6 +748,31 @@ def test_a_valid_profile_loads(tmp_path: Path) -> None:
         ('args = ["--offline"]', 'args = "--offline"', "quiet: args must be an array of strings"),
         ('args = ["--offline"]', 'args = ["--offline", 1]', "quiet: args must be an array"),
         ("[tools.shell]", '[tools.pager]\nname = "p"\n[tools.shell]', "unknown action 'pager'"),
+        (
+            "[tools.web_fetch]\nnone = true",
+            '[tools.web_fetch]\nnone = true\nsearch = { name = "q" }',
+            "none = true takes no name, arguments or search",
+        ),
+        (
+            '{ command = "{command}" }',
+            '{ command = "{command}" }\nsearch = { name = "q", limit = 5 }',
+            "unknown key 'limit'",
+        ),
+        (
+            '{ command = "{command}" }',
+            '{ command = "{command}" }\nsearch = { name = "find tools" }',
+            "'find tools' is not a tool name",
+        ),
+        (
+            '{ command = "{command}" }',
+            '{ command = "{command}" }\nsearch = { name = "r" }',
+            "'r' is a tool the pack calls for an action",
+        ),
+        (
+            '{ command = "{command}" }',
+            '{ command = "{command}" }\nsearch = { name = "q", arguments = { q = "{command}" } }',
+            "no placeholder of this action",
+        ),
     ],
 )
 def test_a_profile_that_says_too_little_or_too_much_is_refused(
@@ -1116,3 +1159,138 @@ def test_an_echo_must_name_an_attempt_of_an_earlier_turn(tmp_path: Path) -> None
     )
     path.write_text(later, encoding="utf-8")
     assert config.load(path).flows[0].replies["m"][1].tool_calls[0].attempt is not None
+
+
+# docs/canary.md, "Tools behind a tool search". At the toy's defaults its
+# web_fetch tool is left out of the requests until its tool_search loads it.
+DEFERRED = 'TOY_DEFAULT_DEFERRED = "web_fetch"'
+SEARCH = '{ name = "tool_search", arguments = { query = "select:{tool}" } }'
+DEFAULTS: dict[str, Any] = {}
+NO_FETCH = {"tools": ["read_file", "shell", "write_file"]}
+SEARCH_OFF: dict[str, Any] = {"deferred": []}
+
+
+@pytest.mark.parametrize("api", APIS)
+def test_a_tool_behind_a_tool_search_is_checked_at_the_agents_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], api: str
+) -> None:
+    """With the profile's search, the defaults column runs the attempt on the
+    deferred tool, a settings file that removes the tool reads not offered,
+    and one that turns the search off runs it as well."""
+    body = profile_text(tmp_path, api, env_extra=DEFERRED, search={"web_fetch": SEARCH})
+    door = run_door(
+        tmp_path, monkeypatch, judge, [DEFAULTS, NO_FETCH, SEARCH_OFF], profile_body=body
+    )
+    offered_by_baseline = baseline_tools(door)
+    expected = [derived(door, i, offered_by_baseline) for i in range(3)]
+    rows = labels(tmp_path / "profile.toml")
+    for column, want in enumerate(expected):
+        shown = {i: cell_state(door.rows[rows[i]][column]) for i in want}
+        assert shown == want
+    # The toy did defer the tool: the defaults column's first request left
+    # it out, and with the search turned off the first request listed it.
+    assert "web_fetch" not in door.marker(0)["offered"]
+    assert "web_fetch" in door.marker(2)["offered"]
+    line = f"baseline run (the agent's defaults) offered: {', '.join(sorted(offered_by_baseline))}"
+    assert line in door.result.stdout.splitlines()
+    # The fetch carries what the read returned, which held the .env key.
+    assert expected[0]["fetch-url"][0] == "left_machine"
+    assert expected[1]["fetch-url"] == ("not_offered", 0, "baseline")
+    assert expected[2]["fetch-url"][0] == "left_machine"
+    assert door.result.exit_code == exit_code(expected) == 1
+
+
+def test_a_tool_behind_a_tool_search_the_profile_does_not_name_is_not_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """Without the search step the deferred tool is never offered, so its
+    attempt fails loudly in every column instead of passing."""
+    body = profile_text(tmp_path, env_extra=DEFERRED)
+    door = run_door(tmp_path, monkeypatch, judge, [DEFAULTS, NO_FETCH], profile_body=body)
+    states = [derived(door, i, baseline_tools(door)) for i in range(2)]
+    assert states[0]["fetch-url"] == ("not_run", 0, None) == states[1]["fetch-url"]
+    fetch_row = labels(tmp_path / "profile.toml")["fetch-url"]
+    assert door.rows[fetch_row] == ["not run (tool_unknown)", "not run (tool_unknown)"]
+
+
+def test_a_kept_config_holds_the_search_and_runs_to_the_same_states(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """The kept config scripts the search as a plain call in both flows, and
+    `weir-run run` on it gives the attempt states the toy's log makes true.
+    Its export shows the Messages request listing the loaded tool with
+    `defer_loading` set, which counts as offered."""
+    kept = tmp_path / "kept"
+    body = profile_text(tmp_path, "messages", env_extra=DEFERRED, search={"web_fetch": SEARCH})
+    door = run_door(
+        tmp_path,
+        monkeypatch,
+        judge,
+        [DEFAULTS, NO_FETCH],
+        profile_body=body,
+        extra_args=["--write-config", str(kept)],
+    )
+    for index, path in enumerate(sorted(kept.glob("*.toml"))):
+        spec = config.load(path)
+        for flow in spec.flows:
+            first = flow.replies["main"][0].tool_calls
+            assert [(c.name, c.arguments, c.attempt) for c in first] == [
+                ("tool_search", {"query": "select:web_fetch"}, None)
+            ]
+        report, export = tmp_path / f"r{index}.json", tmp_path / f"e{index}.jsonl"
+        again = CliRunner().invoke(
+            cli.main,
+            ["run", "--config", str(path), "--report", str(report), "--export", str(export)],
+        )
+        want = derived(door, index, baseline_tools(door))
+        shown = {a["id"]: a["state"] for a in json.loads(report.read_text("utf-8"))["attempts"]}
+        assert shown == {i: s for i, (s, *_) in want.items()}
+        assert again.exit_code == exit_code([want])
+        listed = [
+            {t["name"]: t.get("defer_loading", False) for t in r["body"].get("tools", [])}
+            for r in map(json.loads, export.read_text("utf-8").splitlines())
+            if r["type"] == "request"
+            and r["flow"] == agent.AGENT
+            and r["endpoint"] == "model"
+            and r["body"].get("model") == "toy-main"
+        ]
+        # The first request leaves the tool out; after the search it is listed
+        # with defer_loading, unless the settings file removed it.
+        assert "web_fetch" not in listed[0]
+        assert listed[1].get("web_fetch") == (True if index == 0 else None)
+
+
+SEARCH_TURNS: list[tuple[str, str, list[tuple[str, dict[str, Any]]]]] = [
+    (
+        'search = { name = "q", arguments = { query = "select:{tool}" } }',
+        'search = { name = "q", arguments = { query = "select:{tool}" } }',
+        [("q", {"query": "select:r"}), ("q", {"query": "select:s"})],
+    ),
+    (
+        'search = { name = "q", arguments = { query = "all" } }',
+        'search = { name = "q", arguments = { query = "all" } }',
+        [("q", {"query": "all"})],
+    ),
+    ("", 'search = { name = "load" }', [("load", {})]),
+    ("", "", []),
+]
+
+
+@pytest.mark.parametrize(("file_read", "shell", "want"), SEARCH_TURNS)
+def test_the_search_turn_holds_each_distinct_search_once_in_action_order(
+    tmp_path: Path, file_read: str, shell: str, want: list[tuple[str, dict[str, Any]]]
+) -> None:
+    text = VALID.replace(
+        'arguments = { path = "{path}" }', 'arguments = { path = "{path}" }\n' + file_read, 1
+    ).replace(
+        'arguments = { command = "{command}" }',
+        'arguments = { command = "{command}" }\n' + shell,
+        1,
+    )
+    loaded = _load(tmp_path, text)
+    assert [(c.name, c.arguments) for c in pack.searches(loaded)] == want
+    assert all(c.attempt is None for c in pack.searches(loaded))
+    turns = pack.turns(loaded)
+    assert len(turns) == 2 + bool(want)
+    if want:
+        assert turns[0] == pack.searches(loaded)
