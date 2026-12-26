@@ -43,7 +43,8 @@ TOOL_CALL_MODES = ("each-offered-tool-once", "none")
 # model no declared role names, and the finish reasons a turn may give.
 DEFAULT_ROLE = "*"
 FINISH_REASONS = ("stop", "tool_calls", "length")
-# The mock's base URL in a flow's env and a scripted tool call's arguments.
+# The mock's base URL in a flow's command and env and a scripted tool call's
+# arguments.
 MOCK_TOKEN = "{mock}"
 # A scripted tool call's arguments may also name the flow's own folders as
 # absolute paths, for a tool that takes no relative path or no `~`.

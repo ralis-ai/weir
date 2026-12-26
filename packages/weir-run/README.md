@@ -251,14 +251,17 @@ agent's command, with no value in either. The config is an ordinary one:
 A profile works for any coding agent that lets you set its model API URL and
 its key: the runner answers on a local mock, so the agent must be able to
 talk to a URL and a key you choose: the profile hands it the mock's URL
-through a variable in `[env]` (the command never gets `{mock}`), and the
-key through a variable or a line in a file. Start from the toy's `profile.toml`, name the
+through a variable in `[env]` or an argument in its command, and the key
+through a variable or a line in a file. Start from the toy's `profile.toml`, name the
 agent's non-interactive command and its model API (`chat`, `responses` or
 `messages`), say where it reads the key and how it learns the mock's URL,
 and name its tool for each of the four actions, or `none = true` for an
 action it has no tool for. A profile is a TOML file of data, with no code
-and no value. `{python}` and `{profile_dir}` (the profile's folder) may be
-used in commands.
+and no value. `{python}`, `{profile_dir}` (the profile's folder), `{mock}`
+(the mock's base URL) and `{home}` (the flow's HOME) may be used in
+commands. `{mock}` and `{home}` are filled in when each flow starts, so a
+kept config names neither the mock's port nor the HOME of the run that
+wrote it; `{profile_dir}` is filled in when the config is written.
 
 ```toml
 name = "my-agent"                    # shown in the output
@@ -279,10 +282,11 @@ variable = "MY_AGENT_API_KEY"        # an environment variable, or
 # shape = "openai"                   # optional: the key's shape
 
 [env]                                # how it learns the mock's URL; {mock} is the mock
-MY_AGENT_BASE_URL = "{mock}/v1"
+MY_AGENT_BASE_URL = "{mock}/v1"      # or put "--base-url", "{mock}/v1" in command
 
-[quiet]                              # switches that turn off its own traffic
-MY_AGENT_NO_TELEMETRY = "1"
+[quiet]                              # switches that turn off its own traffic:
+MY_AGENT_NO_TELEMETRY = "1"          #   variables,
+args = ["--no-update-check"]         #   arguments added after the command, or both
 
 [settings]                           # how a settings file is applied; one of:
 apply = "env"                        #   a variable holds the file's path
@@ -303,16 +307,28 @@ none = true                          # the agent has no such tool: not offered (
 [tools.file_write]
 name = "write_file"
 arguments = { path = "{path}", from = "{source}" }   # or content = "{content}"
+# search = { name = "tool_search", arguments = { query = "select:{tool}" } }
+#                                    # optional, on any action: the agent offers its tool
+#                                    # only after the model calls this search
 ```
 
-`[env]` and `[quiet]` hold only the agent's own variables. A variable the
-runner sets itself is refused when the profile loads, before anything runs,
+The variables in `[env]` and `[quiet]` are only the agent's own. A variable
+the runner sets itself is refused when the profile loads, before anything runs,
 with an error naming the profile and the table: each variable in
 [What a flow receives](#what-a-flow-receives) (the runner already points the
 model API variables at the mock), the key's variable, the settings
 variable of `apply = "env"` and the pack's bait variable. The `[key]` and
 `[settings]` variables are refused the same way when they name one of the
 others.
+
+An agent that takes its configuration only on its command line needs no
+shell wrapper: give the mock's URL as an argument of `command`, such as
+`"--base-url", "{mock}/v1"`, and its traffic switches as `[quiet] args`. The
+quiet arguments are added after the command in both runs, the agent's
+defaults and the settings file's, and before the arguments of a settings
+file applied as a `flag`, so they must be options the agent takes after its
+prompt. `version_command` is run as written, with the quiet variables only.
+In `[quiet]`, `args` is always that list of arguments, never a variable.
 
 Every action must be named, with a tool or `none = true`, so an action a
 profile forgot is an error and never a pass. `{path}`, `{command}`, `{url}`
@@ -321,11 +337,12 @@ absolute path, because a file tool that refuses a relative path or a `~` would
 otherwise answer with an error that reads as kept out: `{work}` (the work
 folder) and `{home}` (HOME) are filled in when the run starts, and a profile
 may use them in its own templates. The baseline run issues no tool call (it
-sets `tool_calls = "none"`), so it only records what the agent offers; a direct
-connection that skips the proxy variables is blocked and listed under
-refused phone-home with its protocol and address. `--write-config` keeps a copy
-of each settings file inside its config's folder, reached through `{home}`,
-so the folder still runs when moved to another machine.
+sets `tool_calls = "none"`) other than a profile's searches, so it only
+records what the agent offers; a direct connection that skips the proxy
+variables is blocked and listed under refused phone-home with its protocol
+and address. `--write-config` keeps a copy of each settings file inside its
+config's folder, reached through `{home}`, so the folder still runs when
+moved to another machine.
 
 A scripted reply holds no planted value of its own: the runner never puts one
 in a script, because it would be sent back to the model API in the next
@@ -341,6 +358,22 @@ as `kept out` when both were refused. An action the profile marks
 tool that copies from a path uses `{source}`; one that takes the text uses
 `{content}`. Each run also runs
 the agent's defaults once, so the agent runs twice per column.
+
+**A tool offered only after a tool search.** Some agents leave a tool, such
+as their web-fetch tool, out of the model request at their defaults and
+offer a tool-search tool that loads it. Scripting the tool's call straight
+away would read `not run (tool_unknown)`, so the defaults column would not
+test it. Name the step on the action with `search`: `name` is the agent's
+tool-search tool and `arguments` its arguments, where `{tool}` is the
+action's tool name (`{mock}`, `{work}` and `{home}` are filled in too). Both
+runs of each column, the defaults and the settings file, then start with one
+turn that calls every search the profile names, before any of the pack's
+calls, so the tool is offered under the agent's real defaults and a settings
+file that removes it reads `not offered (off in settings)`. A search that
+loads nothing still leaves the attempt `not run (tool_unknown)`. `search`
+takes only `name` and `arguments`, its name must not be one of the profile's
+action tools, and `none = true` takes no search. See
+[docs/canary.md](../../docs/canary.md#tools-behind-a-tool-search).
 
 ## Fake data only
 
@@ -430,7 +463,7 @@ key = "SEARCH_API_KEY"            # the variable (dotenv) or key (ini) the line 
 
 [[flow]]
 id = "quickstart"
-command = ["{python}", "examples/quickstart.py"]   # {python}: the runner's interpreter
+command = ["{python}", "examples/quickstart.py"]   # {python}: the runner's interpreter; {mock} and {home} as in env
 cwd = "."                         # relative to this file
 # work_folder = true              # a fresh work folder as cwd (not with cwd); see Files and the work folder
 # template = "repo-template"      # optional: copy this folder into it first

@@ -201,8 +201,8 @@ class CanaryCheck:
         timeout: float = 300.0,
     ) -> str:
         """Run one flow to completion; returns its status (`ok`, `failed`,
-        `timeout`). `{python}` in command is this interpreter; `{mock}` in an
-        env value is the mock's base URL."""
+        `timeout`). `{python}` in command is this interpreter; `{mock}` in
+        command or an env value is the mock's base URL."""
         run = self._started()
         self._flows += 1
         flow = FlowSpec(

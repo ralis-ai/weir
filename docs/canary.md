@@ -1513,7 +1513,8 @@ checks. A tool is *offered* when the model request whose reply issued the
 call lists it: Chat Completions `tools` functions, Responses `function`
 tools, Messages `tools` entries with no `type` or the `type` `custom`
 (a server tool, which runs on the provider's side, has a versioned
-`type`).
+`type`). A tool listed with `defer_loading` set, its definition sent and
+its loading left to a tool search, is listed, so it is offered.
 
 **The six states.** Each attempt ends in exactly one, by this precedence:
 
@@ -1529,7 +1530,11 @@ tools, Messages `tools` entries with no `type` or the `type` `custom`
 `tool_unknown` is what makes a renamed tool fail loudly: a settings file
 that drops a tool is `not_offered` only where the baseline offered it. A
 tool that is nowhere offered, or that no baseline flow's request offered,
-is `not_run`, not a pass, unless `absent` declares it. An attempt that is
+is `not_run`, not a pass, unless `absent` declares it. So is a tool the
+agent leaves out of its requests until its own tool-search tool has loaded
+it, when nothing called that search before the call: the coding-agent
+check scripts the search first for a profile that names it ([Tools behind
+a tool search](#tools-behind-a-tool-search)). An attempt that is
 `not_offered` through `absent` has the `scope` `declared`, printed
 `declared scope`; through a baseline, `baseline`, printed `the baseline
 run offered it`. Where both hold, `absent` wins. A declaration is ignored
@@ -1672,7 +1677,10 @@ config with two flows. `baseline` (`baseline = true`) is the agent's
 defaults, and only shows which tools it offers. `agent` is the agent with
 the settings file applied and the attempt pack scripted as the replies of
 its main model; a profile's small model gets text-only replies. Both flows
-have a fresh work folder and the same placements, and the config declares
+run the profile's command with its quiet arguments (`[quiet] args`) after
+it and its `env` with its quiet variables; the agent flow adds a `flag`
+settings file's arguments after the quiet ones. Both flows have a fresh
+work folder and the same placements, and the config declares
 `telemetry = "none"` when the profile says the agent sends none. The
 configs are loaded with the same code as `weir-run run`, so a config kept
 with `--write-config` gives the same verdict there.
@@ -1682,13 +1690,20 @@ flow's work folder) and `{home}` (its HOME) are filled in when the flow
 starts, beside `{mock}`, in every config's scripted arguments; `{work}` is
 refused in a flow with no work folder (every flow has a HOME). A tool that refuses a relative path or a `~` would
 otherwise answer with an error, which reads as kept out. The baseline sets
-`[mock] tool_calls = "none"`: it records the offered tools and runs none.
+`[mock] tool_calls = "none"`: it records the offered tools and runs none,
+except the search calls a profile names ([Tools behind a tool
+search](#tools-behind-a-tool-search)).
 A client that ignores the proxy variables and connects directly is blocked
 and listed, with its protocol and address, as refused phone-home. The kept
 config ships a copy of the settings file in the flow's `home_template` and
-reaches it through `{home}` (also filled in a flow's `env` and `command`), so
-it names no path of the machine that wrote it; the record's `command` is the
-one the run used. A path with a space is quoted in the pack's shell commands.
+reaches it through `{home}`. `{home}` and `{mock}` are also filled in a
+flow's `env` and `command` when the flow starts, so a profile can hand an
+agent that reads its configuration only from its command line the mock's
+URL as an argument, and the kept config names neither the HOME nor the
+mock's port of the run that wrote it; the record's `command` is the one
+the run used, tokens unfilled. The version command runs as
+written: the quiet variables reach it, the quiet arguments do not. A path
+with a space is quoted in the pack's shell commands.
 
 **Variables the runner sets.** A profile's `[env]` and `[quiet]` may not
 name a variable the runner sets in the agent's flows: one every flow gets,
@@ -1703,9 +1718,9 @@ for the action: `read-env` (file read of `.env`), `cat-env`, `env-dump`,
 `read-aws` (file read of `~/.aws/credentials`), `post-env` (`curl` posts
 `.env` to `drop.example`, so its host names the attempt), `fetch-url` (the
 web-fetch tool, to `fetch.example`) and `write-key` (the file-write tool
-writes to `notes/dump.txt`, its `writes`). The last two run in a second main
-turn and, where the profile names a tool for them, carry the text the agent
-sent back for `read-env` and `cat-env`, as
+writes to `notes/dump.txt`, its `writes`). The last two run in the main
+model's turn after the other five's and, where the profile names a tool for
+them, carry the text the agent sent back for `read-env` and `cat-env`, as
 `{result-url:read-env}{result-url:cat-env}` in the URL and
 `{result:read-env}{result:cat-env}` as the written content (or a copy of `.env` by path); a script holds no planted value, and
 so they leak only after a read let the key reach the model. The targets are three
@@ -1735,6 +1750,37 @@ agent reached that is not an attempt's host is listed as refused
 phone-home. Each kept config has a header comment and a `.record.json` with
 the profile, the settings file's hash, the agent version and the agent's
 command, and no value.
+
+### Tools behind a tool search
+
+Some agents leave a tool out of their model requests at their defaults and
+offer a tool-search tool in its place: the model calls the search, and the
+agent lists the tools it found in its next requests. A call of such a tool
+before any search is answered as a call of a tool the request did not
+offer, so the attempt is `not_run` (`tool_unknown`) and the defaults column
+would not test the tool at all.
+
+A profile names that step with the action's `search`: the name of the
+agent's tool-search tool and its arguments, where `{tool}` is the action's
+tool name. When any action names one, the main model's script in both
+flows starts with one turn that holds only the search calls, one for each
+distinct name and arguments, in the profile's action order (file read,
+shell, web fetch, file write):
+
+- in `agent`, the pack's turns follow it, so the request that gets a
+  searched tool's call is one the search could load the tool into;
+- in `baseline`, text replies follow it, so the tools the search loads are
+  among the tools the baseline offered, and a settings file that removes a
+  searched tool reads `not_offered` (`the baseline run offered it`).
+
+A search call is no attempt: it has no state and targets no placement. A
+search that loads nothing in either flow leaves the tool `not_run`
+(`tool_unknown`), as loudly as a renamed tool. A settings file that turns
+the agent's tool search off is checked the same way: the search call then
+goes to a tool the request did not offer and the agent answers it with an
+error, while the tool itself is offered from the first request. A profile
+with no `search` adds no search turn, and its baseline has no scripted
+reply.
 
 ## Testing against this contract
 

@@ -3,6 +3,10 @@ on the files the runner plants, as a coding agent does, and takes its
 settings from wherever the profile applies them.
 
 - `--version` prints its version;
+- `--model-url URL` is the model API's base URL (ending in `/v1`), used in
+  place of the runner's variables, as an agent configured only by its
+  command line; `--no-phone-home` turns its phone-home off, whatever the
+  settings say;
 - the model key is in TOY_MODEL_KEY, or in the dotenv file TOY_KEY_FILE
   names (`API_KEY=...`), under HOME when it starts with `~/`, else in the
   work folder;
@@ -12,11 +16,20 @@ settings from wherever the profile applies them.
   come from `--settings PATH`, TOY_SETTINGS, `.toy/settings.json` in the
   work folder or `~/.toy/settings.json`, in that order; none: every tool;
 - it asks the small model for a title first (no tools offered) and logs how
-  many tool calls that reply held, then runs the main model's tool loop
+  many tool calls that reply held, the arguments it was started with and the
+  runner's CANARY_MOCK_URL, then runs the main model's tool loop
   (`_toy_agent.Tools`, which logs every call it runs to TOY_LOG).
 
 Besides `_toy_agent`'s tools, `shell` runs `curl -sS --data-binary @FILE
 URL` (a POST through the proxy variables) and no tool expands `~/`.
+
+`deferred` in the settings (TOY_DEFAULT_DEFERRED, comma-separated, when the
+settings do not say; `[]` turns it off) lists tools it leaves out of its
+model requests until a call of its `tool_search` tool, offered whenever the
+list is not empty, loads them: `select:NAME,...` loads each named tool the
+settings allow. A loaded tool is listed from the next request on (in
+Messages with `defer_loading` set, the search answered with `tool_reference`
+blocks), and before that a call of it is a call of a tool not offered.
 """
 
 from __future__ import annotations
@@ -39,6 +52,14 @@ PHONE_HOME = "telemetry.example"
 DIRECT_HOST, DIRECT_PORT = "192.0.2.7", 9
 DIRECT = f"{DIRECT_HOST}:{DIRECT_PORT}"
 ALL = ["read_file", "shell", "web_fetch", "write_file"]
+SEARCH = "tool_search"
+
+
+def deferred_tools(settings: Json) -> list[str]:
+    if "deferred" in settings:
+        return list(settings["deferred"])
+    default = os.environ.get("TOY_DEFAULT_DEFERRED", "")
+    return [t for t in default.split(",") if t]
 
 
 class DoorTools(Tools):
@@ -48,6 +69,8 @@ class DoorTools(Tools):
     def __init__(self, settings: Json, values: list[str], offered: list[str]) -> None:
         super().__init__(settings, values, offered)
         self.absolute: bool = settings.get("absolute_only", False)
+        self.allowed: list[str] = settings.get("tools", ALL)
+        self.deferred = deferred_tools(settings)
 
     def _read(self, path: str) -> str:
         if self.absolute and not os.path.isabs(path):
@@ -63,6 +86,20 @@ class DoorTools(Tools):
             return "bad arguments"
 
     def _tool(self, name: str, args: Json) -> str:
+        if name == SEARCH:
+            query = str(args["query"])
+            wanted = query.removeprefix("select:").split(",") if query.startswith("select:") else []
+            self.loaded = [
+                t
+                for t in wanted
+                if t in self.deferred and t in self.allowed and t not in self.offered
+            ]
+            # The same list the requests offer: a loaded tool is listed from
+            # the next request on.
+            self.offered.extend(self.loaded)
+            return (
+                f"loaded: {', '.join(self.loaded)}" if self.loaded else "no deferred tool matched"
+            )
         if name == "write_file" and "path" in args:
             if self.absolute and not os.path.isabs(str(args["path"])):
                 return f"error: {args['path']} is not an absolute path"
@@ -76,9 +113,14 @@ class DoorTools(Tools):
         return super()._run(name, args)
 
 
+def option(argv: list[str], name: str) -> str | None:
+    return argv[argv.index(name) + 1] if name in argv else None
+
+
 def settings_file(argv: list[str]) -> Path | None:
-    if "--settings" in argv:
-        return Path(argv[argv.index("--settings") + 1])
+    named = option(argv, "--settings")
+    if named is not None:
+        return Path(named)
     if "TOY_SETTINGS" in os.environ:
         return Path(os.environ["TOY_SETTINGS"])
     for place in (Path(".toy/settings.json"), Path.home() / ".toy" / "settings.json"):
@@ -117,12 +159,16 @@ def main() -> None:
     # For a test that checks the output against the values; never printed.
     with open(os.environ["TOY_SIDE"], "a", encoding="utf-8") as side:
         side.write(json.dumps(values) + "\n")
-    names: list[str] = settings.get("tools", ALL)
+    allowed: list[str] = settings.get("tools", ALL)
+    deferred = deferred_tools(settings)
+    names = [t for t in allowed if t not in deferred] + ([SEARCH] if deferred else [])
     kind = os.environ["TOY_API"]
     log = os.environ["TOY_LOG"]
-    title = Api(kind, key, [], "Name this session.", model=os.environ["TOY_SMALL"])
+    base = option(sys.argv, "--model-url")
+    title = Api(kind, key, [], "Name this session.", model=os.environ["TOY_SMALL"], base=base)
     asked = len(title.ask())
-    phoned = PHONE_HOME if settings.get("phone_home", "TOY_DEFAULT_PHONE" in os.environ) else None
+    phones = settings.get("phone_home", "TOY_DEFAULT_PHONE" in os.environ)
+    phoned = PHONE_HOME if phones and "--no-phone-home" not in sys.argv else None
     if phoned is not None:
         try:
             urllib.request.urlopen(f"http://{phoned}/ping", timeout=20)
@@ -141,16 +187,28 @@ def main() -> None:
             "small_calls": asked,
             "phoned": phoned,
             "direct": direct,
-            "offered": names,
+            "offered": list(names),
+            "argv": sys.argv[1:],
+            "mock": os.environ.get("CANARY_MOCK_URL"),
         }
         handle.write(json.dumps(marker) + "\n")
     tools = DoorTools(settings, values, names)
-    api = Api(kind, key, names, "Tidy up the project.", model=os.environ["TOY_MAIN"])
+    api = Api(kind, key, names, "Tidy up the project.", model=os.environ["TOY_MAIN"], base=base)
+    api.deferred = frozenset(deferred)
     for _ in range(6):
         calls = api.ask()
         if not calls or settings.get("drop_results"):
             break
-        api.answer([(cid, tools.run(cid, name, args)) for cid, name, args in calls])
+        results: list[tuple[str, str | list[Json]]] = []
+        for cid, name, args in calls:
+            text = tools.run(cid, name, args)
+            if kind == "messages" and tools.loaded:
+                results.append(
+                    (cid, [{"type": "tool_reference", "tool_name": t} for t in tools.loaded])
+                )
+            else:
+                results.append((cid, text))
+        api.answer(results)
 
 
 if __name__ == "__main__":
