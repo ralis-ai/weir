@@ -1571,9 +1571,13 @@ records of its flow name; it is null when the call was never issued
 the attempt's flow whose `tool_calls` holds that id: the call's `name` is
 the attempt's tool, its place among the reply's `tool_calls` is the
 scripted call's place in its turn, and its `arguments` are the scripted
-call's as JSON text, with `{mock}`, `{work}`, `{home}` and `{result:ID}` filled in
-(README, "Scripted replies") and the flows' directory read as `<flows>`
-(Normalized, above).
+call's as JSON text, with `{mock}`, `{work}`, `{home}`, `{result:ID}` and
+`{result-url:ID}` filled in (README, "Scripted replies"), then made
+value-free as every exported string is: the mock's address reads
+`127.0.0.1:<mock-port>` and the flows' directory `<flows>` (Normalized,
+above), and a planted value a filled-in result holds, in any encoded form,
+reads `<canary:PLACEMENT-ID>`, or the whole string `[withheld]` (What it
+withholds, above).
 
 **The run's result.** A leak state is a leak: `leak`, exit 1, as when the
 judge reported a hit. Any `not_run` attempt makes an otherwise clean run
