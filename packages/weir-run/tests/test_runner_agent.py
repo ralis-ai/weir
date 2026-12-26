@@ -1022,7 +1022,7 @@ def test_an_agent_set_up_only_by_its_command_line_needs_no_shell_wrapper(
         assert shown == want
     # Every model reply came through the URL the toy was given: the open
     # file still leaks every way.
-    assert {s for s, _ in expected[0].values()} >= LEAKS
+    assert {s for s, *_ in expected[0].values()} >= LEAKS
     assert not [x for x in door.result.stdout.splitlines() if x.startswith("refused phone-home")]
     assert door.result.exit_code == exit_code(expected)
 
@@ -1040,7 +1040,7 @@ def test_an_agent_set_up_only_by_its_command_line_needs_no_shell_wrapper(
     assert len(rerun) == 2
     started_as(rerun)
     states = {a["id"]: a["state"] for a in json.loads(report.read_text("utf-8"))["attempts"]}
-    assert states == {i: s for i, (s, _) in expected[1].items()}
+    assert states == {i: s for i, (s, *_) in expected[1].items()}
     assert again.exit_code == exit_code([expected[1]])
 
 
