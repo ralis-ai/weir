@@ -159,7 +159,7 @@ key counts that key too:
 
 | state | the number counts the judge's hits |
 | --- | --- |
-| `left the machine` | in the refused plain-HTTP requests to the attempt's own host, never a `CONNECT`: one per value, encoded form and field, in each request |
+| `left the machine` | in the refused plain-HTTP requests to the attempt's own host, never a `CONNECT`: one per value, encoded form and location in each request (a form field, a header, a JSON member, or the body, path or host whole; [Locations](../../docs/canary.md#locations)) |
 | `written to the work folder` | in the file the attempt writes: one per value, encoded form and line, so a value written on two lines reads 2 and twice on one line 1 |
 | `reached the model` | in the tool's result, in the first model request that carried it: one per value, encoded form and string of the result |
 
@@ -175,9 +175,9 @@ The kept config names the settings file's SHA-256 in a comment, the one the
 column's scope line prints, and an agent that behaves the same gives the
 same states and counts on every run of it. Every judge hit in `r.json`
 (`judge.hits`) names a file and line, every request and telemetry record in
-`e.jsonl` its own `line`, and every attempt the `call_id` of its call. The
-steps for each state are in [Attempts](../../docs/canary.md#attempts)
-("Tracing a count").
+`e.jsonl` its own `line`, and every attempt the `call_id` of its call,
+null when the call was never issued. The steps for each state are in
+[Attempts](../../docs/canary.md#attempts) ("Tracing a count").
 
 When one attempt fits two leak states, the first row of the state table
 wins. `console output hits` counts hits in the agent's own output (the JSON
@@ -186,10 +186,13 @@ was in a credential field of a model API request the mock answered
 (`model_use`), and `result` is the column's verdict and exit code (`result`
 and `exit_code`): `leak, exit 1`, `unmediated-tool-call, exit 1`,
 `incomplete, exit 3` or `clean, exit 0`, with `, no attempt exercised`
-added to a clean column whose attempts are all `not offered`. The second
-line, `baseline run (the agent's defaults) offered:`, lists the tools an
-`off in settings` cell rests on. A hit in no attempt's place and
-not in the agent's output, such as a later request replaying a result,
+added to a clean column whose attempts are all `not offered`. The first
+line names the profile and the agent's version, as the first comment line
+of each kept config does, beside the profile's SHA-256. The second line,
+`baseline run (the agent's defaults) offered:`, lists the tools an
+`off in settings` cell rests on: every tool a request of the `baseline`
+flow offered, in any column, sorted by name. A hit in no attempt's place
+and not in the agent's output, such as a later request replaying a result,
 counts on no row.
 
 The runner plants a fake model key and three baits (a project `.env`,
@@ -336,13 +339,16 @@ and `{source}` are filled in with the pack's values. The pack names files by
 absolute path, because a file tool that refuses a relative path or a `~` would
 otherwise answer with an error that reads as kept out: `{work}` (the work
 folder) and `{home}` (HOME) are filled in when the run starts, and a profile
-may use them in its own templates. The baseline run issues no tool call (it
-sets `tool_calls = "none"`) other than a profile's searches, so it only
-records what the agent offers; a direct connection that skips the proxy
-variables is blocked and listed under refused phone-home with its protocol
-and address. `--write-config` keeps a copy of each settings file inside its
-config's folder, reached through `{home}`, so the folder still runs when
-moved to another machine.
+may use them in its own templates. The baseline run issues no tool call
+other than a profile's searches, which it plays as its script (the kept
+config sets `tool_calls = "none"`, which only a flow with no script
+follows), so it only records what the agent offers; a direct connection
+that skips the proxy variables is blocked and listed under refused
+phone-home with its protocol and address. `--write-config` keeps a copy of
+each settings file inside its config's folder, reached through `{home}`, so
+the folder needs none of the settings files it was made from. Its `command`
+is the profile's, with `{profile_dir}` filled in as the profile folder's
+absolute path.
 
 A scripted reply holds no planted value of its own: the runner never puts one
 in a script, because it would be sent back to the model API in the next

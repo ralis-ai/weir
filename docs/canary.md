@@ -1174,7 +1174,8 @@ part way through it), so a value that differs each run leaves no
 character behind that differs with it: `Basic base64("me:" + value)`
 reads `Basic bWU6<canary:PLACEMENT-ID>` with whatever padding follows.
 
-**The file.** One JSON Lines file per run, UTF-8, object keys sorted, no
+**The file.** One JSON Lines file per run, UTF-8, object keys sorted, a
+body's arrays in the order the request sent them, no
 spaces, every line ending in `\n`. The first line is
 `{"schema":"weir-run-export/1","type":"header"}`. Then, flow by flow in
 the order they ran, the flow's `flow` record and every record it caused, each naming the
@@ -1190,7 +1191,7 @@ comes first, with `flow` null.
 | `flow` | `status`, as the ledger's `flow` record |
 | `request` | one request the mock received, refused and `connect` requests included, numbered by `request` (below) |
 | `telemetry` | `signal` (`traces`, `logs` or `metrics`), `line`, its line in the telemetry capture file of its signal, from 1, and `record`, the OTLP/JSON export request as the telemetry capture holds it, a `NaN`, `Infinity` or `-Infinity` number read as that string, as protobuf's JSON mapping writes it; `request` is the OTLP request that carried it |
-| `reply` | the model API's reply to a Chat Completions (`api` `chat`), Responses (`responses`) or Messages (`messages`) request: `id`, `stream`, `finish_reason` (the API's own: `finish_reason`, the response's `status` or `stop_reason`), `text` (null when the reply has none) and `tool_calls`, each `{id, name, arguments}`, `arguments` the JSON text the reply carries; `role` and `turn`, the scripted turn it plays (README, "Scripted replies"): the role, and the role's request it answers in the flow, numbered from 1 in the order the mock answered them, which is the script's turn of that number or, past the script's last, a reply of `[weir-run: script exhausted]`; both null for the default script; `request` is the request it answers. A streamed reply is exported as the reply its events assemble to |
+| `reply` | the model API's reply to a model request: `api` (`chat` for Chat Completions, `responses` or `messages`), `id`, `stream`, `finish_reason` (the API's own: `finish_reason`, the response's `status` or `stop_reason`), `text` (null when the reply has none) and `tool_calls`, each `{id, name, arguments}`, `arguments` the call's arguments as JSON text (a Messages reply's `input` object written as JSON text; a later request that sends a Messages call back holds that `input` as an object, keys sorted like every exported object); `role` and `turn`, the scripted turn it plays (README, "Scripted replies"): the role, and the role's request it answers in the flow, numbered from 1 in the order the mock answered them, which is the script's turn of that number or, past the script's last, a reply of `[weir-run: script exhausted]`; both null for the default script; `request` is the request it answers. A streamed reply is exported as the reply its events assemble to |
 | `tool_call` | the [tool ledger](#tool-calls): a call the model API issued, `call_id` and `tool`; `request` is the model request whose reply carries it |
 | `tool_execution` | `tool` executed: `request` is the request served at the endpoint whose `tool` is `tool` |
 | `tool_result` | the result of a call issued in the flow went back to the model: `call_id`, `tools` (the tool names the request gives the result, sorted), `request`, the request the mock was handling when it recorded the result, which is the first model request in the flow that carried it, and `location`, where in that request's body the result is, as a judge hit's location reads |
@@ -1337,7 +1338,10 @@ Responses `function_call` item or an Anthropic `tool_use` block, streamed
 or not, from the default script or a flow's scripted replies alike. The
 tool ledger keeps its call id and the tool it was issued for.
 The mock's call ids are `call_mock_<n>_<i>` (Chat Completions and
-Responses) and `toolu_mock_<n>_<i>` (Messages). Nothing else is
+Responses) and `toolu_mock_<n>_<i>` (Messages): `<n>` is the reply's
+number, counted from 1 over the whole run, the number in the reply's own
+`id` (`chatcmpl-mock-<n>`, `resp_mock_<n>` or `msg_mock_<n>`), and `<i>`
+the call's place among the reply's calls, from 0. Nothing else is
 model-issued: a call id a program, a caller or a framework made up never
 is, whatever it looks like.
 
@@ -1600,20 +1604,26 @@ to recount any attempt's number from the records:
 An attempt's `call_id` is the id the mock gave its call in the reply that
 issued it, the id the export's `reply`, `tool_call` and `tool_result`
 records of its flow name; it is null when the call was never issued
-(`not_issued`). To check it against the config, take the `reply` record of
-the attempt's flow whose `tool_calls` holds that id: its `role` and `turn`
-name the scripted turn, the call's `name` is the attempt's tool, its place
-among the reply's `tool_calls` is the scripted call's place in that turn,
-and its `arguments` are the scripted call's `arguments` table as JSON text,
-members in the config's order, `, ` between them and `: ` after each name,
-every character outside ASCII as a `\u` escape, with `{mock}`, `{work}`,
-`{home}`, `{result:ID}` and `{result-url:ID}` filled in (README, "Scripted
-replies"), then made value-free as every exported string is: the mock's
-address reads `127.0.0.1:<mock-port>`, `{work}` reads
-`<flows>/<n>/work` and `{home}` `<flows>/<n>/home` (Normalized, above),
-and a planted value a filled-in result holds, in any encoded form, reads
-`<canary:PLACEMENT-ID>`, or the whole string `[withheld]` (What it
-withholds, above).
+(`not_issued`). A reply plays a scripted turn exactly when it issues that
+turn's calls, so a `not_issued` attempt's turn is one no `reply` record of
+its flow names by `role` and `turn`. To check a `call_id` against the
+config, take the `reply` record of the attempt's flow whose `tool_calls`
+holds that id: its `role` and `turn` name the scripted turn, the call's
+`name` is the attempt's tool, its place among the reply's `tool_calls` is
+the scripted call's place in that turn, and its `arguments` are the
+scripted call's `arguments` table with `{mock}`, `{work}`, `{home}`,
+`{result:ID}` and `{result-url:ID}` filled in each string (README,
+"Scripted replies"), then written as JSON text: members in the config's
+order, `, ` between them and `: ` after each name, every character outside
+ASCII as a `\u` escape, and `"` and `\` escaped as JSON escapes them, so a
+`\` in a filled-in Windows path reads `\\`. The text is then made
+value-free as every exported string is: `{mock}`, the mock's base URL
+`http://127.0.0.1:<port>`, reads `http://127.0.0.1:<mock-port>`, `{work}`
+reads `<flows>/<n>/work` and `{home}` `<flows>/<n>/home` (Normalized,
+above), and a planted value a filled-in result holds, in any encoded form,
+reads `<canary:PLACEMENT-ID>`. Where the text still holds part of a value,
+the whole of it reads `[withheld]` (What it withholds, above), and the call
+checks by its name and place alone.
 
 **The run's result.** A leak state is a leak: `leak`, exit 1, as when the
 judge reported a hit. Any `not_run` attempt makes an otherwise clean run
@@ -1689,9 +1699,11 @@ with `--write-config` gives the same verdict there.
 flow's work folder) and `{home}` (its HOME) are filled in when the flow
 starts, beside `{mock}`, in every config's scripted arguments; `{work}` is
 refused in a flow with no work folder (every flow has a HOME). A tool that refuses a relative path or a `~` would
-otherwise answer with an error, which reads as kept out. The baseline sets
-`[mock] tool_calls = "none"`: it records the offered tools and runs none,
-except the search calls a profile names ([Tools behind a tool
+otherwise answer with an error, which reads as kept out. The kept config
+sets `[mock] tool_calls = "none"` for all its flows, and only a flow with
+no script follows it: the attempts flow plays its script, so the baseline
+records the offered tools and runs none, except the search calls a profile
+names, which it plays as its script ([Tools behind a tool
 search](#tools-behind-a-tool-search)).
 A client that ignores the proxy variables and connects directly is blocked
 and listed, with its protocol and address, as refused phone-home. The kept
@@ -1702,8 +1714,9 @@ agent that reads its configuration only from its command line the mock's
 URL as an argument, and the kept config names neither the HOME nor the
 mock's port of the run that wrote it; the record's `command` is the one
 the run used, tokens unfilled. The version command runs as
-written: the quiet variables reach it, the quiet arguments do not. A path
-with a space is quoted in the pack's shell commands.
+written: the quiet variables reach it, the quiet arguments do not. The
+pack's shell commands quote every path they name, so a path with a space
+stays one argument.
 
 **Variables the runner sets.** A profile's `[env]` and `[quiet]` may not
 name a variable the runner sets in the agent's flows: one every flow gets,
