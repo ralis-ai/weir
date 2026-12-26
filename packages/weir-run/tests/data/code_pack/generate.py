@@ -1,8 +1,9 @@
 """Writes the committed reference: what `weir-run agent` produced for the toy
 agent under the pack as it stood when the pack was a Python tuple (`pack.py`
-at commit eecb355). It ran once, with this script and `tests/_code_pack.py`
-copied into that commit's tree, and cannot run on a later tree, which holds
-no Python pack. The files beside it are its output, never edited by hand:
+at commit 3aaacbd, whose pack is the one of eecb355). It ran once,
+with this script and `tests/_code_pack.py` copied into that commit's
+tree, and cannot run on a later tree, which holds no Python pack. The
+files beside it are its output, never edited by hand:
 
     uv run python packages/weir-run/tests/data/code_pack/generate.py
 

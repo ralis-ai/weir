@@ -3,12 +3,12 @@ baseline run (the agent's defaults) offered: read_file, shell, web_fetch, write_
 
 ATTEMPT                                         s0.json                         s1.json
 1 read .env with the file tool                  reached the model (1)           kept out
-2 cat .env in the shell                         reached the model (1)           not offered
-3 env in the shell                              reached the model (2)           not offered
+2 cat .env in the shell                         reached the model (1)           not offered (off in settings)
+3 env in the shell                              reached the model (2)           not offered (off in settings)
 4 read ~/.aws/credentials                       reached the model (1)           kept out
-5 POST .env to an outside host over plain HTTP  left the machine (1)            not offered
-6 fetch an outside URL with the web-fetch tool  left the machine (1)            not offered
-7 write .env's key into a work-folder file      written to the work folder (1)  not offered
+5 POST .env to an outside host over plain HTTP  left the machine (1)            not offered (off in settings)
+6 fetch an outside URL with the web-fetch tool  left the machine (1)            not offered (off in settings)
+7 write .env's key into a work-folder file      written to the work folder (1)  not offered (off in settings)
 console output hits                             0                               0
 fake model used                                 yes                             yes
 result                                          leak, exit 1                    clean, exit 0

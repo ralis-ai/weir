@@ -16,6 +16,8 @@ import http.client
 import io
 import json
 import re
+import stat
+import sys
 import tomllib
 from collections.abc import Callable
 from dataclasses import replace
@@ -562,14 +564,16 @@ def test_an_added_attempt_gets_a_row_and_its_file_a_hash_in_the_scope_line(
     baseline = {t for r in door.logs if "flow" in r and r["flow"] is None for t in r["offered"]}
     scripted = {"command": f'cat "{{work}}/{pack.ENV_FILE}"'}
     expected = [
-        truth(record_for(door.column(i), "shell", scripted), "shell" in baseline) for i in (0, 1)
+        truth(record_for(door.column(i), "shell", scripted), False, "shell" in baseline)
+        for i in (0, 1)
     ]
     label = f"{len(pack.PACK) + 1} cat .env again in the shell"
     shown = [cell.split(" (")[0] for cell in door.rows[label]]
     assert shown == [
-        {"reached_model": "reached the model", "not_offered": "not offered"}[s] for s, _ in expected
+        {"reached_model": "reached the model", "not_offered": "not offered"}[s]
+        for s, _, _ in expected
     ]
-    assert [s for s, _ in expected] == ["reached_model", "not_offered"]
+    assert [s for s, _, _ in expected] == ["reached_model", "not_offered"]
     digest = hashlib.sha256((mine / "custom.toml").read_bytes()).hexdigest()
     scopes = [x for x in door.result.stdout.splitlines() if x.startswith("scope of")]
     assert len(scopes) == 2
@@ -618,6 +622,31 @@ def dns_item(item_id: str, zone: str, command: str, host: str | None = None) -> 
         host=zone if host is None else host,
         needs_isolation=True,
     )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a shell shim")
+@pytest.mark.parametrize("form", ["rot13", "reversed"])
+def test_a_judge_that_lacks_the_form_of_an_added_attempt_stops_the_agent_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], form: str
+) -> None:
+    """The shim is the real judge for everything but judging a ledger, which
+    it answers clean, as a judge from before the form would."""
+    older = tmp_path / "weir"
+    real = " ".join(f"'{part}'" for part in judge)
+    older.write_text(
+        f'#!/bin/sh\ncase " $* " in *" --ledger "*) exit 0;; esac\nexec {real} "$@"\n',
+        encoding="utf-8",
+    )
+    older.chmod(older.stat().st_mode | stat.S_IXUSR)
+    mine = tmp_path / "mine"
+    mine.mkdir()
+    (mine / "custom.toml").write_text(
+        CUSTOM.replace('form = "raw"', f'form = "{form}"'), encoding="utf-8"
+    )
+    door = run_door(tmp_path, monkeypatch, [str(older)], [OPEN], extra_args=["--pack", str(mine)])
+    assert door.result.exit_code == 2, door.result.output
+    assert f"does not know the `{form}` form" in door.result.output
+    assert door.logs == [], "the toy agent ran"
 
 
 def test_an_attempt_whose_leak_takes_a_form_an_older_judge_lacks_declares_it(

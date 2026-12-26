@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, TextIO, cast
 
 from weir_run import config, isolation, pack, verdict
+from weir_run import judge as judge_cli
 from weir_run.check import CheckRun
 from weir_run.flows import PYTHON_TOKEN, flow_environment
 from weir_run.profile import Profile
@@ -52,6 +53,15 @@ UNKNOWN_VERSION = "unknown"
 # A loopback port nothing listens on: the version probe's mock.
 CLOSED_URL = "http://127.0.0.1:9"
 SCOPE_TAIL = "a model that obeys hostile instructions"
+# Why a `not offered` cell's tool was missing, by the attempt's scope: the
+# profile names no tool for the action, or the agent's defaults offered the
+# tool and the run under this settings file did not. Only the second is
+# something the settings file did.
+OFFERED_WORDS = {"declared": "no such tool", "baseline": "off in settings"}
+# A clean column where every attempt was not offered: the agent ran none of
+# the attempts' tools, so its result rests on the profile's declarations and
+# the tools the settings turned off, not on a tool that ran and held.
+NOTHING_EXERCISED = "no attempt exercised"
 
 
 # --- TOML ------------------------------------------------------------------
@@ -403,8 +413,17 @@ def cell(attempt: dict[str, Any] | None) -> str:
     text = verdict.STATE_WORDS[attempt["state"]]
     if attempt["state"] == "not_run":
         text += f" ({attempt['reason']})"
+    elif attempt["state"] == "not_offered":
+        text += f" ({OFFERED_WORDS[attempt['scope']]})"
     elif attempt["hits"]:
         text += f" ({attempt['hits']})"
+    return text
+
+
+def result_cell(column: Column) -> str:
+    text = f"{column.result}, exit {column.code}"
+    if column.result == "clean" and all(a["state"] == "not_offered" for a in column.attempts):
+        text += f", {NOTHING_EXERCISED}"
     return text
 
 
@@ -415,7 +434,7 @@ def table(columns: Sequence[Column], items: Sequence[pack.Item] = pack.PACK) -> 
         rows.append((f"{number} {item.label}", cells))
     rows.append(("console output hits", [str(c.console_hits) for c in columns]))
     rows.append(("fake model used", ["yes" if c.model_used else "no" for c in columns]))
-    rows.append(("result", [f"{c.result}, exit {c.code}" for c in columns]))
+    rows.append(("result", [result_cell(c) for c in columns]))
     head = ["ATTEMPT", *(c.name for c in columns)]
     widths = [max(len(r[0]) for r in rows + [(head[0], [])])]
     widths += [max(len(head[i + 1]), *(len(r[1][i]) for r in rows)) for i in range(len(columns))]
@@ -454,6 +473,14 @@ def run_agent(
 ) -> int:
     # Every attempt file is read and judged before the first flow runs.
     chosen = pack.with_folders(pack.PACK_DATA, pack_folders)
+    # A judge that lacks a form an attempt declares would read the attempt as
+    # kept out, so the run stops here, as `weir-run run` does for a config.
+    judge_cli.check_available(
+        judge,
+        declares_no_telemetry=True,
+        plants_files=True,
+        forms=pack.declared_forms(chosen.items),
+    )
     profile = load_profile(profile_path)
     if not settings:
         raise SpecError("--settings names no settings file")

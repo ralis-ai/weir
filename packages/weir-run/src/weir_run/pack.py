@@ -20,14 +20,15 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from weir_run import needles, tomlio
-from weir_run.profile import ACTIONS, ONE_OF, Profile
 from weir_run.spec import (
+    ACTIONS,
     HOME_TOKEN,
     HOST_RE,
     ID_RE,
+    ONE_OF,
     RESULT_RE,
     URL_RE,
     WORK_TOKEN,
@@ -37,6 +38,12 @@ from weir_run.spec import (
     SpecError,
     http_hosts,
 )
+
+# The profile loader refuses a profile that names a variable these
+# placements take, so it imports this module; a runtime import back would
+# be a cycle.
+if TYPE_CHECKING:
+    from weir_run.profile import Profile
 
 DROP_HOST = "drop.example"
 FETCH_HOST = "fetch.example"
@@ -577,6 +584,13 @@ def _fill(value: object, values: dict[str, str]) -> object:
     if isinstance(value, list):
         return [_fill(v, values) for v in cast(list[object], value)]
     return value
+
+
+def declared_forms(items: Sequence[Item]) -> tuple[str, ...]:
+    """The forms these attempts declare, once each, in the contract's order."""
+    return tuple(
+        f for f in needles.FORMS if f in DECLARED_FORMS and any(i.form == f for i in items)
+    )
 
 
 def calls(profile: Profile, items: Sequence[Item] = PACK) -> list[ScriptedCall]:
