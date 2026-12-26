@@ -664,11 +664,13 @@ A hit's location is value-free and reads like weir's exposure scan:
 | `metrics` | the metric, by name | `name`, `description`, `unit`, `metadata.<key>`, `dataPoints[<i>].attributes.<key>`, `dataPoints[<i>].exemplars[<j>].filteredAttributes.<key>` |
 | `raw` | none | none: the hit is placed by file and line only |
 
-In a key-value list (`attributes`, `filteredAttributes`, a
+In a key-value list (`attributes`, `filteredAttributes`, `metadata`, a
 `kvlistValue`'s `values`), `.key` names the entry whose `key` is key: the
-hit is in that key or in its `value`, and the AnyValue wrapper around a
-value (`stringValue`, `bytesValue` read as base64, `arrayValue`'s
-`values`, `kvlistValue`'s `values`) adds nothing to the location.
+hit is in that key or in its `value`. Every AnyValue wrapper adds nothing
+to the location: `stringValue`, `intValue`, `doubleValue`, `boolValue`,
+`bytesValue` (read as base64), `arrayValue`'s `values`, whose items extend
+it by `[i]`, and `kvlistValue`'s `values`, whose entries extend it by
+`.key`.
 Any other string field is located by its OTLP/JSON field name. Strings
 outside any record (resource and scope attributes, scope name and
 version, schema URLs) are reported with no record and a location starting
