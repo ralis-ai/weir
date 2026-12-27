@@ -59,9 +59,12 @@ def steps(location: str) -> list[str | int]:
             out.append(int(index))
             at = end + 1
         else:
-            at += 1 if out else 0
+            if out:
+                assert location[at] == ".", f"{location}: a step starts with . or ["
+                at += 1
             ends = [i for i in (location.find(".", at), location.find("[", at)) if i >= 0]
             end = min(ends, default=len(location))
+            assert end > at, f'{location}: an empty name is written [""]'
             out.append(location[at:end])
             at = end
     return out

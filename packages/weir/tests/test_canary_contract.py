@@ -191,16 +191,6 @@ def test_reserved_kinds_are_rejected_as_unknown(tmp_path: Path) -> None:
 _KV_LISTS = {"attributes", "filteredAttributes", "metadata"}
 
 
-def _tokens(location: str) -> list[str | int]:
-    tokens: list[str | int] = []
-    for part in location.split("."):
-        match = re.fullmatch(r"(\w+)((?:\[\d+\])*)", part)
-        assert match, location
-        tokens.append(match.group(1))
-        tokens += [int(i) for i in re.findall(r"\[(\d+)\]", match.group(2))]
-    return tokens
-
-
 def _build(tokens: list[str | int], value: str, signal: str) -> dict[str, object]:
     """The OTLP/JSON members that put `value` at `tokens` within a record."""
     name = tokens[0]
@@ -238,7 +228,7 @@ def test_every_location_in_the_contract_table_is_reported_there(
 ) -> None:
     concrete = location.replace("<key>", "k1").replace("<i>", "1").replace("<j>", "1")
     value = fx.fake_value(location)
-    members = _build(_tokens(concrete), value, signal)
+    members = _build(fx.steps(concrete), value, signal)
     if signal == "traces":
         line = fx.traces({**fx.span("record"), **members})
     elif signal == "logs":
@@ -714,7 +704,7 @@ def _excerpt_record(sink: str, location: str, value: str) -> dict[str, object]:
     if location == "headers.authorization":
         record = fx.request(headers=[("Authorization", f"Bearer {value}")])
     elif location.startswith("body."):
-        tokens = _tokens(location)[1:]
+        tokens = fx.steps(location)[1:]
         node: object = value
         for token in reversed(tokens):
             node = (
