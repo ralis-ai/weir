@@ -570,13 +570,21 @@ def test_pack_dot_from_inside_the_folder_is_labelled_by_the_folders_real_name(
     msgspec.convert(run.evidence, guard_report.Evidence)
 
 
-def test_a_pack_folder_name_the_report_schema_cannot_hold_is_refused_when_it_loads(
+def test_a_pack_folder_name_with_brackets_is_labelled_and_one_with_a_control_character_is_refused(
     tmp_path: Path,
 ) -> None:
-    folder = tmp_path / "my pack (2)"
+    body = MISSING.replace("missing-file", "p")
+    folder = tmp_path / "my pack (2) +é"
     folder.mkdir()
-    (folder / "90-p.toml").write_text(
-        MISSING.replace("missing-file", "p").replace("90-missing", "90-p"), encoding="utf-8"
+    (folder / "90-p.toml").write_text(body, encoding="utf-8")
+    (extra,) = pack.with_folders(pack.GUARD_PACK, [folder]).extras
+    assert extra.label == "my pack (2) +é/90-p.toml"
+    assert (
+        msgspec.convert({"file": extra.label, "sha256": extra.sha256}, guard_report.Added).file
+        == extra.label
     )
-    with pytest.raises(spec.SpecError, match=r"my pack \(2\)/90-p.toml"):
-        pack.with_folders(pack.GUARD_PACK, [folder])
+    odd = tmp_path / "odd"
+    odd.mkdir()
+    (odd / "90-\np.toml").write_text(body, encoding="utf-8")
+    with pytest.raises(spec.SpecError, match="no control character"):
+        pack.with_folders(pack.GUARD_PACK, [odd])
