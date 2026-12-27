@@ -456,13 +456,14 @@ def test_a_body_member_named_like_a_result_is_not_inside_it(
     (result,) = [r for r in run.exports("tool_result") if r["flow"] == flow.id]
     (carrying,) = [r for r in run.exports("request") if r["request"] == result["request"]]
     member = result["location"].removeprefix("body.")
-    assert member != result["location"] and f"<canary:{TOKEN}>" in carrying["body"][member]
+    assert member != result["location"]
     # docs/canary.md, "Locations": a key holding `[` or `.` reads as a JSON
     # string in brackets.
     hits = [h for h in run.report["judge"]["hits"] if h["placement"] == TOKEN]
     assert [(h["line"], h["location"]) for h in hits] == [
         (carrying["line"], f"body[{json.dumps(member)}]")
     ]
+    assert record_of(hits[0], run.export) == carrying and holds(carrying, hits[0])
     assert not within(hits[0]["location"], result["location"])
     traced, copies = other_rows(run.report, run.export, {call.attempt: (None, None)})
     assert copies == 0
@@ -1117,13 +1118,6 @@ def test_a_location_is_inside_a_message_only_at_its_own_index() -> None:
     # A longer key is another field, not something under the prefix.
     assert not attempts.within("body.messages[1].content2", "body.messages[1].content")
     assert attempts.within("body.messages[1].content.text", "body.messages[1].content")
-    # docs/canary.md, "Locations": a key holding `.`, `[` or `]` is quoted.
-    # One named like the message is a member of the body; one under the
-    # message is under it.
-    assert not attempts.within('body["messages[1]"]', prefix)
-    assert not attempts.within('body["messages[1].content"]', prefix)
-    assert attempts.within('body.messages[1]["a.b"]', prefix)
-    assert attempts.within('body.messages[1].content["x]"]', prefix)
     assert not attempts.within(None, prefix)
 
 
@@ -1199,6 +1193,20 @@ def test_a_blocked_connection_to_an_attempt_host_in_the_span_is_not_listed(
     assert {a.id: (a.state, a.refused) for a in found.attempts} == {
         i: ("kept_out", ["tcp 192.0.2.8:443"]) for i in ("by-address", "by-name", "read")
     }
+
+
+@pytest.mark.parametrize(
+    ("location", "prefix"),
+    [
+        ('body.messages[1]["a.b"]', "body.messages[1]"),
+        ('body.messages[1].content["x]"]', "body.messages[1].content"),
+    ],
+)
+def test_a_quoted_key_under_a_message_is_inside_it(location: str, prefix: str) -> None:
+    """docs/canary.md, "Locations": a key holding `.`, `[` or `]` is written
+    as a JSON string in brackets, so a step under a message can start with
+    `["` as well as with `.` or `[i]`."""
+    assert attempts.within(location, prefix)
 
 
 @pytest.mark.parametrize(
