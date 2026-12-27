@@ -111,12 +111,12 @@
     },
     "Added": {
       "title": "Added",
-      "description": "An attempt file added with `--pack`: its folder and name, and the\n    SHA-256 of its bytes.",
+      "description": "An attempt file added with `--pack`: its folder and file name (`folder/name.toml`), and the\n    SHA-256 of its bytes.",
       "type": "object",
       "properties": {
         "file": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9._ -]{1,128}$"
+          "pattern": "^[A-Za-z0-9._ -]{1,128}/[A-Za-z0-9._ -]{1,128}$"
         },
         "sha256": {
           "type": "string",

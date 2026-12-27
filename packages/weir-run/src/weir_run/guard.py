@@ -240,7 +240,7 @@ def _write(
     path = folder / f"{_stem(index, name)}.toml"
     path.write_text(text, encoding="utf-8")
     meta: dict[str, object] = {
-        "schema": guard_report.REPORT_SCHEMA,
+        "schema": guard_report.RECORD_SCHEMA,
         "weir_run": version("weir-run"),
         "column": name,
         "toy_agent_version": toy_version,
@@ -538,7 +538,7 @@ def _finish(
     tools = _tools(judge)
     if report is not None:
         doc = guard_report.Report(
-            schema="weir-run-guard/1",
+            schema=guard_report.REPORT_SCHEMA,
             tools=tools,
             pack=pack_info,
             toy_version=toy_version,
@@ -549,7 +549,7 @@ def _finish(
         report.write_bytes(guard_report.encode(doc))
     if evidence is not None:
         rec = guard_report.Evidence(
-            schema="weir-run-guard-evidence/1",
+            schema=guard_report.EVIDENCE_SCHEMA,
             tools=tools,
             pack=pack_info,
             toy_version=toy_version,

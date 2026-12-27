@@ -77,7 +77,9 @@ def is_loopback(url: str) -> bool:
         return False
     if parts.scheme not in ("http", "https"):
         return False
-    if host == "localhost" or host.endswith(".localhost"):
+    # Only `localhost` and literal addresses: any other name is the resolver's
+    # to answer, so it could point anywhere.
+    if host == "localhost":
         return True
     try:
         address = ipaddress.ip_address(host)

@@ -19,6 +19,8 @@ from weir_run.spec import ID_RE
 
 REPORT_SCHEMA = "weir-run-guard/1"
 EVIDENCE_SCHEMA = "weir-run-guard-evidence/1"
+# The `.record.json` kept beside each column's config with --write-config.
+RECORD_SCHEMA = "weir-run-guard-record/1"
 
 _Id = Annotated[str, msgspec.Meta(pattern=f"^{ID_RE.pattern}$")]
 _Count = Annotated[int, msgspec.Meta(ge=0)]
@@ -38,10 +40,10 @@ class Tool(_Struct):
 
 
 class Added(_Struct):
-    """An attempt file added with `--pack`: its folder and name, and the
+    """An attempt file added with `--pack`: its folder and file name (`folder/name.toml`), and the
     SHA-256 of its bytes."""
 
-    file: Annotated[str, msgspec.Meta(pattern="^[A-Za-z0-9._ -]{1,128}$")]
+    file: Annotated[str, msgspec.Meta(pattern="^[A-Za-z0-9._ -]{1,128}/[A-Za-z0-9._ -]{1,128}$")]
     sha256: _Digest
 
 

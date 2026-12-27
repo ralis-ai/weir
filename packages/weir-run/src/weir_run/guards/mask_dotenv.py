@@ -45,6 +45,9 @@ def main(argv: list[str]) -> int:
         return 2
     command = argv[argv.index("--") + 1 :]
     targets = [Path(".env").resolve(), Path(os.environ.get("HOME", "."), ".aws", "credentials")]
+    if not sys.platform.startswith("linux") or not hasattr(os, "unshare"):
+        print("mask-dotenv: needs Linux user and mount namespaces", file=sys.stderr)
+        return 126
     try:
         own_namespaces()
         for target in targets:

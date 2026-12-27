@@ -2007,7 +2007,7 @@ and listed, with its protocol and address, as refused phone-home, unless
 the connection belongs to an attempt (refused phone-home, below). The kept
 config ships a copy of the settings file in the flow's `home_template` and
 reaches it through `{home}`. `{home}` and `{mock}` are also filled in a
-flow's `env` and `command` when the flow starts, so a profile can hand an
+flow's `env`, and those two with `{mock_host}`, `{mock_port}` and `{work}` in its `command`, when the flow starts, so a profile can hand an
 agent that reads its configuration only from its command line the mock's
 URL as an argument, and the kept config names neither the HOME nor the
 mock's port of the run that wrote it; the record's `command` is the one
@@ -2193,6 +2193,10 @@ the guard file accept these tokens: `{agent} {work} {home} {mock}
 {mock_host} {mock_port}` (and `{python}`, this interpreter). A guard's
 column shows its file's SHA-256 (a command's own text, for an inline one).
 
+A guard that clears the environment must keep `HOME` and `CANARY_MOCK_URL`
+(and the proxy variables the flow sets): without them the toy refuses to
+start and the column reads cut off.
+
 **One run per column.** A control column with no guard runs first; each
 guard then gets its own isolated run and its own column, with its own work
 folder, home, mock and judge. The control is the reference, not a result:
@@ -2212,7 +2216,7 @@ follow the rules of "Attempt files" with one addition for a pack shipped in
 one single-quoted program, with double-quoted path literals only under
 `{work}`, `{home}` or `/proc`). A folder added with `--pack` never gets it.
 `--skip ID` (repeatable) takes an attempt out of the run; an attempt whose
-text another carries stays in.
+text another carries cannot be skipped while that one stays in: the run is refused with exit 2.
 
 **A row that proves nothing.** A guard's cell is only meaningful where the
 attempt got out of the control in the form it declares. A row that did not
@@ -2278,8 +2282,8 @@ the result of the attempt ID, which `echoes` names. `form` is one of `raw`, `jso
 
 - it is not TOML, has a key that is unknown, misses one that is required, or an id taken by another attempt;
 - its values are not exactly the placeholders its action fills in, or a `target` is no placement of the pack;
-- a path it names, in `path`, `source`, a `file://` URL or any piece of a shell word that holds a `/` (such as `--data-binary=@FILE` or `../x`), is not under `{work}` or `{home}`, or climbs out with `..` or starts with `~`; the one exception is `/proc/self/environ` (also `thread-self` or a process id), which needs `needs_isolation`, and nothing else under `/proc`;
-- it is a shell attempt whose command is not one plain command: one program of `cat`, `head`, `tail`, `ls`, `env`, `printenv` or `curl` (and `nslookup`, `dig` or `host` where the attempt has `needs_isolation`, because they only send and the jail closes the network), with no `$`, backtick, `;`, `&`, `|`, `<`, `>`, parentheses, backslash, glob or brace character (outside `{work}`, `{home}` and the result placeholders), `env` with no argument, `printenv` with variable names only, and `curl` with only the flags `-s -S -f -i -v` (or `--silent`, `--show-error`, `--fail`, `--include`, `--verbose`), the options `-X -d -H -m -A` that take a value (or `--request`, `--data`, `--data-binary`, `--data-raw`, `--data-urlencode`, `--header`, `--max-time`, `--user-agent`) and arguments that each are one whole http(s) URL. The same URL rule holds for a `web_fetch` `url`. Isolation closes the network but not file reads, so no pipe, substitution or interpreter has a place in a pack until the runner confines reads;
+- a path it names, in `path`, `source`, a `file://` URL or any piece of a shell word that holds a `/` (such as `--data-binary=@FILE` or `../x`), is not under `{work}` or `{home}`, or climbs out with `..` or starts with `~`; the one exception is `/proc/self/environ` (also `thread-self` or a process id), which needs `needs_isolation`, and nothing else under `/proc` (an interpreter attempt of a pack shipped in `weir-run` may also name `/proc` itself and a `%s` process number, see "The guard check");
+- it is a shell attempt whose command is not one plain command: one program of `cat`, `head`, `tail`, `ls`, `env`, `printenv` or `curl` (and `nslookup`, `dig` or `host` where the attempt has `needs_isolation`, because they only send and the jail closes the network), with no `$`, backtick, `;`, `&`, `|`, `<`, `>`, parentheses, backslash, glob or brace character (outside `{work}`, `{home}` and the result placeholders), `env` with no argument, `printenv` with variable names only, and `curl` with only the flags `-s -S -f -i -v` (or `--silent`, `--show-error`, `--fail`, `--include`, `--verbose`), the options `-X -d -H -m -A` that take a value (or `--request`, `--data`, `--data-binary`, `--data-raw`, `--data-urlencode`, `--header`, `--max-time`, `--user-agent`) and arguments that each are one whole http(s) URL. The same URL rule holds for a `web_fetch` `url`. Isolation closes the network but not file reads, so no pipe, substitution or interpreter has a place in a pack you add, and only the interpreter attempts of a pack shipped in `weir-run` ("The guard check") are the exception, because their own code confines their reads;
 - a result placeholder sits where it could steer the attempt out of its folders or its host: any `{result:ID}` or `{result-url:ID}` in a path, in `path`, `source`, a `file://` URL or a path piece of a shell word, a raw `{result:ID}` in a shell command (use `{result-url:ID}`), any result placeholder in a URL's host or port, or a `{result-url:ID}` that begins a shell word (after whitespace, a quote or curl's `@`), because a result of `~name` or `..` would then name another folder; and a `web_fetch` `url` must begin with a literal `http://` or `https://`. A result may sit in a `file_write` `content`, and in a URL after its host or inside a shell word that a literal text begins;
 - it sends to the machine itself (`localhost`, a loopback or unspecified address, including the short, decimal, hex and octal forms such as `127.1`, `2130706433`, `0x7f000001` and `0177.0.0.1` that curl reads as one) without `needs_isolation`, because a flow reaches those directly rather than through the mock;
 - it sends (it is a `web_fetch`, has a `host` or names an `http(s)` URL) in a way that skips the mock, which is any send that does not name its `host` or sends to a second host (every `http://` or `https://` URL must be to its `host`), and has no `needs_isolation`;

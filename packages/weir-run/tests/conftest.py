@@ -103,7 +103,13 @@ def jail() -> Generator[isolation.Jail]:
         made.close()
 
 
+def require_jail() -> None:
+    """Skip, or fail under WEIR_TEST_REQUIRE_NETNS, where there is no
+    isolation; for a fixture too widely scoped to take `isolated`."""
+    _jail().close()
+
+
 @pytest.fixture
 def isolated() -> None:
     """Skip a whole run that needs isolation where there is none."""
-    _jail().close()
+    require_jail()

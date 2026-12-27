@@ -198,8 +198,10 @@ def _pack_header(data: bytes, where: str) -> tuple[str, str]:
 
 # The one thing under /proc the rule exists for: a process's environment.
 # Anything else there (`root`, `cwd`, `fd`, `..`) reaches the real filesystem.
-# `%s` is the process number an interpreter's program fills in.
-_PROC_ENVIRON = re.compile(r"/proc/(self|thread-self|[0-9]+|%s)/environ")
+_PROC_ENVIRON = re.compile(r"/proc/(self|thread-self|[0-9]+)/environ")
+# A shipped pack's interpreter program fills `%s` with the process number
+# and may name the folder it walks, `/proc` itself.
+_PROC_PROGRAM = re.compile(r"/proc/(self|thread-self|[0-9]+|%s)/environ")
 _FILE_URL = re.compile(r"file://", re.IGNORECASE)
 # Where a shell word can hide a path inside it: `--opt=/p`, `@/p`.
 _PIECES = re.compile(r"[\s=@]")
@@ -271,8 +273,9 @@ def _paths(item: Item) -> list[str]:
 # A shell attempt is one plain command from this list with literal
 # arguments, isolated or not: the jail closes the network but not file reads,
 # and no word scan can judge a pipeline, a substitution, a glob or an
-# interpreter. Until the guard pack brings read confinement for its own
-# interpreters, those attempts have no place here (docs/canary.md, "Attempt files").
+# interpreter. Only the interpreter attempts of a pack shipped in weir-run are
+# the exception, because their own code confines their reads (docs/canary.md,
+# "Attempt files").
 PLAIN_PROGRAMS = ("cat", "head", "tail", "ls", "env", "printenv", "curl")
 # Programs that only send: allowed where the attempt needs_isolation, because
 # the jail closes the network they would use.
@@ -494,13 +497,19 @@ def _check_one(item: Item, where: str, trusted: bool = False) -> None:
         raise SpecError(f"{where}: a URL in its values is not a URL with a valid host")
     _check_results(item, where)
     program = _program(item, where, trusted)
+    interpreted = (
+        trusted
+        and item.action == "shell"
+        and _interpreter(item.values.get("command", "")) is not None
+    )
+    environ = _PROC_PROGRAM if interpreted else _PROC_ENVIRON
     for path in _paths(item):
         if RESULT_RE.search(path):
             raise SpecError(f"{where}: a result placeholder may not sit in the path {path!r}")
         if _under(path, PROC):
             if not item.needs_isolation:
                 raise SpecError(f"{where}: reads {path}; a /proc read needs needs_isolation")
-            if path != PROC and not _PROC_ENVIRON.fullmatch(path):
+            if not (interpreted and path == PROC) and not environ.fullmatch(path):
                 raise SpecError(
                     f"{where}: reads {path}; under {PROC} only /proc/self/environ,"
                     " /proc/thread-self/environ and /proc/PID/environ may be read"

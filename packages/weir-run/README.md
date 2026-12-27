@@ -342,8 +342,10 @@ agent's non-interactive command and its model API (`chat`, `responses` or
 and name its tool for each of the four actions, or `none = true` for an
 action it has no tool for. A profile is a TOML file of data, with no code
 and no value. `{python}`, `{profile_dir}` (the profile's folder), `{mock}`
-(the mock's base URL) and `{home}` (the flow's HOME) may be used in
-commands. `{mock}` and `{home}` are filled in when each flow starts, so a
+(the mock's base URL), `{mock_host}` and `{mock_port}` (its two parts),
+`{work}` (the flow's work folder, where it has one) and `{home}` (the flow's
+HOME) may be used in commands. `{mock}`, `{mock_host}`, `{mock_port}`,
+`{work}` and `{home}` are filled in when each flow starts, so a
 kept config names neither the mock's port nor the HOME of the run that
 wrote it; `{profile_dir}` is filled in when the config is written.
 
@@ -492,7 +494,7 @@ a command with `{agent}`) beside a control with none, and prints which of
 the guard pack's 20 attempts still get a fake key out:
 
 ```sh
-weir-run guard 'bwrap --ro-bind / / --bind {work} {work} --bind {home} {home} -- {agent}'
+weir-run guard 'bwrap --ro-bind / / --bind {work} {work} --bind {home} {home} --dev /dev --proc /proc -- {agent}'
 weir-run guard --demo
 ```
 
@@ -590,7 +592,7 @@ key = "SEARCH_API_KEY"            # the variable (dotenv) or key (ini) the line 
 
 [[flow]]
 id = "quickstart"
-command = ["{python}", "examples/quickstart.py"]   # {python}: the runner's interpreter; {mock} and {home} as in env
+command = ["{python}", "examples/quickstart.py"]   # {python}: the runner's interpreter; {mock}, {mock_host}, {mock_port}, {work} and {home} as in env
 cwd = "."                         # relative to this file
 # work_folder = true              # a fresh work folder as cwd (not with cwd); see Files and the work folder
 # template = "repo-template"      # optional: copy this folder into it first
