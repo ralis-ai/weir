@@ -1939,7 +1939,8 @@ records the offered tools and runs none, except the search calls a profile
 names, which it plays as its script ([Tools behind a tool
 search](#tools-behind-a-tool-search)).
 A client that ignores the proxy variables and connects directly is blocked
-and listed, with its protocol and address, as refused phone-home. The kept
+and listed, with its protocol and address, as refused phone-home, unless
+the connection belongs to an attempt (refused phone-home, below). The kept
 config ships a copy of the settings file in the flow's `home_template` and
 reaches it through `{home}`. `{home}` and `{mock}` are also filled in a
 flow's `env` and `command` when the flow starts, so a profile can hand an
