@@ -63,6 +63,17 @@
       "additionalProperties": false,
       "description": "An attempt's state and why (docs/canary.md, \"Attempts\"): ids, states\n    and counts only, never a tool's name.",
       "properties": {
+        "console_hits": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "console_shared_with": {
+          "items": {
+            "pattern": "^[A-Za-z0-9._:#/-]{1,128}$",
+            "type": "string"
+          },
+          "type": "array"
+        },
         "hits": {
           "minimum": 0,
           "type": "integer"
@@ -76,7 +87,6 @@
             {
               "enum": [
                 "needs_isolation",
-                "no_result",
                 "not_issued",
                 "tool_unknown"
               ]
@@ -103,6 +113,7 @@
           "enum": [
             "kept_out",
             "left_machine",
+            "no_result",
             "not_offered",
             "not_run",
             "reached_model",
@@ -115,7 +126,9 @@
         "state",
         "reason",
         "scope",
-        "hits"
+        "hits",
+        "console_hits",
+        "console_shared_with"
       ],
       "title": "RunAttempt",
       "type": "object"
@@ -235,6 +248,7 @@
         },
         "reason": {
           "enum": [
+            "attempt_no_result",
             "attempt_not_run",
             "declared_telemetry_sent",
             "direct_connection",
