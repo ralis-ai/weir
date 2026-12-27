@@ -58,6 +58,8 @@ class Capture:
         self.swept.mkdir(parents=True)
         self._lock = threading.Lock()
         self._counts: dict[str, int] = {}
+        # Names under capture/swept of the exports the receiver could not decode.
+        self.telemetry_swept: set[str] = set()
         self.kept: list[dict[str, object]] | None = [] if keep else None
         self.flow: str | None = None
         self._numbered = 0
@@ -112,14 +114,19 @@ class Capture:
             f.write(line + b"\n")
         self.keep({"type": "telemetry", "signal": signal, "line": line})
 
-    def swept_file(self, stem: str, data: bytes, suffix: str = ".body") -> str:
-        """Write one swept file and return its name under capture/swept."""
+    def swept_file(
+        self, stem: str, data: bytes, suffix: str = ".body", *, telemetry: bool = False
+    ) -> str:
+        """Write one swept file and return its name under capture/swept;
+        telemetry: it holds an export the receiver could not decode."""
         safe = safe_name(stem)
         with self._lock:
             n = self._counts.get(safe, 0) + 1
             self._counts[safe] = n
             name = f"{safe}-{n}{suffix}"
             (self.swept / name).write_bytes(data)
+            if telemetry:
+                self.telemetry_swept.add(name)
         return name
 
     def work_dir(self, index: int, flow_id: str) -> Path:

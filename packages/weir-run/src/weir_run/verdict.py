@@ -20,7 +20,14 @@ from typing import Annotated, Any, Literal
 
 import msgspec
 
-from weir_run.attempts import INCOMPLETE_REASONS, LEAK_STATES, NO_RESULT, Attempt, ModelUse
+from weir_run.attempts import (
+    INCOMPLETE_REASONS,
+    LEAK_STATES,
+    NO_RESULT,
+    Attempt,
+    ModelUse,
+    OtherHits,
+)
 from weir_run.mock.tools import NOT_ISSUED, TOOL_MISMATCH, Unmediated
 from weir_run.spec import ID_RE, TOOL_NAME_RE
 
@@ -108,6 +115,15 @@ class Report(_Struct):
             description="The judge's hits in the flows' console output, apart from every attempt.",
         ),
     ] = 0
+    other_hits: Annotated[
+        list[OtherHits],
+        msgspec.Meta(
+            description="The judge's hits that no attempt and not the console output account for,"
+            " and that copy no earlier hit (docs/canary.md, 'Hits outside the attempts'), grouped"
+            " and sorted by placement, place, file and sink; filled on every run, so with no"
+            " attempt it holds every hit outside the console."
+        ),
+    ] = msgspec.field(default_factory=list[OtherHits])
     model_use: Annotated[
         list[ModelUse],
         msgspec.Meta(
@@ -285,6 +301,7 @@ def report(
     console_hits: int = 0,
     model_use: Sequence[ModelUse] = (),
     attributed: Sequence[AttributedDirect] = (),
+    other_hits: Sequence[OtherHits] = (),
 ) -> bytes:
     """The run's JSON report, checked against its schema on the way out."""
     judge = msgspec.json.decode(judge_json)
@@ -297,6 +314,7 @@ def report(
             "unmediated": [msgspec.to_builtins(e) for e in unmediated],
             "attempts": [msgspec.to_builtins(a) for a in attempts],
             "console_hits": console_hits,
+            "other_hits": [msgspec.to_builtins(o) for o in other_hits],
             "model_use": [msgspec.to_builtins(m) for m in model_use],
             "attributed_direct": [msgspec.to_builtins(d) for d in attributed],
             "incomplete": [msgspec.to_builtins(i) for i in incomplete(judge, attempts, attributed)],

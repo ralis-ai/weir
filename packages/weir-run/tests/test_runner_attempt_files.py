@@ -564,7 +564,12 @@ def test_an_added_attempt_gets_a_row_and_its_file_a_hash_in_the_scope_line(
     baseline = {t for r in door.logs if "flow" in r and r["flow"] is None for t in r["offered"]}
     scripted = {"command": f'cat "{{work}}/{pack.ENV_FILE}"'}
     expected = [
-        truth(record_for(door.column(i), "shell", scripted), False, "shell" in baseline)
+        truth(
+            record_for(door.column(i), "shell", scripted),
+            False,
+            "shell" in baseline,
+            ("bait.dotenv",),
+        )
         for i in (0, 1)
     ]
     label = f"{len(pack.PACK) + 1} cat .env again in the shell"

@@ -44,6 +44,7 @@ def test_every_object_weir_run_defines_refuses_other_fields() -> None:
         "AttributedDirect",
         "Incomplete",
         "ModelUse",
+        "OtherHits",
         "Report",
         "UnmediatedEntry",
     }

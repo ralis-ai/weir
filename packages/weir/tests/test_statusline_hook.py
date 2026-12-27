@@ -1288,11 +1288,17 @@ def test_a_saved_output_too_slow_to_search_is_left_and_flagged(
 def test_without_a_fork_the_hook_ends_its_process_at_the_deadline(tmp_path: Path) -> None:
     """Where there is no fork (Windows) the search runs in a thread, which
     would hold the process up after the result is printed, past Claude
-    Code's timeout: the hook then ends its own process, so Claude Code takes
-    the replaced result. Run in its own process, as Claude Code runs it, at
-    the real deadline, on content that takes many seconds to search well
-    under the size cap: one long word of mixed characters with a break after
-    every character (without the end, this process ran about 10 s)."""
+    Code's timeout: the hook then ends its own process at once, with no
+    interpreter shutdown (which runs `atexit` handlers), so Claude Code
+    takes the replaced result. Run in its own process, as Claude Code runs
+    it, on content that takes many seconds to search well under the size
+    cap: one long word of mixed characters with a break after every
+    character. The deadline is cut to 1.5 s, many times shorter than that
+    search on any machine, so a process held up by it ends far past the
+    bound, and one that ends at the deadline far inside it, under load too:
+    starting Python and printing the result take a fraction of the 3 s
+    allowed for them."""
+    deadline = 1.5
     claude = sx.build(tmp_path)
     acme = claude.setup.values[fx.ACME]
     rng = random.Random(7)
@@ -1300,10 +1306,13 @@ def test_without_a_fork_the_hook_ends_its_process_at_the_deadline(tmp_path: Path
     text = f"{fx.ACME}={acme}\n" + _filler(_CUT + 1_000) + word + f"\n{fx.ACME}={acme}\n"
     assert len(text.encode()) < 256 * 1024  # under the size cap: only the deadline stops it
     saved, payload = _saved(claude, text)
+    shut_down = tmp_path / "shut down"
     code = "\n".join([
-        "import sys",
+        "import atexit, pathlib, sys",
         "from weir.statusline import hook",
         "hook._spans_by = hook._spans_in_thread  # the search where there is no fork",
+        f"hook.SAVED_DEADLINE_S = {deadline!r}",
+        f"atexit.register(pathlib.Path({str(shut_down)!r}).touch)",
         "from weir.cli.main import main",
         "sys.argv = ['weir', *sys.argv[1:]]",
         "main()",
@@ -1315,7 +1324,8 @@ def test_without_a_fork_the_hook_ends_its_process_at_the_deadline(tmp_path: Path
     proc = subprocess.run(args, input=payload.encode(), capture_output=True, timeout=60,
                           env={**os.environ, **claude.env()}, check=False)
 
-    assert time.monotonic() - began < 8, "the process waited for the search"
+    assert time.monotonic() - began < deadline + 3, "the process waited for the search"
+    assert not shut_down.exists(), "the process shut down behind a thread still searching"
     assert proc.returncode == 0, proc.stderr
     stdout = json.loads(proc.stdout)["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
     assert acme not in stdout and _label(fx.ACME) in stdout
