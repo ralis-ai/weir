@@ -234,6 +234,7 @@ class Hit(msgspec.Struct, frozen=True):
     signal: Signal
     span: str | None
     span_id: str | None
+    span_index: int | None
     log_record: int | None
     metric: str | None
     sink: str | None
