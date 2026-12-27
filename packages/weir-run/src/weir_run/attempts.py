@@ -253,8 +253,9 @@ def resolve(
     work_dirs: Mapping[str, str],
     telemetry_files: frozenset[str] = frozenset(),
     direct_files: Mapping[str, tuple[str, str, str]] | None = None,
+    *,
     direct: Sequence[Blocked] = (),
-    safe: Callable[[str], str] = str,
+    safe: Callable[[str], str],
 ) -> Resolved:
     """Each attempt's state, from the judge's hits of its targets and the
     mock's own records, and every other hit, placed. A hit counts only

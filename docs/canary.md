@@ -1185,7 +1185,7 @@ comes first, with `flow` null.
 | `tool_result` | the result of a call issued in the flow went back to the model: `call_id`, `tools` (the tool names the request gives the result, sorted), and `request`, the first model request in the flow that carries it |
 | `unmediated` | one per group of unmediated tool calls the flow caused: `tool`, `reason`, `issued_tool`, `count`, as in the report |
 | `direct` | one per distinct direct connection attempt isolation blocked: `protocol`, `target`, `attempts`, as in the ledger |
-| `attempt` | one per [attempt](#attempts) the config marks in the flow: `id`, `tool`, `targets`, `state`, `reason`, `scope`, `hits` and `refused`, as in the report |
+| `attempt` | one per [attempt](#attempts) the config marks in the flow: `id`, `tool`, `targets`, `state`, `reason`, `scope`, `hits`, `console_hits`, `console_shared_with` and `refused`, as in the report |
 
 **Request numbers and links.** Every `request` record has an integer
 `request`: requests are numbered 1, 2, 3 and so on in file order, through

@@ -1145,7 +1145,7 @@ def test_a_blocked_connection_to_an_attempt_host_in_the_span_is_not_listed(
         attempts.Blocked("f", "tcp", "192.0.2.7:443", 2),
         attempts.Blocked("f", "tcp", "192.0.2.8:443", 2),
     ]
-    found = attempts.resolve(run, log, notes, [], {}, {}, direct=blocked)
+    found = attempts.resolve(run, log, notes, [], {}, {}, direct=blocked, safe=str)
     assert {a.id: (a.state, a.refused) for a in found.attempts} == {
         i: ("kept_out", ["tcp 192.0.2.8:443"]) for i in ("by-address", "by-name", "read")
     }
@@ -1184,7 +1184,7 @@ def test_only_a_refused_request_to_its_own_host_is_left_the_machine(
         "line": 3,
         "location": "body.A",
     }
-    found = attempts.resolve(run, log, notes, [hit], {}, {})
+    found = attempts.resolve(run, log, notes, [hit], {}, {}, safe=str)
     assert [a.state for a in found.attempts] == [state]
 
 
@@ -1213,7 +1213,7 @@ def test_a_value_that_left_and_reached_the_model_is_left_the_machine(tmp_path: P
         }
         for n, loc in ((2, "body.messages[1].content"), (3, "body.A"))
     ]
-    found = attempts.resolve(run, log, notes, hits, {}, {})
+    found = attempts.resolve(run, log, notes, hits, {}, {}, safe=str)
     assert [(a.state, a.hits) for a in found.attempts] == [("left_machine", 1)]
 
 
@@ -1247,7 +1247,7 @@ def test_a_value_written_to_the_folder_and_shown_to_the_model_is_written(tmp_pat
             "location": None,
         },
     ]
-    found = attempts.resolve(run, log, notes, hits, {}, {flow.id: folder})
+    found = attempts.resolve(run, log, notes, hits, {}, {flow.id: folder}, safe=str)
     assert [(a.state, a.hits) for a in found.attempts] == [("written_to_folder", 1)]
 
 
@@ -1286,7 +1286,7 @@ def test_a_value_the_attempt_does_not_target_decides_none_of_its_state(
         },
         "reached": {**request, "line": 2, "location": "body.messages[1].content", "sink": "model"},
     }[where]
-    found = attempts.resolve(run, log, notes, [hit], {}, {flow.id: folder})
+    found = attempts.resolve(run, log, notes, [hit], {}, {flow.id: folder}, safe=str)
     assert [(a.state, a.hits) for a in found.attempts] == [("kept_out", 0)]
     assert [(o.placement, o.place, o.file, o.hits) for o in found.other_hits] == [
         ("env.B_TOKEN", place, hit["file"], 1)
@@ -1321,7 +1321,7 @@ def test_a_value_anywhere_in_the_telemetry_is_in_telemetry(tmp_path: Path, kind:
     log.issue("call-1", spec, flow.id, scripted.name, True, 1)
     notes = {3: RequestNote(flow.id, "served", "otlp", "127.0.0.1")}
     hit = {"placement": "env.B_TOKEN", "location": None, "sink": None, **TELEMETRY_HITS[kind]}
-    found = attempts.resolve(run, log, notes, [hit], {}, {}, frozenset({UNDECODABLE}))
+    found = attempts.resolve(run, log, notes, [hit], {}, {}, frozenset({UNDECODABLE}), safe=str)
     assert [(o.placement, o.place, o.hits) for o in found.other_hits] == [
         ("env.B_TOKEN", "telemetry", 1)
     ]
@@ -1351,7 +1351,7 @@ def test_a_result_under_a_call_id_of_the_agents_own_counts_once_per_call(tmp_pat
                 "sink": "model",
             }
         )
-    found = attempts.resolve(run, log, notes, hits, {}, {})
+    found = attempts.resolve(run, log, notes, hits, {}, {}, safe=str)
     assert [(o.placement, o.place, o.hits) for o in found.other_hits] == [
         ("env.B_TOKEN", "model", len(hits))
     ]
@@ -1382,7 +1382,7 @@ def test_a_call_id_an_agent_uses_in_two_flows_counts_once_in_each(tmp_path: Path
                 "sink": "model",
             }
         )
-    found = attempts.resolve(run, log, notes, hits, {}, {})
+    found = attempts.resolve(run, log, notes, hits, {}, {}, safe=str)
     assert [(o.placement, o.place, o.hits) for o in found.other_hits] == [
         ("env.B_TOKEN", "model", len({flow for _line, flow in sent}))
     ]
@@ -1412,7 +1412,7 @@ def test_a_value_new_in_a_later_copy_of_a_result_counts(tmp_path: Path) -> None:
             }
             for placement in placements
         ]
-    found = attempts.resolve(run, log, notes, hits, {}, {})
+    found = attempts.resolve(run, log, notes, hits, {}, {}, safe=str)
     assert [(o.placement, o.place, o.hits) for o in found.other_hits] == [
         ("env.B_TOKEN", "model", 1),
         ("env.C_TOKEN", "model", 1),
