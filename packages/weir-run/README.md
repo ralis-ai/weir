@@ -181,7 +181,8 @@ column's scope line prints, and an agent that behaves the same gives the
 same states and counts on every run of it. Every judge hit in `r.json`
 (`judge.hits`) names a file and line, every request and telemetry record in
 `e.jsonl` its own `line`, and every attempt the `call_id` of its call,
-null when the call was never issued. The steps for each state are in
+null when the call was never issued. The steps for each state, and for
+the rows outside the attempts below, are in
 [Attempts](../../docs/canary.md#attempts) ("Tracing a count").
 
 A `no result sent back` cell adds `(console N)` when the agent's output
