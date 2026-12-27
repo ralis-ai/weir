@@ -450,8 +450,19 @@ class CheckRun:
         exporter = capture_export.Exporter(self.ledger, literals, port)
         found = [] if self.resolved is None else self.resolved.attempts
         made = [msgspec.to_builtins(a) for a in found]
+        files = {key: name for name, key in self.direct_files.items()}
+        owners = {
+            key: [
+                attempt.id
+                for flow, call, attempt in self.spec.attempts()
+                if attempt_states.owns(call, flow.id, *key)
+            ]
+            for key in self.direct
+        }
         path.write_bytes(
-            exporter.export(self.capture.kept, flows_run, unmediated, self.direct, made)
+            exporter.export(
+                self.capture.kept, flows_run, unmediated, self.direct, made, files, owners
+            )
         )
 
     def redacted(self, data: bytes) -> str:

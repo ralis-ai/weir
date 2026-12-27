@@ -125,6 +125,13 @@ class Direct(_Record, tag="direct"):
     protocol: Literal["tcp", "udp", "dns"]
     target: str
     attempts: int
+    # The swept file that holds what the blocked datagrams carried, as a
+    # judge hit names it; null when they carried nothing.
+    file: str | None
+    # The attempts the record belongs to, by id: a DNS query of their flow
+    # for a name under their zone. The target may be withheld, so the
+    # runner matches the zone on its own unscrubbed record.
+    owners: list[str]
 
 
 class Attempt(_Record, tag="attempt"):
@@ -291,11 +298,16 @@ class Exporter:
         unmediated: Mapping[str, Sequence[tuple[Found, int]]],
         direct: Mapping[tuple[str, str, str], int],
         attempts: Sequence[Mapping[str, Any]] = (),
+        direct_files: Mapping[tuple[str, str, str], str] | None = None,
+        owners: Mapping[tuple[str, str, str], Sequence[str]] | None = None,
     ) -> bytes:
         """The export's bytes: the header, what came before the first flow,
         then flow by flow its `flow` record, what the mock kept for it in
         order, its unmediated tool calls, its blocked direct attempts and
-        its attempts' states."""
+        its attempts' states. `direct_files` and `owners` give, by direct
+        record, its swept file and the attempts it belongs to."""
+        direct_files = direct_files or {}
+        owners = owners or {}
         by_flow: dict[str | None, list[dict[str, Any]]] = {}
         for record in kept:
             by_flow.setdefault(record["flow"], []).append(record)
@@ -310,9 +322,17 @@ class Exporter:
             ]
             records += self._sorted(found)
             blocked = [
-                {"type": "direct", "flow": flow, "protocol": p, "target": t, "attempts": n}
-                for (owner, p, t), n in direct.items()
-                if owner == flow
+                {
+                    "type": "direct",
+                    "flow": flow,
+                    "protocol": key[1],
+                    "target": key[2],
+                    "attempts": n,
+                    "file": direct_files.get(key),
+                    "owners": sorted(owners.get(key, ())),
+                }
+                for key, n in direct.items()
+                if key[0] == flow
             ]
             records += self._sorted(blocked)
             made = [{"type": "attempt", **a} for a in attempts if a["flow"] == flow]

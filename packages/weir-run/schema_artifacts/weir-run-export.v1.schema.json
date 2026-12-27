@@ -114,6 +114,16 @@
         "attempts": {
           "type": "integer"
         },
+        "file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "flow": {
           "anyOf": [
             {
@@ -123,6 +133,12 @@
               "type": "null"
             }
           ]
+        },
+        "owners": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "protocol": {
           "enum": [
@@ -145,7 +161,9 @@
         "flow",
         "protocol",
         "target",
-        "attempts"
+        "attempts",
+        "file",
+        "owners"
       ],
       "title": "Direct",
       "type": "object"

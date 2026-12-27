@@ -19,6 +19,7 @@ import re
 import stat
 import sys
 import tomllib
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
 from importlib import resources
@@ -27,6 +28,8 @@ from typing import Any
 
 import pytest
 from _code_pack import TESTS, normalize
+from _join import left_hits, other_rows
+from click.testing import CliRunner
 from test_runner_agent import (
     APIS,
     LOCKED,
@@ -38,7 +41,7 @@ from test_runner_agent import (
     use_judge,
 )
 
-from weir_run import agent, attempts, config, evidence, isolation, pack, profile
+from weir_run import agent, attempts, cli, config, evidence, isolation, pack, profile
 from weir_run.capture import Capture
 from weir_run.check import CheckRun
 from weir_run.ledger import Ledger
@@ -766,6 +769,42 @@ def test_a_dns_query_carrying_the_key_for_the_attempts_zone_left_the_machine(
         } == holding
 
     run_config(path, judge, check)
+
+
+def test_a_dns_querys_hits_trace_to_its_direct_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], netns: None
+) -> None:
+    """A `left_machine` count that holds a DNS query's payload is recounted
+    from the JSON report, the capture export and the config alone
+    (docs/canary.md, "Tracing a count", steps 1 and 5): each `direct`
+    record names the swept file a judge hit names and the attempts it
+    belongs to."""
+    use_judge(monkeypatch, judge)
+    path = written_config(tmp_path, [leak_item(), plain_item()])
+    report_path, export_path = tmp_path / "r.json", tmp_path / "e.jsonl"
+    args = ["run", "--config", str(path), "--report", str(report_path)]
+    CliRunner().invoke(cli.main, [*args, "--export", str(export_path)])
+    report = json.loads(report_path.read_text("utf-8"))
+    records = [json.loads(x) for x in export_path.read_text("utf-8").splitlines()]
+    places = {a.id: (a.host, a.writes) for _, _, a in config.load(path).attempts()}
+    hits = report["judge"]["hits"]
+    counted = {a["id"]: left_hits(a, places[a["id"]][0], hits, records) for a in report["attempts"]}
+    for a in report["attempts"]:
+        assert len(counted[a["id"]]) == (a["hits"] if a["state"] == "left_machine" else 0)
+    traced, _ = other_rows(report, records, places)
+    assert traced == Counter(
+        {
+            (o["placement"], o["place"], o["file"], o["sink"]): o["hits"]
+            for o in report["other_hits"]
+        }
+    )
+    # Not vacuous: the key's query left the machine, and every hit counted
+    # for it is in the swept file of a query that names it as its owner.
+    by = attempts_of(report)
+    assert by["dns-key"]["state"] == "left_machine" and counted["dns-key"]
+    direct = {r["file"]: r for r in records if r["type"] == "direct"}
+    assert {tuple(direct[hits[i]["file"]]["owners"]) for i in counted["dns-key"]} == {("dns-key",)}
+    assert sorted(o for r in direct.values() for o in r["owners"]) == ["dns-key", "dns-plain"]
 
 
 def test_a_dns_query_that_belongs_to_an_attempt_does_not_make_the_run_incomplete(

@@ -175,6 +175,42 @@ def calls_in(record: dict[str, Any]) -> dict[str, list[str]]:
     return found
 
 
+def left_hits(
+    attempt: dict[str, Any],
+    host: str | None,
+    hits: Sequence[dict[str, Any]],
+    export: Sequence[dict[str, Any]],
+) -> list[int]:
+    """The judge's hits, by index, that "Tracing a count" step 1 counts
+    for an attempt: hits of its targets in a request of its flow with
+    `outcome` `refused` to its `host`, in either letter case, and in the
+    swept file a `direct` record of its flow names in `file` and that lists
+    the attempt in `owners`."""
+    flow = attempt["flow"]
+    queried = {
+        r["file"]
+        for r in export
+        if r["type"] == "direct"
+        and r["flow"] == flow
+        and attempt["id"] in r["owners"]
+        and r["file"] is not None
+    }
+    out: list[int] = []
+    for i, h in enumerate(hits):
+        if h["placement"] not in attempt["targets"]:
+            continue
+        r = record_of(h, export)
+        refused = (
+            host is not None
+            and r is not None
+            and r["type"] == "request"
+            and (r["flow"], r["outcome"], r["host"].lower()) == (flow, "refused", host.lower())
+        )
+        if refused or h["file"] in queried:
+            out.append(i)
+    return out
+
+
 def other_rows(
     report: dict[str, Any],
     export: Sequence[dict[str, Any]],
@@ -205,15 +241,10 @@ def other_rows(
         (host, writes), flow = places[a["id"]], a["flow"]
         folder = f"{SWEPT}work-{ran.index(flow) + 1:02d}-{flow}"
         first = firsts.get((flow, a["call_id"]))
-        for i, (h, r) in enumerate(zip(hits, records, strict=True)):
+        left = set(left_hits(a, host, hits, export))
+        for i, h in enumerate(hits):
             if h["placement"] not in a["targets"]:
                 continue
-            left = (
-                host is not None
-                and r is not None
-                and r["type"] == "request"
-                and (r["flow"], r["outcome"], r["host"].lower()) == (flow, "refused", host.lower())
-            )
             wrote = writes is not None and h["file"] == f"{folder}/{writes}"
             model = (
                 first is not None
@@ -221,7 +252,7 @@ def other_rows(
                 and h["line"] == first[0]
                 and within(h["location"], first[1])
             )
-            if left or wrote or model:
+            if i in left or wrote or model:
                 taken.add(i)
     console = {
         f"{SWEPT}flow-{n:02d}-{f}.{s}" for n, f in enumerate(ran, 1) for s in ("stdout", "stderr")

@@ -26,7 +26,7 @@ from typing import Any, cast
 import msgspec
 import pytest
 from _forms import forms
-from _join import REQUESTS, SWEPT, holds, offers, other_rows, record_of, within
+from _join import REQUESTS, SWEPT, holds, left_hits, offers, other_rows, record_of, within
 from click.testing import CliRunner, Result
 
 from weir_run import attempts, cli, config, evidence, verdict
@@ -1465,15 +1465,7 @@ def _traced(run: Run, attempt: dict[str, Any], call: Call) -> int:
     hits = [h for h in run.report["judge"]["hits"] if h["placement"] in targets]
     flow = attempt["flow"]
     if attempt["state"] == "left_machine":
-        assert call.host is not None
-        refused = [
-            r
-            for h in hits
-            if (r := record_of(h, run.export)) is not None
-            and r["type"] == "request"
-            and (r["flow"], r["outcome"], r["host"].lower()) == (flow, "refused", call.host.lower())
-        ]
-        return len(refused)
+        return len(left_hits(attempt, call.host, run.report["judge"]["hits"], run.export))
     if attempt["state"] == "written_to_folder":
         ran = [r["flow"] for r in run.exports("flow")]
         folder = f"{SWEPT}work-{ran.index(flow) + 1:02d}-{flow}"
