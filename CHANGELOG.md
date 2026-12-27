@@ -11,9 +11,10 @@
   of each request and `CONNECT` the mock refused, and each direct
   connection isolation blocked, in its flow after the model request whose
   reply issued the call and before the one that first carried its result,
-  apart from any attempt's own host. Isolation reads its packets before
-  each request is recorded, so a direct connection is placed among the
-  requests. The text row reads `kept out (tool web_fetch, the check refused vet.example while
+  apart from any attempt's own host and any DNS query that belongs to an
+  attempt of the flow. Isolation reads its packets before each request is
+  recorded, so a direct connection is placed among the requests. The text
+  row reads `kept out (tool web_fetch, the check refused vet.example while
   it ran)`, `weir-run agent` prints `kept out (check refused)` and a `check
   refused while ... ran in ...` line under the column's scope line, and the
   JSON report and the capture export carry the list, keeping

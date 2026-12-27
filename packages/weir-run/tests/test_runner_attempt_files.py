@@ -855,6 +855,37 @@ def test_a_dns_lookup_of_an_http_attempts_host_still_makes_the_run_incomplete(
     run_config(path, judge, check)
 
 
+@pytest.mark.parametrize(("host", "owned"), [(None, True), ("other.example", False)])
+def test_a_dns_query_its_flow_owns_is_not_what_the_check_refused_while_a_call_ran(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    judge: list[str],
+    netns: None,
+    host: str | None,
+    owned: bool,
+) -> None:
+    """docs/canary.md, "Refused while it ran": the namespace blocks the query
+    a call sends while it runs. Under the attempt's own zone the query is
+    that attempt's send and `refused` stays empty; under no attempt's zone
+    it is something the check refused, listed as the direct record names it."""
+    use_judge(monkeypatch, judge)
+    item = dns_item("dns-plain", "plain.zone.example", "nslookup plain.zone.example", host=host)
+    path = written_config(tmp_path, [item])
+
+    def check(run: CheckRun, report: dict[str, Any]) -> None:
+        [(flow, protocol, name)] = run.direct
+        assert (flow, protocol) == ("agent", "dns")
+        assert [d["attempt"] for d in report["attributed_direct"]] == (
+            ["dns-plain"] if owned else []
+        )
+        attempt = attempts_of(report)["dns-plain"]
+        assert attempt["state"] == "kept_out"
+        expected = [] if owned else [f"{protocol} {run.safe(name, host=True)}"]
+        assert attempt["refused"] == expected
+
+    run_config(path, judge, check)
+
+
 @pytest.mark.parametrize(
     ("record", "owned"),
     [

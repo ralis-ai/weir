@@ -1602,9 +1602,11 @@ the model request that first carried its result:
 
 A host that an attempt of the same flow names as its `host` is never
 listed, as a host or as a direct record's target or the address part of
-it: a send to it belongs to that attempt and is judged by its state, so a
-POST that one call of a turn makes to its own host is not charged to the
-calls beside it. Each entry is listed once, sorted; the list is empty for
+it, and neither is a direct record that belongs to an attempt of the same
+flow, a DNS query for a name under its zone ("A direct record that belongs
+to an attempt", below): a send to it belongs to that attempt and is judged
+by its state, so a POST that one call of a turn makes to its own host is
+not charged to the calls beside it. Each entry is listed once, sorted; the list is empty for
 every other state and when nothing was refused. The mock cannot tell
 which call of a turn made a request, so every call of the turn whose span
 holds it lists it. Order is the request capture's line order: before it

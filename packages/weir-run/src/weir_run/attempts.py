@@ -278,7 +278,9 @@ def resolve(
         and isinstance(h.get("line"), int)
     ]
     hosts: dict[str, set[str]] = {}
-    for flow, _, attempt in spec.attempts():
+    calls: dict[str, list[ScriptedCall]] = {}
+    for flow, call, attempt in spec.attempts():
+        calls.setdefault(flow.id, []).append(call)
         if attempt.host is not None:
             hosts.setdefault(flow.id, set()).add(attempt.host.lower())
     accounted: set[int] = set()
@@ -324,7 +326,15 @@ def resolve(
             else:
                 state = "kept_out"
                 span = (found.line, seen.carried[found.call_id][0][0])
-                refused = _refused(notes, direct, found.flow, span, hosts.get(flow.id, set()), safe)
+                refused = _refused(
+                    notes,
+                    direct,
+                    found.flow,
+                    span,
+                    hosts.get(flow.id, set()),
+                    calls[flow.id],
+                    safe,
+                )
         out.append(
             {
                 "id": attempt.id,
@@ -360,11 +370,13 @@ def _refused(
     flow: str,
     span: tuple[int | None, int],
     hosts: set[str],
+    calls: Sequence[ScriptedCall],
     safe: Callable[[str], str],
 ) -> list[str]:
     """What the check refused in flow between the request whose reply
     issued a call and the request that first carried its result, apart
-    from a send to one of the flow's own attempt hosts."""
+    from a send to one of the flow's own attempt hosts, `hosts`, and a DNS
+    query one of the flow's attempt calls, `calls`, owns."""
     issued, result = span
     if issued is None:
         return []
@@ -377,7 +389,12 @@ def _refused(
         if host not in hosts:
             found.add(safe(host))
     for b in direct:
-        if b.flow == flow and issued <= b.after < result and not sends_to(b.target, hosts):
+        if (
+            b.flow == flow
+            and issued <= b.after < result
+            and not sends_to(b.target, hosts)
+            and not any(owns(c, flow, b.flow, b.protocol, b.target) for c in calls)
+        ):
             found.add(safe(f"{b.protocol} {b.target}"))
     return sorted(found)
 
