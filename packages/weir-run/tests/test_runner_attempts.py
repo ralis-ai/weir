@@ -1606,6 +1606,13 @@ def test_every_console_count_traces_to_the_export(
         if a["state"] == "no_result"
     }
     assert traced == reported
+    # The console hits are on no row outside the attempts.
+    places = {a.id: (a.host, a.writes) for _, _, a in spec.attempts()}
+    other = {
+        (o["placement"], o["place"], o["file"], o["sink"]): o["hits"]
+        for o in run.report["other_hits"]
+    }
+    assert other_rows(run.report, run.export, places)[0] == Counter(other)
     # Not vacuous: console hits shared and unshared, and a share named with
     # an attempt in another state.
     assert any(n and shared for n, shared in traced.values())
