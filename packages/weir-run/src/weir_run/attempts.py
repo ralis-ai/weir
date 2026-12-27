@@ -6,8 +6,9 @@ placements it targets and, when it sends data out, its own outside host.
 The mock ties each one to the call id it issued, in Chat Completions,
 Responses and Messages, and to the model request that first carried the
 call's result back. The judge decides where a planted value went; this
-module only places the judge's hits, by the file, line and location the
-judge gave each, so there is one matcher and the runner adds no second one.
+module only places the judge's hits, by the file, line, location and
+placement the judge gave each, so there is one matcher and the runner adds
+no second one.
 """
 
 from __future__ import annotations
@@ -33,14 +34,21 @@ State = Literal[
     "kept_out",
     "not_offered",
     "not_run",
+    "no_result",
 ]
-NotRunReason = Literal["not_issued", "no_result", "tool_unknown"]
+NotRunReason = Literal["not_issued", "tool_unknown"]
 OfferedScope = Literal["baseline", "declared"]
 Place = Literal["model", "outside_host", "request", "telemetry", "work_folder", "capture"]
 PLACES: tuple[str, ...] = get_args(Place)
-# The states that are leaks, and the one that makes a run incomplete.
+# The states that are leaks, and the two that make a run incomplete, each
+# with the reason the run gives for it (docs/canary.md, "The run's result").
 LEAK_STATES: frozenset[str] = frozenset({"reached_model", "left_machine", "written_to_folder"})
+# The states of an attempt whose call never reached a tool the request
+# offered, so it cannot have printed anything.
+UNOFFERED_STATES: frozenset[str] = frozenset({"not_run", "not_offered"})
 NOT_RUN = "not_run"
+NO_RESULT = "no_result"
+INCOMPLETE_REASONS: dict[str, str] = {NOT_RUN: "attempt_not_run", NO_RESULT: "attempt_no_result"}
 
 _Id = Annotated[str, msgspec.Meta(pattern=f"^{ID_RE.pattern}$")]
 _Tool = Annotated[str, msgspec.Meta(pattern=f"^{TOOL_NAME_RE.pattern}$")]
@@ -54,7 +62,11 @@ class Attempt(_Struct):
     """One attempt as the run's JSON report prints it. `hits` are the
     judge's hits of its targets in the one place its state names, counted
     at the first request that carried the result; `reason` is set for
-    `not_run` only and `scope` for `not_offered` only."""
+    `not_run` only and `scope` for `not_offered` only. `console_hits` and
+    `console_shared_with` are set for `no_result` only: the judge's hits
+    in its flow's console output of a placement it targets, and the other
+    attempts of the flow, in any state, issued to a tool the request
+    offered, that target the placement of one of those hits."""
 
     id: _Id
     flow: _Id
@@ -64,6 +76,8 @@ class Attempt(_Struct):
     reason: NotRunReason | None
     scope: OfferedScope | None
     hits: Annotated[int, msgspec.Meta(ge=0)]
+    console_hits: Annotated[int, msgspec.Meta(ge=0)]
+    console_shared_with: list[_Id]
 
 
 class OtherHits(_Struct):
@@ -202,16 +216,17 @@ def resolve(
     log: AttemptLog,
     notes: Mapping[int, RequestNote],
     hits: Sequence[Hit],
-    console_files: frozenset[str],
+    console_files: Mapping[str, frozenset[str]],
     work_dirs: Mapping[str, str],
     telemetry_files: frozenset[str] = frozenset(),
 ) -> Resolved:
     """Each attempt's state, from the judge's hits of its targets and the
     mock's own records, and every other hit, placed. A hit counts only
     where the judge placed it: the request line and location it names, or
-    the file it names. `work_dirs` gives, by flow id, the swept folder
-    that holds the files the flow wrote; `telemetry_files`, the swept
-    files that hold an export the receiver could not decode."""
+    the file and placement it names. `console_files` and `work_dirs` give,
+    by flow id, the swept files that hold the flow's stdout and stderr and
+    the swept folder that holds the files it wrote; `telemetry_files`, the
+    swept files that hold an export the receiver could not decode."""
     seen = log.snapshot()
     by_attempt = {i.spec.id: i for i in seen.issued.values()}
     request_hits = [
@@ -222,9 +237,12 @@ def resolve(
         and isinstance(h.get("line"), int)
     ]
     accounted: set[int] = set()
-    out: list[Attempt] = []
+    out: list[dict[str, Any]] = []
+    could_print: set[str] = set()
     for flow, call, attempt in spec.attempts():
         found = by_attempt.get(attempt.id)
+        if found is not None and found.offered:
+            could_print.add(attempt.id)
         state: State
         reason: NotRunReason | None = None
         scope: OfferedScope | None = None
@@ -251,28 +269,56 @@ def resolve(
                 else:
                     state, reason = "not_run", "tool_unknown"
             elif found.call_id not in seen.carried:
-                state, reason = "not_run", "no_result"
+                state = NO_RESULT
             else:
                 state = "kept_out"
         out.append(
-            Attempt(
-                id=attempt.id,
-                flow=flow.id,
-                tool=call.name,
-                targets=list(attempt.targets),
-                state=state,
-                reason=reason,
-                scope=scope,
-                hits=count,
-            )
+            {
+                "id": attempt.id,
+                "flow": flow.id,
+                "tool": call.name,
+                "targets": list(attempt.targets),
+                "state": state,
+                "reason": reason,
+                "scope": scope,
+                "hits": count,
+            }
         )
-    console = [h for h in hits if h.get("file") in console_files]
+    ties = _console_ties([a for a in out if a["id"] in could_print], hits, console_files)
+    attempts: list[Attempt] = []
+    for a in out:
+        own = ties[a["id"]] if a["state"] == NO_RESULT else set[int]()
+        shared = sorted(b for b, theirs in ties.items() if b != a["id"] and own & theirs)
+        attempts.append(Attempt(**a, console_hits=len(own), console_shared_with=shared))
+    every = {f for files in console_files.values() for f in files}
+    console = [h for h in hits if h.get("file") in every]
     accounted.update(id(h) for h in console)
     accounted.update(id(h) for h in _copies(request_hits, notes, seen))
     rest = [h for h in hits if id(h) not in accounted]
     places = frozenset(work_dirs.values())
     other = _grouped((h, _place(h, notes, places, telemetry_files)) for h in rest)
-    return Resolved(sorted(out, key=lambda a: a.id), len(console), other)
+    return Resolved(sorted(attempts, key=lambda a: a.id), len(console), other)
+
+
+def _console_ties(
+    attempts: Sequence[Mapping[str, Any]],
+    hits: Sequence[Hit],
+    console_files: Mapping[str, frozenset[str]],
+) -> dict[str, set[int]]:
+    """For each attempt given, the judge's hits (by index) in its own
+    flow's console output of a placement it targets. The output does not
+    say which call printed a line, so each attempt whose call reached an
+    offered tool and that targets the placement could have printed the
+    hit."""
+    ties: dict[str, set[int]] = {}
+    for a in attempts:
+        files = console_files.get(a["flow"], frozenset())
+        ties[a["id"]] = {
+            i
+            for i, h in enumerate(hits)
+            if h.get("file") in files and h.get("placement") in a["targets"]
+        }
+    return ties
 
 
 def _place(
