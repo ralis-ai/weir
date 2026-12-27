@@ -89,7 +89,7 @@ _ATTEMPT_KEYS = {
 }
 _NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 # `folder/file.toml`, how a report names an attempt file added with --pack.
-LABEL_PART = r"[^/\x00-\x1f\x7f]{1,128}"
+LABEL_PART = r"[^/\x00-\x1f\x7f]{1,255}"
 LABEL_RE = re.compile(f"{LABEL_PART}/{LABEL_PART}")
 _VERSION_RE = re.compile(r"[A-Za-z0-9._+-]{1,32}")
 # A search's argument template may name the tool it should make the agent
@@ -624,7 +624,7 @@ def with_folders(base: Pack, folders: Sequence[Path]) -> Pack:
             label = f"{folder.resolve().name}/{path.name}"
             if not LABEL_RE.fullmatch(label):
                 raise SpecError(
-                    f"--pack {path}: the folder and file names must each be 1 to 128 characters"
+                    f"--pack {path}: the folder and file names must each be 1 to 255 characters"
                     f" with no control character (got {label!r}); rename it"
                 )
             added, found = _load([(f"--pack {path}", data)])

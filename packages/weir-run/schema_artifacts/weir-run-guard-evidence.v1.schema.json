@@ -113,7 +113,7 @@
       "properties": {
         "file": {
           "type": "string",
-          "pattern": "^[^/\\x00-\\x1f\\x7f]{1,128}/[^/\\x00-\\x1f\\x7f]{1,128}$"
+          "pattern": "^[^/\\x00-\\x1f\\x7f]{1,255}/[^/\\x00-\\x1f\\x7f]{1,255}$"
         },
         "sha256": {
           "type": "string",

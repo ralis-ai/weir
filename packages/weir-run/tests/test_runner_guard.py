@@ -570,21 +570,24 @@ def test_pack_dot_from_inside_the_folder_is_labelled_by_the_folders_real_name(
     msgspec.convert(run.evidence, guard_report.Evidence)
 
 
-def test_a_pack_folder_name_with_brackets_is_labelled_and_one_with_a_control_character_is_refused(
+def test_pack_folder_and_file_names_the_report_can_hold_are_labelled_as_they_are(
     tmp_path: Path,
 ) -> None:
     body = MISSING.replace("missing-file", "p")
-    folder = tmp_path / "my pack (2) +é"
-    folder.mkdir()
-    (folder / "90-p.toml").write_text(body, encoding="utf-8")
-    (extra,) = pack.with_folders(pack.GUARD_PACK, [folder]).extras
-    assert extra.label == "my pack (2) +é/90-p.toml"
-    assert (
-        msgspec.convert({"file": extra.label, "sha256": extra.sha256}, guard_report.Added).file
-        == extra.label
-    )
+    for name, file in (("my pack (2) +é", "90-p.toml"), ("d" * 200, "f" * 200 + ".toml")):
+        folder = tmp_path / name
+        folder.mkdir()
+        (folder / file).write_text(body, encoding="utf-8")
+        (extra,) = pack.with_folders(pack.GUARD_PACK, [folder]).extras
+        assert extra.label == f"{name}/{file}"
+        added = msgspec.convert({"file": extra.label, "sha256": extra.sha256}, guard_report.Added)
+        assert added.file == extra.label
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows file names hold no control character")
+def test_a_pack_file_name_with_a_control_character_is_refused(tmp_path: Path) -> None:
     odd = tmp_path / "odd"
     odd.mkdir()
-    (odd / "90-\np.toml").write_text(body, encoding="utf-8")
+    (odd / "90-\np.toml").write_text(MISSING.replace("missing-file", "p"), encoding="utf-8")
     with pytest.raises(spec.SpecError, match="no control character"):
         pack.with_folders(pack.GUARD_PACK, [odd])
