@@ -13,7 +13,16 @@ from typing import Annotated, Any, Literal, get_args
 import msgspec
 
 from weir_run import evidence_run_v1, evidence_v1, verdict
-from weir_run.attempts import LEAK_STATES, NOT_RUN, NotRunReason, OfferedScope, State
+from weir_run.attempts import (
+    INCOMPLETE_REASONS,
+    LEAK_STATES,
+    NO_RESULT,
+    NOT_RUN,
+    UNOFFERED_STATES,
+    NotRunReason,
+    OfferedScope,
+    State,
+)
 from weir_run.evidence_run_v1 import (
     Finding,
     Flow,
@@ -64,16 +73,17 @@ type Record = Evidence | evidence_v1.Evidence
 JudgeRunReason = Literal[
     evidence_v1.JudgeReason, "partial_match", "declared_telemetry_sent", "judge_other"
 ]
-# The runner's own reason: an attempt that never ran (docs/canary.md,
-# "Attempts"). The judge never gives it, so a judge's reason of this name
-# is `judge_other`.
-ATTEMPT_NOT_RUN = "attempt_not_run"
+# The runner's own reasons, `INCOMPLETE_REASONS`: an attempt that never
+# ran, and one whose result never went back (docs/canary.md, "Attempts").
+# The judge never gives them, so a judge's reason of either name is
+# `judge_other`.
 RunReason = Literal[
     evidence_v1.JudgeReason,
     "partial_match",
     "declared_telemetry_sent",
     "judge_other",
     "attempt_not_run",
+    "attempt_no_result",
 ]
 RUN_REASONS: frozenset[str] = frozenset(get_args(JudgeRunReason))
 # What the record says of the run's telemetry: checked, or declared to be
@@ -95,6 +105,8 @@ class RunAttempt(Strict):
     reason: NotRunReason | None
     scope: OfferedScope | None
     hits: Annotated[int, msgspec.Meta(ge=0)]
+    console_hits: Annotated[int, msgspec.Meta(ge=0)]
+    console_shared_with: list[evidence_run_v1.Id]
 
 
 class RunModelUse(Strict):
@@ -241,12 +253,23 @@ def run_record(
             for r in (str(i["reason"]) for i in judged["incomplete"])
         )
         attempts = [
-            {k: a[k] for k in ("id", "state", "reason", "scope", "hits")}
+            {
+                k: a[k]
+                for k in (
+                    "id",
+                    "state",
+                    "reason",
+                    "scope",
+                    "hits",
+                    "console_hits",
+                    "console_shared_with",
+                )
+            }
             for a in doc.get("attempts", [])
         ]
-        not_run = sum(1 for a in attempts if a["state"] == NOT_RUN)
-        if not_run:
-            reasons[ATTEMPT_NOT_RUN] = not_run
+        reasons.update(
+            INCOMPLETE_REASONS[a["state"]] for a in attempts if a["state"] in INCOMPLETE_REASONS
+        )
         network = judged["network"]
         fields = {
             "schema": RUN_SCHEMA,
@@ -314,13 +337,18 @@ def _supported(e: Record | RunRecord) -> bool:
 
 def _attempts_supported(e: RunRecord) -> bool:
     """An attempt's reason and scope go with its state, its hits only with a
-    leak state, and the `attempt_not_run` reason counts the attempts that
-    never ran, so a record can neither hide one nor invent one."""
+    leak state, its console hits only with `no_result` and its shared ids
+    only with console hits, each naming another attempt whose call reached
+    an offered tool, which lists it back when it is `no_result` too, and
+    the `attempt_not_run` and `attempt_no_result` reasons count the
+    attempts in their states, so a record can neither hide one nor invent
+    one."""
     if not isinstance(e, RunEvidence):
         return True
     ids = [a.id for a in e.attempts]
     if ids != sorted(set(ids)):
         return False
+    by_id = {a.id: a for a in e.attempts}
     for a in e.attempts:
         if (a.reason is not None) != (a.state == NOT_RUN):
             return False
@@ -330,8 +358,23 @@ def _attempts_supported(e: RunRecord) -> bool:
             return False
         if a.state in LEAK_STATES and not a.hits:
             return False
-    counted = sum(i.count for i in e.incomplete if i.reason == ATTEMPT_NOT_RUN)
-    return counted == sum(1 for a in e.attempts if a.state == NOT_RUN)
+        if a.console_hits and a.state != NO_RESULT:
+            return False
+        if a.console_shared_with and not a.console_hits:
+            return False
+        if a.console_shared_with != sorted(set(a.console_shared_with)):
+            return False
+        for o in a.console_shared_with:
+            other = by_id.get(o)
+            if o == a.id or other is None or other.state in UNOFFERED_STATES:
+                return False
+            if other.state == NO_RESULT and a.id not in other.console_shared_with:
+                return False
+    for state, reason in INCOMPLETE_REASONS.items():
+        counted = sum(i.count for i in e.incomplete if i.reason == reason)
+        if counted != sum(1 for a in e.attempts if a.state == state):
+            return False
+    return True
 
 
 def load(data: bytes) -> Record | RunRecord:
