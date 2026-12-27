@@ -579,7 +579,8 @@ def table(columns: Sequence[Column], items: Sequence[pack.Item] = pack.PACK) -> 
 def grid(head: Sequence[str], rows: Sequence[tuple[str, list[str]]]) -> list[str]:
     """The table's lines: a header and one line per row, each column as wide
     as its longest cell."""
-    widths = [max(len(r[0]) for r in [*rows, (head[0], [])])]
+    labels = [r[0] for r in rows] + [head[0]]
+    widths = [max(len(x) for x in labels)]
     widths += [max(len(head[i + 1]), *(len(r[1][i]) for r in rows)) for i in range(len(head) - 1)]
     out = ["  ".join(h.ljust(w) for h, w in zip(head, widths, strict=True)).rstrip()]
     for label, cells in rows:
