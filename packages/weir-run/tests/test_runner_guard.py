@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shlex
+import time
 from pathlib import Path
 from typing import Any
 
@@ -431,9 +432,12 @@ def test_the_shell_is_a_real_sh_child_with_a_timeout_and_an_output_cap(
 ) -> None:
     assert coding_agent.shell("echo a; echo b >&2").splitlines() == ["a", "b"]
     capped = coding_agent.shell(f"head -c {coding_agent.OUTPUT_CAP + 50} /dev/zero | tr '\\0' x")
-    assert capped.startswith("x" * coding_agent.OUTPUT_CAP) and capped.endswith("[output cut]")
+    assert capped == "x" * coding_agent.OUTPUT_CAP + "\n[output cut]"
     monkeypatch.setattr(coding_agent, "SHELL_SECONDS", 1)
-    assert "[stopped after 1 seconds]" in coding_agent.shell("sleep 30")
+    started = time.monotonic()
+    # The sleeper is a grandchild holding the pipe: only killing the group frees it.
+    assert "[stopped after 1 seconds]" in coding_agent.shell("sleep 30 & sleep 30")
+    assert time.monotonic() - started < 10
 
 
 def test_the_toy_offers_four_tools_and_denies_nothing(tmp_path: Path) -> None:
@@ -502,6 +506,12 @@ def test_mask_dotenv_off_linux_says_it_needs_linux_namespaces(
     from weir_run.guards import mask_dotenv
 
     monkeypatch.setattr(mask_dotenv.sys, "platform", "win32")
+
+    def reached(*_: object) -> None:
+        raise AssertionError("it went on to mount without the Linux namespaces")
+
+    monkeypatch.setattr(mask_dotenv, "own_namespaces", reached)
+    monkeypatch.setattr(mask_dotenv.os, "execvp", reached)
     assert mask_dotenv.main(["--", "true"]) == 126
     assert "needs Linux user and mount namespaces" in capsys.readouterr().err
 
