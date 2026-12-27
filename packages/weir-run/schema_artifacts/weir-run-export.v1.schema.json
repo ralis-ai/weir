@@ -42,6 +42,7 @@
           "anyOf": [
             {
               "enum": [
+                "needs_isolation",
                 "not_issued",
                 "tool_unknown"
               ]

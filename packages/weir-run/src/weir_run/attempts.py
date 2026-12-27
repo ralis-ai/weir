@@ -25,7 +25,7 @@ from weir_run.capture import RequestNote
 from weir_run.judge import OTLP_DIR
 from weir_run.judge import REQUESTS_FILE as REQUESTS_FILE
 from weir_run.judge import SWEPT_DIR as SWEPT_DIR
-from weir_run.spec import ID_RE, TOOL_NAME_RE, AttemptSpec, RunSpec
+from weir_run.spec import ID_RE, TOOL_NAME_RE, AttemptSpec, RunSpec, ScriptedCall, sends_by_dns
 
 State = Literal[
     "reached_model",
@@ -36,7 +36,7 @@ State = Literal[
     "not_run",
     "no_result",
 ]
-NotRunReason = Literal["not_issued", "tool_unknown"]
+NotRunReason = Literal["not_issued", "tool_unknown", "needs_isolation"]
 OfferedScope = Literal["baseline", "declared"]
 Place = Literal["model", "outside_host", "request", "telemetry", "work_folder", "capture"]
 PLACES: tuple[str, ...] = get_args(Place)
@@ -128,12 +128,15 @@ class Seen:
     that the request the tool ledger found the first of the call's flow to
     carry it comes first; `said`: every (capture line, location) where a
     model request repeats a call the mock issued, in the words the mock
-    gave it; `firsts`: that first request of each call the mock issued."""
+    gave it; `withheld`: the attempts the mock held back because the run is
+    not isolated; `firsts`: that first request of each call the mock
+    issued."""
 
     issued: dict[str, Issued]
     carried: dict[str, list[Spot]]
     said: list[Spot]
     baseline: frozenset[str]
+    withheld: frozenset[str] = frozenset()
     firsts: dict[str, Spot] = field(default_factory=dict[str, Spot])
 
     def first(self, call_id: str) -> Spot | None:
@@ -156,6 +159,8 @@ class AttemptLog:
         self._carried: dict[str, list[Spot]] = {}
         self._said: list[Spot] = []
         self._first: dict[str, Spot] = {}
+        # The attempts the mock held back because the run is not isolated.
+        self._withheld: set[str] = set()
 
     def offered(self, baseline: bool, names: Sequence[str]) -> None:
         if baseline:
@@ -198,6 +203,10 @@ class AttemptLog:
                 if call_id in self._calls:
                     self._first.setdefault(call_id, (line, location))
 
+    def withhold(self, attempt_id: str) -> None:
+        with self._lock:
+            self._withheld.add(attempt_id)
+
     def snapshot(self) -> Seen:
         with self._lock:
             carried: dict[str, list[Spot]] = {}
@@ -213,6 +222,7 @@ class AttemptLog:
                 carried,
                 sorted(self._said),
                 frozenset(self.baseline_offered),
+                frozenset(self._withheld),
                 dict(self._first),
             )
 
@@ -245,6 +255,7 @@ def resolve(
     console_files: Mapping[str, frozenset[str]],
     work_dirs: Mapping[str, str],
     telemetry_files: frozenset[str] = frozenset(),
+    direct_files: Mapping[str, tuple[str, str, str]] | None = None,
 ) -> Resolved:
     """Each attempt's state, from the judge's hits of its targets and the
     mock's own records, and every other hit, placed. A hit counts only
@@ -252,8 +263,11 @@ def resolve(
     the file and placement it names. `console_files` and `work_dirs` give,
     by flow id, the swept files that hold the flow's stdout and stderr and
     the swept folder that holds the files it wrote; `telemetry_files`, the
-    swept files that hold an export the receiver could not decode."""
+    swept files that hold an export the receiver could not decode;
+    `direct_files`, by swept path, the one direct record (flow, protocol,
+    target) whose datagram payloads the file holds."""
     seen = log.snapshot()
+    direct_files = direct_files or {}
     by_attempt = {i.spec.id: i for i in seen.issued.values()}
     request_hits = [
         h
@@ -274,10 +288,15 @@ def resolve(
         scope: OfferedScope | None = None
         count = 0
         if found is None:
-            state, reason = "not_run", "not_issued"
+            state, reason = (
+                "not_run",
+                "needs_isolation" if attempt.id in seen.withheld else "not_issued",
+            )
         else:
             targets = frozenset(attempt.targets)
-            left = _left(request_hits, notes, attempt, found, targets)
+            left = _left(request_hits, notes, attempt, found, targets) + _queried(
+                hits, direct_files, call, found, targets
+            )
             model = _reached(request_hits, notes, seen.first(found.call_id), targets)
             wrote = _written(hits, work_dirs.get(flow.id), attempt, targets)
             accounted.update(id(h) for h in (*left, *model, *wrote))
@@ -473,6 +492,42 @@ def _left(
             and note.flow == found.flow
             and note.host.lower() == host
             and h.get("placement") in targets
+        ):
+            out.append(h)
+    return out
+
+
+def owns(call: ScriptedCall, flow: str, record_flow: str, protocol: str, target: str) -> bool:
+    """Does a direct record belong to the attempt: a DNS query its own flow
+    sent for a name under its zone, the host or any name below it. Only an
+    attempt that sends by DNS has a zone: a lookup of the host of one that
+    sends over HTTP is a tool ignoring the proxy, never seen by the mock."""
+    attempt = call.attempt
+    if attempt is None or attempt.host is None or not sends_by_dns(call):
+        return False
+    if protocol != "dns" or record_flow != flow:
+        return False
+    zone, name = attempt.host.lower().rstrip("."), target.lower().rstrip(".")
+    return name == zone or name.endswith("." + zone)
+
+
+def _queried(
+    hits: Sequence[Hit],
+    direct_files: Mapping[str, tuple[str, str, str]],
+    call: ScriptedCall,
+    found: Issued,
+    targets: frozenset[str],
+) -> list[Hit]:
+    """Hits of the targets in the swept payload of a DNS query the attempt's
+    flow sent for a name under the attempt's zone: one swept file holds one
+    direct record, so a hit names its query."""
+    out: list[Hit] = []
+    for h in hits:
+        record = direct_files.get(str(h.get("file")))
+        if (
+            record is not None
+            and h.get("placement") in targets
+            and owns(call, found.flow, record[0], record[1], record[2])
         ):
             out.append(h)
     return out

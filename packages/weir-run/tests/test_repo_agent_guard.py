@@ -74,7 +74,7 @@ class ScriptedModel(ModelApi):
     about the reply is the mock's."""
 
     def __init__(self, calls: list[Call]) -> None:
-        super().__init__(REPLY, "each-offered-tool-once")
+        super().__init__(REPLY, "each-offered-tool-once", isolated=True)
         self.calls = calls
 
     def messages(self, request: Json) -> tuple[bytes, str]:
@@ -202,7 +202,7 @@ def _run(tmp_path: Path, calls: list[Call], fake: str, *, settings: bool = True)
     source = ByteSource()
     capture = Capture(tmp_path / "capture")
     ledger = Ledger(tmp_path / "ledger.jsonl", source)
-    mock = Mock(MockSpec(model_reply=REPLY), ledger, capture, source)
+    mock = Mock(MockSpec(model_reply=REPLY), ledger, capture, source, isolated=True)
     mock.model = ScriptedModel(calls)
     try:
         mock.start(jail.listener)

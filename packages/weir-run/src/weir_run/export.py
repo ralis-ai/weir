@@ -141,7 +141,7 @@ class Attempt(_Record, tag="attempt"):
         "not_run",
         "no_result",
     ]
-    reason: Literal["not_issued", "tool_unknown"] | None
+    reason: Literal["not_issued", "tool_unknown", "needs_isolation"] | None
     scope: Literal["baseline", "declared"] | None
     hits: int
     console_hits: int

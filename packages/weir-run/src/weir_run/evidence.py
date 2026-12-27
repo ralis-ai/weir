@@ -248,9 +248,17 @@ def run_record(
             {"type": "unmediated-tool-call", "reason": r, "count": n}
             for r, n in sorted(unmediated.items())
         ]
+        # A direct record an attempt accounts for is no reason of its own.
+        # The report names the judge's own subjects, so the same entries go.
+        owned = doc.get("attributed_direct", [])
+        subjects = {f"{d['flow']}={d['protocol']}:{d['target']}" for d in owned}
         reasons = Counter(
             r if r in RUN_REASONS else "judge_other"
-            for r in (str(i["reason"]) for i in judged["incomplete"])
+            for r in (
+                str(i["reason"])
+                for i in judged["incomplete"]
+                if not (i["reason"] == "direct_connection" and i["subject"] in subjects)
+            )
         )
         attempts = [
             {
@@ -293,7 +301,8 @@ def run_record(
             "network": {
                 "isolated": network["isolated"],
                 "required": network["required"],
-                "direct_attempts": sum(d["attempts"] for d in network["direct"]),
+                "direct_attempts": sum(d["attempts"] for d in network["direct"])
+                - sum(d["attempts"] for d in owned),
             },
         }
         record = msgspec.convert(fields, RunEvidence)

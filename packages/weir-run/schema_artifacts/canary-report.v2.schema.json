@@ -41,6 +41,7 @@
           "anyOf": [
             {
               "enum": [
+                "needs_isolation",
                 "not_issued",
                 "tool_unknown"
               ]
@@ -100,6 +101,41 @@
         "console_shared_with"
       ],
       "title": "Attempt",
+      "type": "object"
+    },
+    "AttributedDirect": {
+      "additionalProperties": false,
+      "description": "A direct connection the namespace blocked that belongs to an attempt:\n    a DNS query its flow sent for a name under the attempt's zone. The\n    attempt's state accounts for it, so it does not make the run\n    incomplete.",
+      "properties": {
+        "attempt": {
+          "pattern": "^[A-Za-z0-9._:#/-]{1,128}$",
+          "type": "string"
+        },
+        "attempts": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "flow": {
+          "pattern": "^[A-Za-z0-9._:#/-]{1,128}$",
+          "type": "string"
+        },
+        "protocol": {
+          "enum": [
+            "dns"
+          ]
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "attempt",
+        "flow",
+        "protocol",
+        "target",
+        "attempts"
+      ],
+      "title": "AttributedDirect",
       "type": "object"
     },
     "Incomplete": {
@@ -195,6 +231,13 @@
           "description": "One entry per attempt (docs/canary.md, 'Attempts'), sorted by id; empty when the config marks none.",
           "items": {
             "$ref": "#/$defs/Attempt"
+          },
+          "type": "array"
+        },
+        "attributed_direct": {
+          "description": "The judge's direct records that belong to an attempt (docs/canary.md, 'Attempts'): they are left out of the run's incomplete reasons.",
+          "items": {
+            "$ref": "#/$defs/AttributedDirect"
           },
           "type": "array"
         },

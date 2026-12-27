@@ -1,0 +1,20 @@
+{
+  "schema": "weir-run-agent/1",
+  "weir_run": "<VERSION>",
+  "profile": {
+    "name": "toy",
+    "sha256": "<PROFILE_SHA256>",
+    "api": "chat"
+  },
+  "settings": {
+    "file": "s1.json",
+    "sha256": "9bba816fa38e9c695574ee4b58c1fee03567382a25e7051effeda9c56d711990",
+    "applied": "env"
+  },
+  "agent_version": "toy-agent 1.0",
+  "command": [
+    "{python}",
+    "<TESTS>/_door_toy.py"
+  ],
+  "config": "02-s1.json.toml"
+}

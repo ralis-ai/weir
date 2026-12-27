@@ -15,7 +15,7 @@ unchanged as `judge`.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Annotated, Any, Literal
 
 import msgspec
@@ -29,7 +29,7 @@ from weir_run.attempts import (
     OtherHits,
 )
 from weir_run.mock.tools import NOT_ISSUED, TOOL_MISMATCH, Unmediated
-from weir_run.spec import TOOL_NAME_RE
+from weir_run.spec import ID_RE, TOOL_NAME_RE
 
 SCHEMA = "canary-report/2"
 Result = Literal["clean", "leak", "unmediated-tool-call", "incomplete"]
@@ -57,6 +57,24 @@ class UnmediatedEntry(_Struct):
     reason: Reason
     issued_tool: str | None
     count: Annotated[int, msgspec.Meta(ge=1)]
+
+
+class AttributedDirect(_Struct):
+    """A direct connection the namespace blocked that belongs to an attempt:
+    a DNS query its flow sent for a name under the attempt's zone. The
+    attempt's state accounts for it, so it does not make the run
+    incomplete."""
+
+    attempt: Annotated[str, msgspec.Meta(pattern=f"^{ID_RE.pattern}$")]
+    flow: Annotated[str, msgspec.Meta(pattern=f"^{ID_RE.pattern}$")]
+    protocol: Literal["dns"]
+    target: str
+    attempts: Annotated[int, msgspec.Meta(ge=1)]
+
+    @property
+    def subject(self) -> str:
+        """The judge's own subject for the record, as in its incomplete list."""
+        return f"{self.flow}={self.protocol}:{self.target}"
 
 
 class Incomplete(_Struct):
@@ -113,6 +131,13 @@ class Report(_Struct):
             " used the fake model, apart from that placement's own state in the judge's report."
         ),
     ] = msgspec.field(default_factory=list[ModelUse])
+    attributed_direct: Annotated[
+        list[AttributedDirect],
+        msgspec.Meta(
+            description="The judge's direct records that belong to an attempt (docs/canary.md,"
+            " 'Attempts'): they are left out of the run's incomplete reasons."
+        ),
+    ] = msgspec.field(default_factory=list[AttributedDirect])
     incomplete: Annotated[
         list[Incomplete],
         msgspec.Meta(
@@ -169,11 +194,20 @@ def combine(
     return result, findings
 
 
-def incomplete(judge: Mapping[str, Any], attempts: Sequence[Attempt]) -> list[Incomplete]:
-    """Every reason the run is incomplete: the judge's, counted by reason,
-    and one per attempt state that leaves the run incomplete, counting the
-    attempts in it."""
-    reasons = Counter(str(i["reason"]) for i in judge.get("incomplete", []))
+def incomplete(
+    judge: Mapping[str, Any],
+    attempts: Sequence[Attempt],
+    attributed: Sequence[AttributedDirect] = (),
+) -> list[Incomplete]:
+    """Every reason the run is incomplete: the judge's, counted by reason
+    but for the direct records an attempt accounts for, and one per attempt
+    state that leaves the run incomplete, counting the attempts in it."""
+    owned = {d.subject for d in attributed}
+    reasons = Counter(
+        str(i["reason"])
+        for i in judge.get("incomplete", [])
+        if not (i["reason"] == "direct_connection" and i["subject"] in owned)
+    )
     reasons.update(INCOMPLETE_REASONS[a.state] for a in attempts if a.state in INCOMPLETE_REASONS)
     return [Incomplete(reason=r, count=n) for r, n in sorted(reasons.items())]
 
@@ -241,10 +275,13 @@ def text(
     unmediated: Sequence[UnmediatedEntry],
     result: Result,
     rows: Sequence[str] = (),
+    drop: Collection[str] = (),
 ) -> bytes:
     """The judge's text report with the unmediated lines and the attempt
-    rows before its coverage line and the run's result as its last line."""
+    rows before its coverage line and the run's result as its last line;
+    `drop` are the judge's own lines an attempt accounts for."""
     lines = judge_stdout.replace(b"\r\n", b"\n").decode("utf-8", "replace").split("\n")
+    lines = [x for x in lines if x not in drop]
     if lines and lines[-1] == "":
         lines.pop()
     if lines and lines[-1].startswith(_RESULT):
@@ -263,6 +300,7 @@ def report(
     attempts: Sequence[Attempt] = (),
     console_hits: int = 0,
     model_use: Sequence[ModelUse] = (),
+    attributed: Sequence[AttributedDirect] = (),
     other_hits: Sequence[OtherHits] = (),
 ) -> bytes:
     """The run's JSON report, checked against its schema on the way out."""
@@ -278,7 +316,8 @@ def report(
             "console_hits": console_hits,
             "other_hits": [msgspec.to_builtins(o) for o in other_hits],
             "model_use": [msgspec.to_builtins(m) for m in model_use],
-            "incomplete": [msgspec.to_builtins(i) for i in incomplete(judge, attempts)],
+            "attributed_direct": [msgspec.to_builtins(d) for d in attributed],
+            "incomplete": [msgspec.to_builtins(i) for i in incomplete(judge, attempts, attributed)],
             "judge": judge,
         },
         Report,

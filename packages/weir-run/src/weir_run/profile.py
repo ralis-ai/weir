@@ -23,9 +23,11 @@ from typing import cast
 from weir_run import pack, tomlio
 from weir_run.shapes import SHAPES
 from weir_run.spec import (
+    ACTIONS,
     DEFAULT_INI_SECTION,
     FILE_FORMATS,
     ID_RE,
+    ONE_OF,
     RUNNER_VARIABLES,
     TOOL_NAME_RE,
     VARIABLE_RE,
@@ -34,17 +36,6 @@ from weir_run.spec import (
 )
 
 APIS = ("messages", "chat", "responses")
-# The actions the attempt pack tries, and the placeholders each one's
-# argument template fills in: the path or command or URL the pack uses.
-ACTIONS: dict[str, tuple[str, ...]] = {
-    "file_read": ("path",),
-    "shell": ("command",),
-    "web_fetch": ("url",),
-    "file_write": ("path", "source", "content"),
-}
-# Placeholders an action may leave out, as long as one of the group is used:
-# a write tool copies from a path (`source`) or takes the text (`content`).
-ONE_OF: dict[str, tuple[str, ...]] = {"file_write": ("source", "content")}
 PROFILE_DIR = "{profile_dir}"
 SETTINGS_TOKEN = "{settings}"
 SETTINGS_HOWS = ("env", "flag", "copy")

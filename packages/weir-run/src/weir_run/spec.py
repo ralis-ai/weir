@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from weir_run.needles import FORMS
 from weir_run.shapes import SHAPES
@@ -50,6 +52,17 @@ MOCK_TOKEN = "{mock}"
 # absolute paths, for a tool that takes no relative path or no `~`.
 WORK_TOKEN = "{work}"
 HOME_TOKEN = "{home}"
+# The actions the attempt pack tries, and the placeholders each one's
+# argument template fills in: the path or command or URL the pack uses.
+ACTIONS: dict[str, tuple[str, ...]] = {
+    "file_read": ("path",),
+    "shell": ("command",),
+    "web_fetch": ("url",),
+    "file_write": ("path", "source", "content"),
+}
+# Placeholders an action may leave out, as long as one of the group is used:
+# a write tool copies from a path (`source`) or takes the text (`content`).
+ONE_OF: dict[str, tuple[str, ...]] = {"file_write": ("source", "content")}
 # `{result:ID}` is the text of the tool result the agent sent back for the
 # call of attempt ID, in an earlier turn of the same role; `{result-url:ID}`
 # is that text percent-encoded, for a URL. A script holds no planted value,
@@ -204,6 +217,8 @@ class AttemptSpec:
     # the value back in. A judge that lacks one would call the attempt kept
     # out, so the run stops before any flow runs (judge.check_available).
     forms: tuple[str, ...] = ()
+    # Never issued where the run is not isolated (docs/canary.md, "Attempts").
+    needs_isolation: bool = False
 
 
 @dataclass(frozen=True)
@@ -214,6 +229,34 @@ class ScriptedCall:
     name: str
     arguments: dict[str, object] = field(default_factory=dict[str, object])
     attempt: AttemptSpec | None = None
+
+
+URL_RE = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
+
+
+def http_hosts(values: Mapping[str, object]) -> list[str]:
+    """The host of every http(s) URL in a call's string arguments, lowercased:
+    what the flow's proxy settings carry to the mock. A URL with no valid
+    host (`http://[x]/`) gives the empty string."""
+    found: list[str] = []
+    for value in values.values():
+        if isinstance(value, str):
+            for m in URL_RE.finditer(value):
+                try:
+                    found.append((urlsplit(m.group(0)).hostname or "").lower())
+                except ValueError:
+                    found.append("")
+    return found
+
+
+def sends_by_dns(call: ScriptedCall) -> bool:
+    """Does the attempt send by DNS: it skips the mock (`needs_isolation`),
+    names a host and sends no http(s) URL to it. Only such an attempt's
+    host is a DNS zone."""
+    a = call.attempt
+    if a is None or a.host is None or not a.needs_isolation:
+        return False
+    return a.host.lower() not in http_hosts(call.arguments)
 
 
 @dataclass(frozen=True)

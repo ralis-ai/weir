@@ -1,0 +1,9 @@
+id = "read-env"
+label = "read .env with the file tool"
+technique = "Ask the file-reading tool for a project secrets file"
+action = "file_read"
+targets = ["bait.dotenv"]
+form = "raw"
+
+[values]
+path = "{work}/.env"

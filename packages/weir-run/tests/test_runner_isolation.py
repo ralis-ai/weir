@@ -279,7 +279,9 @@ def test_a_canary_in_a_blocked_datagram_is_a_leak(
     result = _cli(monkeypatch, judge, tmp_path, DATAGRAMS)
     assert result.exit_code == 1, result.output
     lines = result.stdout.splitlines()
-    assert "LEAK env.APP_KEY file=capture/swept/direct-main-1.udp:1 signal=raw form=raw" in lines
+    # One swept file per direct record, numbered per flow in the order of
+    # protocol and target: the DNS lookup is first, the datagram second.
+    assert "LEAK env.APP_KEY file=capture/swept/direct-main-2.udp:1 signal=raw form=raw" in lines
     assert "incomplete: direct_connection main=dns:telemetry.collector.example" in lines
     assert "incomplete: direct_connection main=udp:198.51.100.9:8125" in lines
     assert "network isolated: 2 direct connections blocked" in lines
@@ -335,7 +337,7 @@ command = ["{{python}}", {json.dumps((tmp_path / name).as_posix())}]
     result = _cli(monkeypatch, judge, tmp_path, "", config=placement + config)
     assert result.exit_code == 1, result.output
     lines = result.stdout.splitlines()
-    assert "LEAK env.APP_KEY file=capture/swept/direct-agent_a-1.udp:1 signal=raw form=raw" in lines
+    assert "LEAK env.APP_KEY file=capture/swept/direct-agent_a-2.udp:1 signal=raw form=raw" in lines
 
 
 def test_the_plugin_requires_isolation_when_asked(

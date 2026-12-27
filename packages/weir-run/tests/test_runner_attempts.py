@@ -1648,6 +1648,7 @@ class _Wired:
             self.capture.keep,
             self.log,
             self.capture.request_line,
+            isolated=True,
         )
 
     def start(self, flow: FlowSpec) -> None:
