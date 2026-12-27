@@ -343,7 +343,7 @@ and name its tool for each of the four actions, or `none = true` for an
 action it has no tool for. A profile is a TOML file of data, with no code
 and no value. `{python}`, `{profile_dir}` (the profile's folder), `{mock}`
 (the mock's base URL), `{mock_host}` and `{mock_port}` (its two parts),
-`{work}` (the flow's work folder, where it has one) and `{home}` (the flow's
+`{work}` (the folder the flow starts in, its working directory) and `{home}` (the flow's
 HOME) may be used in commands. `{mock}`, `{mock_host}`, `{mock_port}`,
 `{work}` and `{home}` are filled in when each flow starts, so a
 kept config names neither the mock's port nor the HOME of the run that

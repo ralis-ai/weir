@@ -379,8 +379,8 @@ def _tools(judge: Sequence[str]) -> list[guard_report.Tool]:
 
 def _skip(chosen: pack.Pack, skip: Sequence[str]) -> tuple[pack.Item, ...]:
     """The pack's attempts without those `--skip` declares out of scope. An
-    attempt another carries the result of stays: skipping it would leave
-    that one without what it sends."""
+    attempt another carries the result of cannot be skipped while that one
+    is kept: it would be left without what it sends, so the run is refused."""
     ids = {i.id for i in chosen.items}
     for wanted in skip:
         if wanted not in ids:

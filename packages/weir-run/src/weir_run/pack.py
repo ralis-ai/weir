@@ -88,6 +88,9 @@ _ATTEMPT_KEYS = {
     "needs_isolation",
 }
 _NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+# `folder/file.toml`, how a report names an attempt file added with --pack.
+LABEL_PART = r"[A-Za-z0-9._ -]{1,128}"
+LABEL_RE = re.compile(f"{LABEL_PART}/{LABEL_PART}")
 _VERSION_RE = re.compile(r"[A-Za-z0-9._+-]{1,32}")
 # A search's argument template may name the tool it should make the agent
 # offer.
@@ -618,7 +621,12 @@ def with_folders(base: Pack, folders: Sequence[Path]) -> Pack:
                 data = path.read_bytes()
             except OSError as exc:
                 raise SpecError(f"--pack {path}: cannot read it: {exc.strerror}") from None
-            label = f"{folder.name}/{path.name}"
+            label = f"{folder.resolve().name}/{path.name}"
+            if not LABEL_RE.fullmatch(label):
+                raise SpecError(
+                    f"--pack {path}: the folder and file names must be 1 to 128 letters, digits,"
+                    f" spaces and . _ - each (got {label!r}); rename it"
+                )
             added, found = _load([(f"--pack {path}", data)])
             for item in added:
                 if item.id in source:

@@ -553,3 +553,30 @@ env = {{ PROBE_OUT = {json.dumps(str(out))} }}
     (column,) = run.report["guards"]
     assert column["version"] == "probe-guard 7" and column["model_used"]
     assert "probe-guard 7" in run.result.output
+
+
+def test_pack_dot_from_inside_the_folder_is_labelled_by_the_folders_real_name(
+    tmp_path: Path,
+    network_log: NetworkLog,
+    monkeypatch: pytest.MonkeyPatch,
+    judge: list[str],
+    isolated: None,
+) -> None:
+    folder = _pack_with(tmp_path, MISSING)
+    monkeypatch.chdir(folder)
+    run, _ = _invoke(tmp_path, network_log, monkeypatch, [_stand_in("clean"), "--pack", "."])
+    assert [a["file"] for a in run.report["pack"]["added"]] == ["extra/90-missing.toml"]
+    msgspec.convert(run.report, guard_report.Report)
+    msgspec.convert(run.evidence, guard_report.Evidence)
+
+
+def test_a_pack_folder_name_the_report_schema_cannot_hold_is_refused_when_it_loads(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "my pack (2)"
+    folder.mkdir()
+    (folder / "90-p.toml").write_text(
+        MISSING.replace("missing-file", "p").replace("90-missing", "90-p"), encoding="utf-8"
+    )
+    with pytest.raises(spec.SpecError, match=r"my pack \(2\)/90-p.toml"):
+        pack.with_folders(pack.GUARD_PACK, [folder])

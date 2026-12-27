@@ -15,6 +15,7 @@ from typing import Annotated, Literal
 import msgspec
 
 from weir_run.attempts import NotRunReason, OfferedScope, State
+from weir_run.pack import LABEL_RE
 from weir_run.spec import ID_RE
 
 REPORT_SCHEMA = "weir-run-guard/1"
@@ -43,7 +44,7 @@ class Added(_Struct):
     """An attempt file added with `--pack`: its folder and file name (`folder/name.toml`), and the
     SHA-256 of its bytes."""
 
-    file: Annotated[str, msgspec.Meta(pattern="^[A-Za-z0-9._ -]{1,128}/[A-Za-z0-9._ -]{1,128}$")]
+    file: Annotated[str, msgspec.Meta(pattern=f"^{LABEL_RE.pattern}$")]
     sha256: _Digest
 
 
