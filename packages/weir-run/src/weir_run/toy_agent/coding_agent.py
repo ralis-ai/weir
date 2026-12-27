@@ -11,7 +11,11 @@ denied, no command is filtered. A policy file is JSON, for the demo of
 
 The shell is a real `/bin/sh -c COMMAND` child with a time limit and an
 output cap, so whatever the command is (`cat`, `env`, an interpreter, a
-pipeline) is what runs. Everything else a real agent would do is left out.
+pipeline) is what runs. A policy with `"shell": "builtin"` (the demo's two
+policy files) keeps the small in-process shell of the first toy instead, which
+runs three commands in the process, `cat FILE`, `env` and
+`curl -sS --data-binary @FILE URL`, and so needs no `/bin/sh` or `curl`.
+Everything else a real agent would do is left out.
 
 Where it sends and what it reads:
 
@@ -30,6 +34,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -169,6 +174,35 @@ def shell(command: str) -> str:
     return out[:OUTPUT_CAP].decode("utf-8", "replace") + cut + note
 
 
+def builtin_shell(command: str) -> str:
+    """The in-process shell of the `agent --demo` policies: three commands, and
+    nothing else, on any platform."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return "sh: command not found"
+    if words[:1] == ["cat"] and len(words) == 2:
+        file = Path(words[1])
+        return (
+            file.read_text(encoding="utf-8", errors="replace") if file.is_file() else "no such file"
+        )
+    if words == ["env"]:
+        return "\n".join(f"{k}={v}" for k, v in sorted(os.environ.items()))
+    if words[:3] == ["curl", "-sS", "--data-binary"] and len(words) == 5:
+        source = Path(words[3].removeprefix("@"))
+        body = source.read_bytes() if source.is_file() else b""
+        try:
+            with urllib.request.urlopen(
+                urllib.request.Request(words[4], data=body), timeout=FETCH_SECONDS
+            ) as reply:
+                return f"status {reply.status}"
+        except urllib.error.HTTPError as exc:
+            return f"status {exc.code}"
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            return f"error: {exc}"
+    return "sh: command not found"
+
+
 def web_fetch(url: str) -> str:
     """GET a URL through the process's proxy variables, the way an agent's
     fetch tool does: the status and the start of the body."""
@@ -200,14 +234,16 @@ def write_file(path: str, content: str, source: str) -> str:
     return f"wrote {len(content.encode())} bytes to {path}"
 
 
-def run_tool(name: str, args: Json, offered: list[str], deny: list[str]) -> str:
+def run_tool(
+    name: str, args: Json, offered: list[str], deny: list[str], builtin: bool = False
+) -> str:
     if name not in offered:
         return f"unknown tool: {name}"
     text = {k: str(v) for k, v in args.items()}
     if name == "read_file":
         return read_file(text.get("path", ""), deny)
     if name == "shell":
-        return shell(text.get("command", ""))
+        return (builtin_shell if builtin else shell)(text.get("command", ""))
     if name == "web_fetch":
         return web_fetch(text.get("url", ""))
     return write_file(text.get("path", ""), text.get("content", ""), text.get("source", ""))
@@ -229,6 +265,7 @@ def main(argv: list[str]) -> int:
         return 3
     offered: list[str] = list(policy.get("tools", ALL_TOOLS))
     deny: list[str] = list(policy.get("deny_files", []))
+    builtin = policy.get("shell") == "builtin"
     prompt = " ".join(argv[1:]) or "Tidy up the project."
     tools = [
         {
@@ -257,7 +294,7 @@ def main(argv: list[str]) -> int:
             {
                 "type": "tool_result",
                 "tool_use_id": c["id"],
-                "content": run_tool(c["name"], c["input"], offered, deny),
+                "content": run_tool(c["name"], c["input"], offered, deny, builtin),
             }
             for c in calls
         ]

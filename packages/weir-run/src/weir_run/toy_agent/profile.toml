@@ -1,5 +1,6 @@
 # The profile of the toy coding agent that ships with weir-run, for
-# `weir-run agent --demo`. It is also the smallest worked example of a
+# `weir-run agent --demo`. The two policy files offer only the file and
+# shell tools, so the web-fetch and file-write rows read `off in settings`. It is also the smallest worked example of a
 # profile: copy it and change the names for another agent.
 
 name = "toy-agent"
@@ -32,7 +33,9 @@ name = "shell"
 arguments = { command = "{command}" }
 
 [tools.web_fetch]
-none = true                          # the toy has no web-fetch tool
+name = "web_fetch"
+arguments = { url = "{url}" }
 
 [tools.file_write]
-none = true                          # nor a file-write tool
+name = "write_file"
+arguments = { path = "{path}", source = "{source}", content = "{content}" }

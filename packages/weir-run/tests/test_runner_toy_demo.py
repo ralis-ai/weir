@@ -110,10 +110,11 @@ def test_each_cell_is_the_state_the_policy_makes_true(demo: tuple[Result, Path])
             cell = rows[f"{number} {item.label}"][column]
             assert cell_state(cell) == want[item.id], (policy.name, item.id)
     # The run is not vacuous: the open policy leaks, the locked one does not,
-    # and the locked column holds both reasons a tool is not offered.
+    # and the locked column holds the reason a tool its policy leaves out is
+    # not offered: the baseline run offered it (the profile declares all four).
     assert LEAKS & {s for s, _ in derived(toy_agent.OPEN).values()}
     assert not LEAKS & {s for s, _ in derived(toy_agent.LOCKED).values()}
-    assert {scope for _, scope in derived(toy_agent.LOCKED).values()} >= {"declared", "baseline"}
+    assert "baseline" in {scope for _, scope in derived(toy_agent.LOCKED).values()}
 
 
 def test_the_demo_prints_what_the_readme_shows(demo: tuple[Result, Path]) -> None:

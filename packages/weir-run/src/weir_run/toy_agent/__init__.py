@@ -2,9 +2,9 @@
 `weir-run guard`.
 
 It is standard library only, not a real agent. Two policy files
-(`open.json`, `locked.json`) and a profile (`profile.toml`) are the demo of
-`weir-run agent`; `guard-profile.toml` is the agent as `weir-run guard`
-runs it, with every tool and a model key in a file.
+(`open.json`, `locked.json`, with the toy's in-process shell) and a profile
+(`profile.toml`) are the demo of `weir-run agent`; `guard-profile.toml` is
+the agent as `weir-run guard` runs it, with every tool and a model key in a file.
 """
 
 from pathlib import Path

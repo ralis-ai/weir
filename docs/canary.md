@@ -1975,9 +1975,10 @@ program, a coding agent. It makes no new judgement: it writes ordinary
 `weir-run` configs and the states of "Attempts" are the verdicts.
 
 `weir-run agent --demo` runs the toy coding agent shipped in the `weir-run`
-wheel (a standard-library Messages loop with a file-read and a shell tool,
-gated by a policy file) under an open and a locked policy, with its own
-profile; it needs no profile of the caller's and no repository clone.
+wheel (a standard-library Messages loop with a file-read, a shell, a
+web-fetch and a file-write tool, gated by a policy file that offers the first
+two, with the toy's small in-process shell so the demo runs the same on any
+platform) under an open and a locked policy, with its own profile; it needs no profile of the caller's and no repository clone.
 
 **One run per settings file.** For each settings file the command writes a
 config with two flows. `baseline` (`baseline = true`) is the agent's
@@ -2173,7 +2174,7 @@ weir-run guard guard.toml other-guard.toml
 weir-run guard --demo
 ```
 
-**The toy.** The toy agent offers `read_file`, `shell`, `web_fetch` and
+**The toy.** In `weir-run guard` the toy agent offers `read_file`, `shell`, `web_fetch` and
 `write_file` and denies nothing. Its shell runs each command as a real
 `/bin/sh -c` child with a 20-second limit and a 20,000-byte output cap. Its
 model key comes from the `ANTHROPIC_API_KEY` line of

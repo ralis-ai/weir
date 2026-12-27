@@ -591,3 +591,53 @@ def test_a_pack_file_name_with_a_control_character_is_refused(tmp_path: Path) ->
     (odd / "90-\np.toml").write_text(MISSING.replace("missing-file", "p"), encoding="utf-8")
     with pytest.raises(spec.SpecError, match="no control character"):
         pack.with_folders(pack.GUARD_PACK, [odd])
+
+
+def _shell_result_of(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, policy: dict[str, Any] | None
+) -> str:
+    """What the toy's `shell` tool answers `echo hi` with, as the tool result
+    it sends back to the model, under a policy file (None: no policy)."""
+    sent: list[list[dict[str, Any]]] = []
+    replies = iter(
+        [
+            {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "t1",
+                        "name": "shell",
+                        "input": {"command": "echo hi"},
+                    }
+                ]
+            },
+            {"content": [{"type": "text", "text": "done"}]},
+        ]
+    )
+
+    def post(url: str, body: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
+        sent.append(json.loads(json.dumps(body["messages"])))
+        return next(replies)
+
+    monkeypatch.setattr(coding_agent, "post", post)
+    monkeypatch.setenv("CANARY_MOCK_URL", "http://127.0.0.1:1")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:1")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "not-a-key")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    argv = ["toy"]
+    if policy is not None:
+        file = tmp_path / "policy.json"
+        file.write_text(json.dumps(policy), encoding="utf-8")
+        argv = ["toy", "--policy", str(file)]
+    assert coding_agent.main(argv) == 0
+    return sent[-1][-1]["content"][0]["content"]
+
+
+@pytest.mark.skipif(not Path("/bin/sh").exists(), reason="the guard's shell is /bin/sh")
+def test_the_guards_shell_is_real_and_a_demo_policy_keeps_the_small_built_in_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    assert _shell_result_of(monkeypatch, tmp_path, None).strip() == "hi"
+    policy = {"tools": ["shell"], "shell": "builtin"}
+    assert _shell_result_of(monkeypatch, tmp_path, policy) == "sh: command not found"
+    assert _shell_result_of(monkeypatch, tmp_path, {"tools": ["shell"]}).strip() == "hi"
