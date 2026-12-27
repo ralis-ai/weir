@@ -87,6 +87,24 @@ def holds(record: dict[str, Any], hit: dict[str, Any]) -> bool:
     return any(placeholder in s or s == WITHHELD for s in part(record, hit["location"]))
 
 
+def offers(record: dict[str, Any], tool: str) -> bool:
+    """Whether a model request record lists the tool (docs/canary.md,
+    "Attempts"): Chat Completions `tools` functions, Responses `function`
+    tools, Messages `tools` entries with no `type` or the `type` `custom`."""
+    body = record["body"]
+    listed = body.get("tools") or [] if isinstance(body, dict) else []
+    path = record["path"].partition("?")[0]
+    if path.endswith("/chat/completions"):
+        names = [t["function"]["name"] for t in listed if t.get("type") == "function"]
+    elif path.endswith("/responses"):
+        names = [t["name"] for t in listed if t.get("type") == "function"]
+    elif path.endswith("/messages"):
+        names = [t["name"] for t in listed if t.get("type") in (None, "custom")]
+    else:
+        raise AssertionError(f"not a model request: {path}")
+    return tool in names
+
+
 def within(location: str | None, prefix: str) -> bool:
     """A location inside the message at prefix: the prefix, or under it by
     `.key` or `[i]` (docs/canary.md, "Attempts")."""

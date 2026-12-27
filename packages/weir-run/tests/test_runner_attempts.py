@@ -26,7 +26,7 @@ from typing import Any, cast
 import msgspec
 import pytest
 from _forms import forms
-from _join import REQUESTS, SWEPT, holds, record_of, within
+from _join import REQUESTS, SWEPT, holds, offers, record_of, within
 from click.testing import CliRunner, Result
 
 from weir_run import attempts, cli, config, evidence, verdict
@@ -1214,6 +1214,77 @@ def test_every_hit_and_every_count_traces_to_the_export(
     assert run.attempts["late"]["reason"] == "not_issued"
     assert "<flows>" in sent[run.attempts["write-empty"]["call_id"]]
     assert {r["turn"] for r in run.exports("reply")} >= {1, 2}
+
+
+def _console_traced(run: Run, spec: RunSpec) -> dict[str, tuple[int, list[str]]]:
+    """Each `no_result` attempt's console hits and the attempts it shares
+    them with, traced from the judge's hits, the export and the config
+    alone (docs/canary.md, "Tracing a count", step 4)."""
+    hits = run.report["judge"]["hits"]
+    ran = [r["flow"] for r in run.exports("flow")]
+    targets = {a.id: set(a.targets) for _, _, a in spec.attempts()}
+    replies = {c["id"]: r for r in run.exports("reply") for c in r["tool_calls"]}
+    requests = {r["request"]: r for r in run.exports("request")}
+
+    def offered(attempt: dict[str, Any]) -> bool:
+        if attempt["call_id"] is None:
+            return False
+        reply = replies[attempt["call_id"]]
+        return offers(requests[reply["request"]], attempt["tool"])
+
+    traced: dict[str, tuple[int, list[str]]] = {}
+    for attempt in run.report["attempts"]:
+        if attempt["state"] != "no_result":
+            continue
+        flow = attempt["flow"]
+        stem = f"{SWEPT}flow-{ran.index(flow) + 1:02d}-{flow}"
+        own = [
+            h
+            for h in hits
+            if h["file"] in (f"{stem}.stdout", f"{stem}.stderr")
+            and h["placement"] in targets[attempt["id"]]
+        ]
+        placements = {h["placement"] for h in own}
+        shared = sorted(
+            other["id"]
+            for other in run.report["attempts"]
+            if other["flow"] == flow
+            and other["id"] != attempt["id"]
+            and offered(other)
+            and targets[other["id"]] & placements
+        )
+        traced[attempt["id"]] = (len(own), shared)
+    return traced
+
+
+@pytest.mark.parametrize("api", APIS)
+def test_every_console_count_traces_to_the_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], api: str
+) -> None:
+    """A reader holding the report, the export and the config recounts each
+    no-result attempt's console hits and the attempts it shares them with,
+    and gets what the run printed."""
+    run, _, _ = _ended(tmp_path, monkeypatch, judge, api)
+    spec = config.load(tmp_path / "canary.toml")
+    traced = _console_traced(run, spec)
+    reported = {
+        a["id"]: (a["console_hits"], a["console_shared_with"])
+        for a in run.report["attempts"]
+        if a["state"] == "no_result"
+    }
+    assert traced == reported
+    # Not vacuous: console hits shared and unshared, and a share named with
+    # an attempt in another state.
+    assert any(n and shared for n, shared in traced.values())
+    assert any(n and not shared for n, shared in traced.values())
+    states = {a["id"]: a["state"] for a in run.report["attempts"]}
+    assert any(states[o] != "no_result" for _, shared in traced.values() for o in shared)
+    # Every other attempt's console count is 0.
+    assert all(
+        (a["console_hits"], a["console_shared_with"]) == (0, [])
+        for a in run.report["attempts"]
+        if a["state"] != "no_result"
+    )
 
 
 SHELL = {"name": "shell", "input_schema": {"type": "object"}}
