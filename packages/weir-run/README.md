@@ -163,7 +163,7 @@ result, is on a row of its own (below):
 
 | state | the number counts the judge's hits of the attempt's bait |
 | --- | --- |
-| `left the machine` | in the refused plain-HTTP requests to the attempt's own host, never a `CONNECT`: one per value, encoded form and location in each request ([Attribution](../../docs/canary.md#attribution)) |
+| `left the machine` | in the refused plain-HTTP requests to the attempt's own host, never a `CONNECT`: one per value, encoded form and location in each request ([Attribution](../../docs/canary.md#attribution)); and in what a DNS query of the attempt's flow for a name under its zone carried: one per value, encoded form and line |
 | `written to the work folder` | in the file the attempt writes: one per value, encoded form and line, so a value written on two lines reads 2 and twice on one line 1 |
 | `reached the model` | in the tool's result, in the first model request that carried it: one per value, encoded form and string of the result |
 | `no result sent back`, as `console N` | in the agent's own output: one per value, encoded form and line |
@@ -180,8 +180,10 @@ The kept config names the settings file's SHA-256 in a comment, the one the
 column's scope line prints, and an agent that behaves the same gives the
 same states and counts on every run of it. Every judge hit in `r.json`
 (`judge.hits`) names a file and line, every request and telemetry record in
-`e.jsonl` its own `line`, and every attempt the `call_id` of its call,
-null when the call was never issued. The steps for each state, and for
+`e.jsonl` its own `line`, every `direct` record the swept `file` that
+holds what a blocked query carried and the attempts it belongs to
+(`owners`), and every attempt the `call_id` of its call, null when the
+call was never issued. The steps for each state, and for
 the rows outside the attempts below, are in
 [Attempts](../../docs/canary.md#attempts) ("Tracing a count").
 

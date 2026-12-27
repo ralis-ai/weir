@@ -15,7 +15,10 @@
   `reply` record names the scripted turn it plays, by `role` and `turn`, so
   a call is found in the config without counting requests; an attempt's
   result is counted in the first request of its own flow that carried it,
-  the one its `tool_result` record names. docs/canary.md says
+  the one its `tool_result` record names. A `direct` record names the
+  swept `file` that holds what its datagrams carried, the `file` a judge
+  hit in a DNS query's payload names, and the attempts it belongs to
+  (`owners`). docs/canary.md says
   how to join a hit to its record, what an attempt's number counts in each
   state, and how to recount it and each row outside the attempts from the
   report, the export and the config. The export keeps `weir-run-export/1`; schemas are regenerated

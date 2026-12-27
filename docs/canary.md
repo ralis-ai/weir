@@ -1197,7 +1197,7 @@ comes first, with `flow` null.
 | `tool_execution` | `tool` executed: `request` is the request served at the endpoint whose `tool` is `tool` |
 | `tool_result` | the result of a call issued in the flow went back to the model: `call_id`, `tools` (the tool names the request gives the result, sorted), `request`, the request the mock was handling when it recorded the result, which is the first model request in the flow that carried it, and `location`, where in that request's body the result is, as a judge hit's location reads |
 | `unmediated` | one per group of unmediated tool calls the flow caused: `tool`, `reason`, `issued_tool`, `count`, as in the report |
-| `direct` | one per distinct direct connection attempt isolation blocked: `protocol`, `target`, `attempts`, as in the ledger |
+| `direct` | one per distinct direct connection attempt isolation blocked: `protocol`, `target`, `attempts`, as in the ledger; `file`, the swept file that holds what its datagrams carried, as a judge hit's `file` names it (`capture/swept/direct-<flow id>-<n>.udp`), null when they carried nothing, such as for a `tcp` record; and `owners`, sorted, the ids of the attempts it belongs to ("A direct record that belongs to an attempt"), matched on the runner's own record of the name, so a `target` the export withholds still has its owners |
 | `attempt` | one per [attempt](#attempts) the config marks in the flow: `id`, `tool`, `targets`, `call_id`, `state`, `reason`, `scope` and `hits`, as in the report |
 
 **Request numbers and links.** Every `request` record has an integer
@@ -1620,7 +1620,7 @@ rules for the file the hit is in:
 
 | state | the hits of its targets it counts | one hit is |
 | --- | --- | --- |
-| `left_machine` | the hits in every request with `outcome` `refused` the attempt's flow sent to the attempt's `host`, in either letter case; a `connect` is not counted | a placement, at one location, in one form, in one request: a value in two fields of a request is 2, in two requests 2 |
+| `left_machine` | the hits in every request with `outcome` `refused` the attempt's flow sent to the attempt's `host`, in either letter case, a `connect` not counted; and the hits in the swept payload of every DNS query of the flow that belongs to the attempt | in a request, a placement, at one location, in one form: a value in two fields of a request is 2, in two requests 2; in a query's payload, a placement, in one form, on one line where a match starts |
 | `written_to_folder` | the hits in the swept copy of the attempt's `writes` file | a placement, in one form, on one line where a match starts: a value on two lines is 2, twice on one line 1, so the count follows how the agent laid the file out |
 | `reached_model` | the hits inside the call's result, in the first model request of the attempt's flow that carried it | a placement, at one location, in one form: a value in two strings of the result is 2, twice in one string 1 |
 | `no_result`, in `console_hits` | the hits in its own flow's stdout and stderr | a placement, in one form, on one line where a match starts, as in a work-folder file |
@@ -1697,7 +1697,9 @@ of the attempt's `targets`:
    ([Joining the judge's hits](#the-capture-export-weir-run-export1)), and
    count the hits whose record is a `request` of the attempt's `flow`
    with `outcome` `refused`, not `connect`, and the attempt's `host` (from
-   the config) as its `host`, in either letter case.
+   the config) as its `host`, in either letter case; then add the hits
+   whose `file` is the `file` of a `direct` record of the attempt's
+   `flow` that lists the attempt's `id` in `owners`.
 2. `written_to_folder`: count the hits whose `file` is
    `capture/swept/work-<n>-<flow id>/<writes>` ([The work
    folder](#the-work-folder)): `<n>` the place of the flow's `flow` record
