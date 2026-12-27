@@ -10,16 +10,37 @@
   be what stopped it. A `kept_out` attempt now lists in `refused` the host
   of each request and `CONNECT` the mock refused, and each direct
   connection isolation blocked, in its flow after the model request whose
-  reply issued the call and before the one that first carried its result,
-  apart from any attempt's own host and any DNS query that belongs to an
-  attempt of the flow. Isolation reads its packets before each request is
-  recorded, so a direct connection is placed among the requests. The text
+  reply issued the call and before the first request of the flow that
+  carried its result, apart from any attempt's own host and any DNS query
+  that belongs to an attempt of the flow. Isolation reads its packets
+  before each request is recorded, so a direct connection is placed among
+  the requests. The text
   row reads `kept out (tool web_fetch, the check refused vet.example while
   it ran)`, `weir-run agent` prints `kept out (check refused)` and a `check
   refused while ... ran in ...` line under the column's scope line, and the
   JSON report and the capture export carry the list, keeping
   `canary-report/2` and `weir-run-export/1`. States and results do not
   change. Schemas are regenerated
+  ([docs/canary.md](docs/canary.md#attempts)).
+- **A judge hit and an attempt's number trace to the capture export**
+  (`weir-run`). Each `request` record of the export names its `line` in
+  the request capture, and each `telemetry` record its line in the
+  telemetry file of its signal: the `line` a judge hit in the run's report
+  names, so a hit is joined to its record on `line` (a request's `line` is
+  its number plus one, the capture's first line being its header). A
+  `tool_result` record names the `location` of the result in the request
+  that carried it, as a judge hit's location reads, and each attempt in
+  the JSON report and the export names the `call_id` of its call; a
+  `reply` record names the scripted turn it plays, by `role` and `turn`, so
+  a call is found in the config without counting requests; an attempt's
+  result is counted in the first request of its own flow that carried it,
+  the one its `tool_result` record names. A `direct` record names the
+  swept `file` that holds what its datagrams carried, the `file` a judge
+  hit in a DNS query's payload names, and the attempts it belongs to
+  (`owners`). docs/canary.md says
+  how to join a hit to its record, what an attempt's number counts in each
+  state, and how to recount it and each row outside the attempts from the
+  report, the export and the config. The export keeps `weir-run-export/1`; schemas are regenerated
   ([docs/canary.md](docs/canary.md#attempts)).
 - **Attempt packs are readable, versioned files** (`weir-run`). An attempt is
   one TOML file (an id, a label, a `technique` in plain words, an `action`
@@ -246,6 +267,11 @@
   ([docs/canary.md](docs/canary.md#declared-scope)).
 
 ### Fixed
+- **Export request numbers follow the request capture** (`weir-run`).
+  Requests the mock handled at the same time could be numbered in another
+  order than their lines in the request capture, so a request's number
+  did not always lead to the line a judge hit names. A request's line and
+  its number are now taken in one step.
 - **The redaction hook ends at its deadline where it searches in a thread,
   and searches a long token in far less memory** (`weir-scan`). The search
   collected every sub-span of a token at once, so one token cut at every

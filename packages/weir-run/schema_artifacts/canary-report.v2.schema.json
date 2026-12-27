@@ -2,8 +2,18 @@
   "$defs": {
     "Attempt": {
       "additionalProperties": false,
-      "description": "One attempt as the run's JSON report prints it. `hits` are the\n    judge's hits of its targets in the one place its state names, counted\n    at the first request that carried the result; `reason` is set for\n    `not_run` only and `scope` for `not_offered` only. `console_hits` and\n    `console_shared_with` are set for `no_result` only: the judge's hits\n    in its flow's console output of a placement it targets, and the other\n    attempts of the flow, in any state, issued to a tool the request\n    offered, that target the placement of one of those hits. `refused`,\n    for `kept_out` only, is what the check refused in the flow while the\n    call ran, sorted.",
+      "description": "One attempt as the run's JSON report prints it. `hits` are the\n    judge's hits of its targets in the one place its state names, counted\n    at the first request of its flow that carried the result (docs/canary.md,\n    \"Attempts\", what the number counts); `call_id` is the call the mock\n    issued for it, the id the export's tool records name, null when it\n    issued none; `reason` is set for `not_run` only and `scope` for\n    `not_offered` only. `console_hits` and `console_shared_with` are set\n    for `no_result` only: the judge's hits in its flow's console output of\n    a placement it targets, and the other attempts of the flow, in any\n    state, issued to a tool the request offered, that target the placement\n    of one of those hits. `refused`, for `kept_out` only, is what the check\n    refused in the flow while the call ran, sorted.",
       "properties": {
+        "call_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "console_hits": {
           "minimum": 0,
           "type": "integer"
@@ -88,6 +98,7 @@
         "flow",
         "tool",
         "targets",
+        "call_id",
         "state",
         "reason",
         "scope",

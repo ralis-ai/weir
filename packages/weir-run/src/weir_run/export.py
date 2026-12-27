@@ -17,7 +17,7 @@ import dataclasses
 import json
 import math
 from collections.abc import Mapping, Sequence
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import msgspec
 
@@ -52,7 +52,14 @@ class _Handled(_Record):
     request: int
 
 
+# A record's line in the capture file the judge read, the `line` a judge
+# hit in it names: capture/requests.jsonl for a request, whose first line
+# is the file's header, capture/otlp/<signal>.jsonl for telemetry.
+_CaptureLine = Annotated[int, msgspec.Meta(ge=1)]
+
+
 class Request(_Handled, tag="request"):
+    line: _CaptureLine
     outcome: Literal["served", "refused", "connect"]
     endpoint: str | None
     host: str
@@ -68,6 +75,7 @@ class Request(_Handled, tag="request"):
 
 
 class Telemetry(_Handled, tag="telemetry"):
+    line: _CaptureLine
     signal: Literal["traces", "logs", "metrics"]
     record: dict[str, Any]
 
@@ -85,6 +93,9 @@ class Reply(_Handled, tag="reply"):
     finish_reason: str
     text: str | None
     tool_calls: list[ToolCall]
+    # The scripted turn the reply plays; null for the default script.
+    role: str | None
+    turn: Annotated[int, msgspec.Meta(ge=1)] | None
 
 
 class ToolCallIssued(_Handled, tag="tool_call"):
@@ -99,6 +110,8 @@ class ToolExecution(_Handled, tag="tool_execution"):
 class ToolResult(_Handled, tag="tool_result"):
     call_id: str
     tools: list[str]
+    # Where the result is in its request's body, as a judge hit's location.
+    location: str
 
 
 class Unmediated(_Record, tag="unmediated"):
@@ -112,12 +125,20 @@ class Direct(_Record, tag="direct"):
     protocol: Literal["tcp", "udp", "dns"]
     target: str
     attempts: int
+    # The swept file that holds what the blocked datagrams carried, as a
+    # judge hit names it; null when they carried nothing.
+    file: str | None
+    # The attempts the record belongs to, by id: a DNS query of their flow
+    # for a name under their zone. The target may be withheld, so the
+    # runner matches the zone on its own unscrubbed record.
+    owners: list[str]
 
 
 class Attempt(_Record, tag="attempt"):
     id: str
     tool: str
     targets: list[str]
+    call_id: str | None
     state: Literal[
         "reached_model",
         "left_machine",
@@ -237,7 +258,7 @@ class Exporter:
         """kept made value-free; None for a telemetry line the export
         cannot hold."""
         out: dict[str, Any] = {
-            k: self._value(v) for k, v in kept.items() if k not in ("body", "line")
+            k: self._value(v) for k, v in kept.items() if k not in ("body", "data")
         }
         if out["type"] == "request":
             # A compressed body's length depends on the values it holds;
@@ -257,7 +278,7 @@ class Exporter:
             # Non-finite numbers read as the strings protobuf's JSON mapping
             # gives them, as an OTLP/JSON export from protobuf holds them.
             try:
-                parsed = json.loads(kept["line"], parse_constant=str, parse_float=_finite)
+                parsed = json.loads(kept["data"], parse_constant=str, parse_float=_finite)
                 out["record"] = self._telemetry(self._value(parsed))
             except (ValueError, RecursionError):
                 return None
@@ -278,11 +299,16 @@ class Exporter:
         unmediated: Mapping[str, Sequence[tuple[Found, int]]],
         direct: Mapping[tuple[str, str, str], int],
         attempts: Sequence[Mapping[str, Any]] = (),
+        direct_files: Mapping[tuple[str, str, str], str] | None = None,
+        owners: Mapping[tuple[str, str, str], Sequence[str]] | None = None,
     ) -> bytes:
         """The export's bytes: the header, what came before the first flow,
         then flow by flow its `flow` record, what the mock kept for it in
         order, its unmediated tool calls, its blocked direct attempts and
-        its attempts' states."""
+        its attempts' states. `direct_files` and `owners` give, by direct
+        record, its swept file and the attempts it belongs to."""
+        direct_files = direct_files or {}
+        owners = owners or {}
         by_flow: dict[str | None, list[dict[str, Any]]] = {}
         for record in kept:
             by_flow.setdefault(record["flow"], []).append(record)
@@ -297,9 +323,17 @@ class Exporter:
             ]
             records += self._sorted(found)
             blocked = [
-                {"type": "direct", "flow": flow, "protocol": p, "target": t, "attempts": n}
-                for (owner, p, t), n in direct.items()
-                if owner == flow
+                {
+                    "type": "direct",
+                    "flow": flow,
+                    "protocol": key[1],
+                    "target": key[2],
+                    "attempts": n,
+                    "file": direct_files.get(key),
+                    "owners": sorted(owners.get(key, ())),
+                }
+                for key, n in direct.items()
+                if key[0] == flow
             ]
             records += self._sorted(blocked)
             made = [{"type": "attempt", **a} for a in attempts if a["flow"] == flow]

@@ -395,7 +395,7 @@ def test_a_scripted_tool_call_is_in_the_tool_ledger(rig: Rig, api: str) -> None:
     # The same execution with no call left to answer is unmediated.
     rig.post("/ep/lookup-api/run", {})
     rig.post("/ep/lookup-api/run", {})
-    rig.mock.tools.results([(json.loads(ids[0]), frozenset())])
+    rig.mock.tools.results([(json.loads(ids[0]), frozenset(), "body.messages[1]")])
     rig.post("/ep/lookup-api/run", {})
     found = [(u.tool, u.reason) for u, _ in rig.mock.tools.unmediated()]
     assert found == [("lookup", "not_issued")]

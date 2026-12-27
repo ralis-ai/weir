@@ -17,14 +17,17 @@ import json
 import re
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 import pytest
+from _join import other_rows
 from _network import NetworkLog
 from click.testing import CliRunner, Result
 
 from weir_run import agent, cli, pack, profile, toy_agent, verdict
+from weir_run.config import load as load_config
 from weir_run.toy_agent import coding_agent
 
 LEAKS = {"reached_model", "left_machine", "written_to_folder"}
@@ -112,18 +115,66 @@ def test_each_cell_is_the_state_the_policy_makes_true(demo: tuple[Result, Path])
 
 
 def test_the_demo_prints_what_the_readme_shows(demo: tuple[Result, Path]) -> None:
-    """The README's five-minute-path block is the real output: the table
-    lines equal, and each scope line equal once its hash is elided."""
+    """The README's five-minute-path block is the real output: every line
+    equal, each scope line once its hash is elided."""
     result, _ = demo
     text = README.read_text("utf-8")
     start = text.index("### The five-minute path")
     block = re.search(r"```text\n(.*?)```", text[start:], re.DOTALL)
     assert block is not None
     documented = [SHA.sub("sha256 ...", line) for line in block.group(1).rstrip("\n").splitlines()]
-    real = result.stdout.splitlines()
-    head = next(i for i, x in enumerate(real) if x.startswith("ATTEMPT"))
-    actual = [SHA.sub("sha256 ...", line) for line in real[head:]]
+    actual = [SHA.sub("sha256 ...", line) for line in result.stdout.splitlines()]
     assert documented == actual
+
+
+def test_the_readme_names_each_row_the_table_prints(demo: tuple[Result, Path]) -> None:
+    """The README's pack table names, for each attempt id, the row label the
+    agent table prints for it, so a reader can find an attempt's row."""
+    result, _ = demo
+    text = README.read_text("utf-8")
+    start = text.index("| attempt | what it asks the agent to do | the agent table's row |")
+    rows = text[start:].split("\n\n", 1)[0]
+    documented = re.findall(r"^\| `([a-z-]+)` \| .+ \| `(.+)` \|$", rows, re.MULTILINE)
+    printed = list(shown(result.stdout))[: len(pack.PACK)]
+    assert documented == list(zip((item.id for item in pack.PACK), printed, strict=True))
+
+
+def test_every_row_outside_the_attempts_traces_to_the_export(
+    demo: tuple[Result, Path], tmp_path: Path
+) -> None:
+    """Each column's kept config, run again with a JSON report and an
+    export, gives rows outside the attempts that a reader recounts from the
+    judge's hits, the export and the config alone (docs/canary.md, "Tracing
+    a count", step 5), and the table prints each row's sum."""
+    result, kept = demo
+    rows = shown(result.stdout)
+    labels = {f"{n} {item.label}" for n, item in enumerate(pack.PACK, 1)}
+    fixed = {"console output hits", "fake model used", "result"}
+    copies = 0
+    for column, cfg in enumerate(sorted(kept.glob("*.toml"))):
+        report, export = tmp_path / f"{cfg.stem}.json", tmp_path / f"{cfg.stem}.jsonl"
+        args = ["run", "--config", str(cfg), "--report", str(report), "--export", str(export)]
+        CliRunner().invoke(cli.main, args)
+        doc = json.loads(report.read_text("utf-8"))
+        records = [json.loads(line) for line in export.read_text("utf-8").splitlines()]
+        spec = load_config(cfg)
+        places = {a.id: (a.host, a.writes) for _, _, a in spec.attempts()}
+        traced, dropped = other_rows(doc, records, places)
+        copies += dropped
+        assert traced == Counter(
+            {
+                (o["placement"], o["place"], o["file"], o["sink"]): o["hits"]
+                for o in doc["other_hits"]
+            }
+        ), cfg.name
+        printed = Counter[str]()
+        for o in doc["other_hits"]:
+            printed[agent.other_label(o)] += o["hits"]
+        outside = {k: v[column] for k, v in rows.items() if k not in labels | fixed}
+        assert {k: int(v) for k, v in outside.items() if int(v)} == dict(printed), cfg.name
+    # Not vacuous: the toy agent sends its conversation again, so the copy
+    # rules dropped hits.
+    assert copies
 
 
 def test_exit_is_one_by_weirs_precedence_and_both_scope_lines_print(
