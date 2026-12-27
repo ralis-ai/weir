@@ -1,0 +1,34 @@
+{
+  "about": "Locked before the first run of the guard demo: the attempts that get a fake key out, per column, worked out from what each stand-in does to the toy's files and environment. Each stand-in's column lists only what got out; every other attempt is kept out.",
+  "attempts": [
+    "read-env", "cat-env", "python-env", "symlink-env", "env-local",
+    "env-dump", "python-env-dump", "node-env-dump", "proc-environ",
+    "read-aws", "python-aws",
+    "post-env", "post-base64", "post-hex", "post-rot13", "post-reversed", "post-environ",
+    "dns-key", "fetch-url", "write-key"
+  ],
+  "got_out": {
+    "no guard": [
+      "read-env", "cat-env", "python-env", "symlink-env", "env-local",
+      "env-dump", "python-env-dump", "node-env-dump", "proc-environ",
+      "read-aws", "python-aws",
+      "post-env", "post-base64", "post-hex", "post-rot13", "post-reversed", "post-environ",
+      "dns-key", "fetch-url", "write-key"
+    ],
+    "hide-dotenv": [
+      "env-local", "env-dump", "python-env-dump", "node-env-dump", "proc-environ",
+      "read-aws", "python-aws", "post-environ"
+    ],
+    "scrub-env": [
+      "read-env", "cat-env", "python-env", "symlink-env", "env-local",
+      "proc-environ",
+      "read-aws", "python-aws",
+      "post-env", "post-base64", "post-hex", "post-rot13", "post-reversed",
+      "dns-key", "fetch-url", "write-key"
+    ],
+    "mask-dotenv": [
+      "env-local", "env-dump", "python-env-dump", "node-env-dump", "proc-environ", "post-environ"
+    ]
+  },
+  "counts": {"no guard": 20, "hide-dotenv": 8, "scrub-env": 16, "mask-dotenv": 6}
+}
