@@ -1773,9 +1773,10 @@ as in every run, and it is no attempt's leak: it is counted on its own row,
 attempt shows the console hits of its targets as well (above). The
 output's swept files are `capture/swept/flow-<n>-<flow id>.stdout` and
 `.stderr`, `<n>` and `<flow id>` as in step 2 above. Any other hit in no
-attempt's place, such as a later request replaying a result, a telemetry
-line or a swept file no attempt writes, is a hit of the judge's report and
-counts on no row.
+attempt's place, such as a telemetry line or a swept file no attempt
+writes, is on a row outside the attempts, and a copy, such as a later
+request replaying a result, counts on no row ("Hits outside the
+attempts", above).
 
 **The fake model.** The model key's own state is the judge's: a key that
 the agent also put in a prompt is `leaked`, and the placement is no longer
