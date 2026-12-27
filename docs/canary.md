@@ -1976,9 +1976,8 @@ program, a coding agent. It makes no new judgement: it writes ordinary
 
 `weir-run agent --demo` runs the toy coding agent shipped in the `weir-run`
 wheel (a standard-library Messages loop with a file-read, a shell, a
-web-fetch and a file-write tool, gated by a policy file that offers the first
-two, with the toy's small in-process shell so the demo runs the same on any
-platform) under an open and a locked policy, with its own profile; it needs no profile of the caller's and no repository clone.
+web-fetch and a file-write tool, gated by a policy file that offers `read_file` only in the locked run, with
+the toy's small in-process shell so the demo runs the same on any platform) under an open and a locked policy, with its own profile; it needs no profile of the caller's and no repository clone.
 
 **One run per settings file.** For each settings file the command writes a
 config with two flows. `baseline` (`baseline = true`) is the agent's
