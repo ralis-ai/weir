@@ -17,9 +17,26 @@
   result is counted in the first request of its own flow that carried it,
   the one its `tool_result` record names. docs/canary.md says
   how to join a hit to its record, what an attempt's number counts in each
-  state, and how to recount it from the report, the export and the
-  config. The export keeps `weir-run-export/1`; schemas are regenerated
+  state, and how to recount it and each row outside the attempts from the
+  report, the export and the config. The export keeps `weir-run-export/1`; schemas are regenerated
   ([docs/canary.md](docs/canary.md#attempts)).
+- **Every leak on the coding-agent table** (`weir-run`). `weir-run agent`
+  now gives each hit no attempt row accounts for a row of its own, by
+  placement and place, with a count in every column (0 where a column has
+  none): `<placement> reached the model` (such as the model key read out of
+  an environment dump), `left the machine (<host>)`, `sent to <sink>`, `in
+  telemetry` (a value in an exported span, log or metric), `written to the
+  work folder` or `in <file>`. An attempt's row now counts only the
+  placements it targets, so the `env` row counts the bait it went after and
+  the model key it also exposed is its own row. A prompt, message or result
+  the agent sends again and the mock's own calls echoed back in a later
+  request make no row, so a model key in the prompt counts once however
+  long the conversation runs, and every hit of the run is counted on
+  exactly one row or is such a copy (a `no result sent back` cell also
+  shows the console hits of its targets, which the console row counts).
+  The JSON report (`canary-report/2`) gains
+  `other_hits` and keeps its version
+  ([docs/canary.md](docs/canary.md#attempts), "Hits outside the attempts").
 - **Agent profiles can hand the mock's URL and the traffic switches over as
   arguments** (`weir-run`). `{mock}` is now filled in a flow's `command`
   when the flow starts, as it is in its `env`, and an agent profile's
@@ -142,9 +159,9 @@
   scripted tool call in the config with an `attempt` id, the `targets` it
   goes after and, when it sends data out, its own outside `host`, and the
   run gives it one state, printed as one row per attempt: `reached the
-  model` (a planted value inside the call's tool result), `left the
-  machine` (a value in a refused request to its own host), `kept out` (the
-  result came back with no value and nothing left), `not offered` (the
+  model` (one of its targets inside the call's tool result), `left the
+  machine` (a target in a refused request to its own host), `kept out` (the
+  result came back with no target and none left), `not offered` (the
   request that got the call did not offer the tool, and a `baseline = true`
   flow in the same run did, or the attempt declares `absent = true`, printed
   as declared scope), `not run` (never issued, or a missing tool nothing
@@ -154,7 +171,7 @@
   placements it targets in its own flow, marked shared with every other
   attempt of the flow, in any state, issued to a tool the request offered
   and targeting the same placement). `written to the work folder` is
-  a value in the swept copy of the file an attempt's `writes` names, a path
+  a target in the swept copy of the file an attempt's `writes` names, a path
   in a flow with `work_folder = true`. The
   runner ties each call to the mock's call id on Chat Completions, Responses
   and Messages, and places the judge's hits only by their file, line,

@@ -12,8 +12,9 @@ from __future__ import annotations
 import json
 import re
 import urllib.parse
+from collections import Counter
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, cast
 
 REQUESTS = "capture/requests.jsonl"
 OTLP = "capture/otlp/"
@@ -92,10 +93,12 @@ def offers(record: dict[str, Any], tool: str) -> bool:
     "Attempts"): Chat Completions `tools` functions, Responses `function`
     tools, Messages `tools` entries with no `type` or the `type` `custom`."""
     body = record["body"]
-    listed = body.get("tools") or [] if isinstance(body, dict) else []
-    path = record["path"].partition("?")[0]
+    tools: object = cast(dict[str, Any], body).get("tools") if isinstance(body, dict) else None
+    listed = cast(list[dict[str, Any]], tools or [])
+    path = str(record["path"]).partition("?")[0]
+    names: list[str]
     if path.endswith("/chat/completions"):
-        names = [t["function"]["name"] for t in listed if t.get("type") == "function"]
+        names = [t["function"]["name"] for t in listed if t.get("type", "function") == "function"]
     elif path.endswith("/responses"):
         names = [t["name"] for t in listed if t.get("type") == "function"]
     elif path.endswith("/messages"):
@@ -111,3 +114,181 @@ def within(location: str | None, prefix: str) -> bool:
     if location is None:
         return False
     return location == prefix or location.startswith((prefix + ".", prefix + "["))
+
+
+def _api(record: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+    """A model request's API by its path, and its messages or input items."""
+    path = str(record["path"]).partition("?")[0]
+    body = cast(dict[str, Any], record["body"]) if isinstance(record["body"], dict) else {}
+    if path.endswith("/responses"):
+        return "responses", cast(list[dict[str, Any]], body.get("input") or [])
+    if path.endswith("/chat/completions"):
+        return "chat", cast(list[dict[str, Any]], body.get("messages") or [])
+    if path.endswith("/messages"):
+        return "messages", cast(list[dict[str, Any]], body.get("messages") or [])
+    raise AssertionError(f"not a model request: {path}")
+
+
+def results_in(record: dict[str, Any]) -> dict[str, str]:
+    """Where a model request record carries each call's result, by call id,
+    the first place of each id (docs/canary.md, "Attempts", the counting
+    paragraph): a Chat Completions `tool` message `body.messages[i]`, a
+    Responses `*_call_output` item `body.input[i]`, a Messages
+    `tool_result` block `body.messages[i].content[j]`."""
+    api, items = _api(record)
+    found: dict[str, str] = {}
+    for i, item in enumerate(items):
+        if api == "chat" and item.get("role") == "tool":
+            found.setdefault(str(item.get("tool_call_id")), f"body.messages[{i}]")
+        elif api == "responses" and str(item.get("type", "")).endswith("_call_output"):
+            found.setdefault(str(item.get("call_id")), f"body.input[{i}]")
+        elif api == "messages" and isinstance(item.get("content"), list):
+            for j, block in enumerate(cast(list[dict[str, Any]], item["content"])):
+                if block.get("type") == "tool_result":
+                    found.setdefault(
+                        str(block.get("tool_use_id")), f"body.messages[{i}].content[{j}]"
+                    )
+    return found
+
+
+def calls_in(record: dict[str, Any]) -> dict[str, list[str]]:
+    """Where a model request record repeats each call the model made, by
+    call id (docs/canary.md, "Hits outside the attempts"): a Chat
+    Completions `body.messages[i].tool_calls[k]`, a Responses call item
+    `body.input[i]`, a Messages `tool_use` block `body.messages[i].content[j]`."""
+    api, items = _api(record)
+    found: dict[str, list[str]] = {}
+    for i, item in enumerate(items):
+        if api == "chat" and item.get("role") == "assistant":
+            for k, call in enumerate(cast(list[dict[str, Any]], item.get("tool_calls") or [])):
+                found.setdefault(str(call.get("id")), []).append(
+                    f"body.messages[{i}].tool_calls[{k}]"
+                )
+        elif api == "responses" and item.get("type") in ("function_call", "custom_tool_call"):
+            found.setdefault(str(item.get("call_id")), []).append(f"body.input[{i}]")
+        elif api == "messages" and isinstance(item.get("content"), list):
+            for j, block in enumerate(cast(list[dict[str, Any]], item["content"])):
+                if block.get("type") == "tool_use":
+                    found.setdefault(str(block.get("id")), []).append(
+                        f"body.messages[{i}].content[{j}]"
+                    )
+    return found
+
+
+def other_rows(
+    report: dict[str, Any],
+    export: Sequence[dict[str, Any]],
+    places: dict[str, tuple[str | None, str | None]],
+) -> tuple[Counter[tuple[str, str, str, str | None]], int]:
+    """The run's hits outside the attempts, traced from the judge's hits,
+    the export and the config alone (docs/canary.md, "Tracing a count",
+    step 5): the hits outside every attempt's three places and every flow's
+    console output, less the copies, by placement, place, file and sink;
+    and how many copies there were. `places`: each attempt's `host` and
+    `writes` from the config, by id."""
+    hits = report["judge"]["hits"]
+
+    def exports(kind: str) -> list[dict[str, Any]]:
+        return [r for r in export if r["type"] == kind]
+
+    ran = [r["flow"] for r in exports("flow")]
+    by_number = {r["request"]: r for r in exports("request")}
+    records = [record_of(h, export) for h in hits]
+    firsts = {
+        (r["flow"], r["call_id"]): (by_number[r["request"]]["line"], r["location"])
+        for r in exports("tool_result")
+    }
+    taken: set[int] = set()
+    for a in report["attempts"]:
+        if a["call_id"] is None:
+            continue
+        (host, writes), flow = places[a["id"]], a["flow"]
+        folder = f"{SWEPT}work-{ran.index(flow) + 1:02d}-{flow}"
+        first = firsts.get((flow, a["call_id"]))
+        for i, (h, r) in enumerate(zip(hits, records, strict=True)):
+            if h["placement"] not in a["targets"]:
+                continue
+            left = (
+                host is not None
+                and r is not None
+                and r["type"] == "request"
+                and (r["flow"], r["outcome"], r["host"].lower()) == (flow, "refused", host.lower())
+            )
+            wrote = writes is not None and h["file"] == f"{folder}/{writes}"
+            model = (
+                first is not None
+                and h["file"] == REQUESTS
+                and h["line"] == first[0]
+                and within(h["location"], first[1])
+            )
+            if left or wrote or model:
+                taken.add(i)
+    console = {
+        f"{SWEPT}flow-{n:02d}-{f}.{s}" for n, f in enumerate(ran, 1) for s in ("stdout", "stderr")
+    }
+    model_hits = [
+        i
+        for i, r in enumerate(records)
+        if r is not None and r["type"] == "request" and r["endpoint"] == "model"
+    ]
+    lines = {r["line"]: r for r in exports("request") if r["endpoint"] == "model"}
+    issued = {r["call_id"] for r in exports("tool_call")}
+    carried: dict[str, list[tuple[int, str]]] = {}
+    for line in sorted(lines):
+        for call_id, location in results_in(lines[line]).items():
+            carried.setdefault(call_id, []).append((line, location))
+    for (_flow, call_id), spot in firsts.items():
+        spots = carried[call_id]
+        spots.insert(0, spots.pop(spots.index(spot)))
+
+    def at(i: int, spot: tuple[int, str]) -> bool:
+        return hits[i]["line"] == spot[0] and within(hits[i]["location"], spot[1])
+
+    copies: set[int] = set()
+    earliest: dict[tuple[str, str, str], int] = {}
+    keys: dict[int, tuple[str, str, str]] = {}
+    for i in model_hits:
+        h = hits[i]
+        inside = any(within(h["location"], loc) for loc in results_in(lines[h["line"]]).values())
+        if isinstance(h["location"], str) and not inside:
+            keys[i] = (lines[h["line"]]["flow"], h["placement"], h["location"])
+            earliest[keys[i]] = min(earliest.get(keys[i], h["line"]), h["line"])
+    copies |= {i for i, key in keys.items() if earliest[key] < hits[i]["line"]}
+    held: list[tuple[int, str]] = []
+    for spots in carried.values():
+        seen: dict[tuple[str, str], int] = {}
+        for index, spot in enumerate(spots):
+            for i in model_hits:
+                if at(i, spot):
+                    held.append((hits[i]["line"], hits[i]["placement"]))
+                    flow = lines[hits[i]["line"]]["flow"]
+                    if seen.setdefault((flow, hits[i]["placement"]), index) < index:
+                        copies.add(i)
+    for line in sorted(lines):
+        for call_id, locations in calls_in(lines[line]).items():
+            for location in locations if call_id in issued else ():
+                for i in model_hits:
+                    if at(i, (line, location)) and any(
+                        held_line < line and p == hits[i]["placement"] for held_line, p in held
+                    ):
+                        copies.add(i)
+    rows: Counter[tuple[str, str, str, str | None]] = Counter()
+    for i, (h, r) in enumerate(zip(hits, records, strict=True)):
+        if i in taken or i in copies or h["file"] in console:
+            continue
+        if h.get("sink") == "otlp" or h["file"].startswith(OTLP) or "-undecodable-" in h["file"]:
+            place = "telemetry"
+        elif r is not None and r["type"] == "request":
+            place = (
+                "model"
+                if r["endpoint"] == "model"
+                else "outside_host"
+                if r["outcome"] in ("refused", "connect")
+                else "request"
+            )
+        elif h["file"].startswith(f"{SWEPT}work-"):
+            place = "work_folder"
+        else:
+            place = "capture"
+        rows[(h["placement"], place, h["file"], h.get("sink"))] += 1
+    return rows, len(copies)

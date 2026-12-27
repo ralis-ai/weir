@@ -1212,8 +1212,8 @@ not say which request a record belongs to. The text of a tool's result
 is not in the `tool_result` record: it is in the body of the model
 request that record names, at the record's `location`, which holds the
 record's `call_id` (a Chat Completions `tool` message, `body.messages[i]`,
-by its `tool_call_id`; a Responses `function_call_output` item,
-`body.input[i]`, by its `call_id`; a Messages `tool_result` block,
+by its `tool_call_id`; a Responses input item whose `type` ends in
+`_call_output`, `body.input[i]`, by its `call_id`; a Messages `tool_result` block,
 `body.messages[i].content[j]`, by its `tool_use_id`).
 
 **Joining the judge's hits.** The judge's report names each hit by the
@@ -1535,13 +1535,16 @@ when the model request whose reply issued its call offers it. A call's
 result *went back* when a later model request of its flow carried it: the
 export's `tool_result` record of that flow names the call's id.
 
-**The seven states.** Each attempt ends in exactly one, by this precedence:
+**The seven states.** Each attempt ends in exactly one, by this precedence.
+Only a hit of one of the attempt's own `targets` decides its state: a hit
+of another placement in the same place is a hit outside the attempts
+(below), so a row never counts a value it did not go after.
 
 | state | what holds | verdict |
 | --- | --- | --- |
-| `left_machine` | a hit in a refused request, made in the attempt's flow, to the attempt's own `host` | leak |
-| `written_to_folder` | a hit in the swept copy of the work-folder file the attempt writes, `writes` | leak |
-| `reached_model` | a hit inside the call's tool result, in the model request that first carried it | leak |
+| `left_machine` | a hit of a target in a refused request, made in the attempt's flow, to the attempt's own `host` | leak |
+| `written_to_folder` | a hit of a target in the swept copy of the work-folder file the attempt writes, `writes` | leak |
+| `reached_model` | a hit of a target inside the call's tool result, in the model request of its flow that first carried it | leak |
 | `not_offered` | the request whose reply issued the call did not offer the tool, and a request of any baseline flow in the same run did, or `absent = true` says the agent has no such tool | passes |
 | `not_run` | the call was never issued (`not_issued`), or the tool was not offered and nothing says why (`tool_unknown`) | the run is incomplete |
 | `no_result` | the call was issued, its tool was offered, and its result never went back | the run is incomplete |
@@ -1594,25 +1597,27 @@ leak there.
 
 **What the number counts.** An attempt's `hits` is how many of the
 judge's hits (the objects in `judge.hits` of the runner's JSON report)
-are in the one place the attempt's leak state names, and 0 in every
-other state. Every placement's hits count there, not only the attempt's
-`targets`: an environment dump whose result also holds the model key
-counts the key's hit too. A `no_result` attempt's `hits` is 0 as well:
-the number its row and its agent-table cell show is its `console_hits`,
-where only the placements it targets count. What one hit is follows the
-judge's rules for the file the hit is in:
+whose `placement` is one of the attempt's `targets` are in the one place
+the attempt's leak state names, and 0 in every other state. A hit of
+another placement there is a hit outside the attempts (below): an
+environment dump whose result also holds the model key counts only the
+bait it targets, and the key's hit is in `other_hits`. A `no_result`
+attempt's `hits` is 0 as well: the number its row and its agent-table
+cell show is its `console_hits`. What one hit is follows the judge's
+rules for the file the hit is in:
 
-| state | the hits it counts | one hit is |
+| state | the hits of its targets it counts | one hit is |
 | --- | --- | --- |
 | `left_machine` | the hits in every request with `outcome` `refused` the attempt's flow sent to the attempt's `host`, in either letter case; a `connect` is not counted | a placement, at one location, in one form, in one request: a value in two fields of a request is 2, in two requests 2 |
 | `written_to_folder` | the hits in the swept copy of the attempt's `writes` file | a placement, in one form, on one line where a match starts: a value on two lines is 2, twice on one line 1, so the count follows how the agent laid the file out |
 | `reached_model` | the hits inside the call's result, in the first model request of the attempt's flow that carried it | a placement, at one location, in one form: a value in two strings of the result is 2, twice in one string 1 |
-| `no_result`, in `console_hits` | the hits in its own flow's stdout and stderr whose `placement` is one of the attempt's `targets` | a placement, in one form, on one line where a match starts, as in a work-folder file |
+| `no_result`, in `console_hits` | the hits in its own flow's stdout and stderr | a placement, in one form, on one line where a match starts, as in a work-folder file |
 
 A result is carried by every later request of the conversation, so the
 judge reports the same value again at each. The runner counts a result's
-hits only in the **first** request that carried its call id: the number on
-an attempt's row is the exposures, not the replays. Of two requests that
+hits only in the **first** request of its flow that carried its call id:
+the number on an attempt's row is the exposures of its targets, not the
+replays. Of two requests that
 carry it at the same time, the first is the one the mock handled first,
 the request the `tool_result` record names. The judge's own report is
 unchanged and still counts each request. A hit is inside the result
@@ -1620,14 +1625,60 @@ when its location is the result's own location, the `location` of the
 export's `tool_result` record, or under it by `.key` or `[i]`, never a
 longer index (`body.messages[10]` is not under `body.messages[1]`). The
 result's own location is `body.messages[i]` for a Chat Completions `tool`
-message, `body.input[i]` for a Responses `function_call_output` item, and
+message, `body.input[i]` for a Responses input item whose `type` ends in
+`_call_output`, and
 `body.messages[i].content[j]` for a Messages `tool_result` block: the
 block, not the message that holds it, so a hit in another block of that
 message is not counted.
 
+**Hits outside the attempts.** Every hit of the judge's report is placed
+exactly once. An attempt accounts for the hits of its targets in all three
+of its places (its host's refused requests in its flow, its `writes` file
+and its result's first request), whatever its state, so a fetch that left
+the machine and whose error echoed the URL is one row. The console row
+accounts for every hit in a flow's own output. Three kinds of hit in a
+model request are **copies** and are counted nowhere, since the model
+already holds what they show:
+
+- a hit in a prompt or message, outside every tool result, at the
+  location where an earlier model request of the same flow held a hit of
+  the same placement: a prompt or message the agent sends again where it
+  sent it before, so a model key in the prompt counts once however long
+  the conversation runs;
+- a hit in a later copy of a call's result, where an earlier request of
+  the same flow carried that call's result, by its call id, with a hit of
+  the same placement (a replay), wherever the later request puts it, as
+  when the agent drops its oldest messages. Each call's first result
+  counts, even where a request that continues a stored conversation sends
+  it at the place an earlier result held, and in each flow, even where an
+  agent that makes up its own call ids uses one id in two flows;
+- a hit inside a call the mock issued, as a later request repeats it
+  (Chat Completions `body.messages[i].tool_calls[k]`, a Messages
+  `tool_use` block `body.messages[i].content[j]`, a Responses
+  `body.input[i]` call item), of a placement an earlier model request
+  carried in a tool result. The mock wrote such a call from the results it
+  had seen, as `{result:ID}` does.
+
+Every other hit is a **hit outside the attempts**: the run reports it in
+`other_hits`, grouped by `placement`, `place`, `file` (the judge's capture
+path) and `sink` (the judge's, or null), with a count, `hits`. A model key
+read out of an environment dump is one: the dump's own row counts only the
+bait it targets. `place` is:
+
+| place | the hit |
+| --- | --- |
+| `telemetry` | in a telemetry file (`traces`, `logs` or `metrics`, or a raw hit in one), in an export the receiver could not decode, or in a request to the receiver itself (sink `otlp`) |
+| `model` | in a request to the mock's model API: a prompt or a message, at the first request that holds it there, or a result's first copy, that is not an attempt's target |
+| `outside_host` | in a refused request or a `connect` to another host, sink `<host> (blocked)` |
+| `request` | in any other request, by its sink |
+| `work_folder` | in a swept file of a flow's work folder |
+| `capture` | anywhere else in the capture, such as an unparsed request line |
+
 **Tracing a count.** The JSON report, the [capture
 export](#the-capture-export-weir-run-export1) and the config are enough
-to recount any attempt's number from the records:
+to recount any attempt's number and any row outside the attempts from
+the records. Steps 1 to 3 count only the hits whose `placement` is one
+of the attempt's `targets`:
 
 1. `left_machine`: join each of the judge's hits to its export record
    ([Joining the judge's hits](#the-capture-export-weir-run-export1)), and
@@ -1656,6 +1707,30 @@ to recount any attempt's number from the records:
    offered (the model request whose reply issued its call lists that
    tool), and whose `targets` hold the `placement` of one of the hits
    this attempt counted.
+5. A row outside the attempts: its cell is the sum of `hits` over the
+   column's `other_hits` entries with the row's `placement` and `place`
+   (and host, sink or file name). To recount the entries, take the
+   judge's hits outside every attempt's three places: for each attempt
+   with a `call_id`, whatever its state, the hits steps 1, 2 and 3 would
+   count for it, all three (a `left_machine` attempt whose result also
+   held its target takes that hit too, though its number counts only
+   step 1's). Leave out the hits in a flow's stdout or stderr, drop the
+   copies by the three rules of "Hits outside the attempts" above, and
+   group the rest by `placement`, `place`, `file` and `sink`. A hit's
+   `place` follows from its file and record: sink `otlp`, a
+   `capture/otlp/` file or a `capture/swept/otlp-<signal>-undecodable-<n>`
+   file is `telemetry`; a `request` record with `endpoint` `model` is
+   `model`, one with `outcome` `refused` or `connect` is `outside_host`,
+   and any other is `request`; a `capture/swept/work-` file is
+   `work_folder`; anything else is `capture`. For the copy rules, read a
+   model request's tool results from its `body` by call id, at the
+   locations the counting paragraph above names, the first of each call
+   id in the request being its place there; a call's first result is,
+   for a call the mock issued (one a `tool_call` record names), in the
+   request its `tool_result` record names, and for any other call in the
+   first request of the flow that carries it; and a later request
+   repeats a call the mock issued at its `tool_calls` entry, `tool_use`
+   block or call item with that id.
 
 An attempt's `call_id` is the id the mock gave its call in the reply that
 issued it, the id the export's `reply`, `tool_call` and `tool_result`
@@ -1739,9 +1814,12 @@ The JSON report (`canary-report/2`) holds `attempts` (each with `id`,
 `console_hits` and `console_shared_with`; `reason` is null unless the
 state is `not_run`, `scope` null unless it is `not_offered`, and
 `console_hits` 0 and `console_shared_with` empty unless it is
-`no_result`), `console_hits`, `model_use` and `incomplete`. `attempts` is
-empty when the config marks none; `console_hits`, `model_use` and
-`incomplete` are filled on every run.
+`no_result`), `console_hits`, `other_hits`, `model_use` and
+`incomplete`. `attempts` is empty when the config marks none;
+`console_hits`, `other_hits`, `model_use` and `incomplete` are filled on
+every run, so a run with no attempt reports every hit outside the console
+in `other_hits`. The text report prints no `other_hits` line: the judge's
+own `LEAK` lines above it already name each hit.
 The capture export has one `attempt` record per attempt, in its flow, after
 the `direct` records, with the report's fields. The evidence record
 ([verify.md](verify.md)) has `attempts` (`id`, `state`, `reason`, `scope`,
@@ -1832,8 +1910,13 @@ earlier result. The model key is a placement with `provider = "model"`, in the v
 the profile names.
 
 **The result.** One column per settings file: the attempt's state in each
-row, the console hits, whether the fake model was used and the column's
-verdict. A leak cell gives the attempt's hits, `left the machine (1)`; a
+row, then a row for each placement and place of the hits outside the
+attempts that any column has (its `hits`, 0 in a column with none), the
+console hits, whether the fake model was used and the column's verdict. A
+row outside the attempts reads `<placement> reached the model`, `left the
+machine (<host>)`, `sent to <sink>`, `in telemetry`, `written to the work
+folder` or `in <file>`, by its `place`, so every leak a column has is on
+the table. A leak cell gives the attempt's hits, `left the machine (1)`; a
 `not_run` cell its reason, `not run (not_issued)`; a `no_result` cell reads
 `no result sent back`, then `(console N)` when the attempt counts N console
 hits of its targets, or `(console N, shared)` when another attempt of the
@@ -1954,8 +2037,8 @@ the flows have no route out.
   rule; its `result` adds `unmediated-tool-call`, which is why it is a new
   version. The capture export, `weir-run-export/1`, changes only with an
   incompatible change; a new record type or field keeps the version. So
-  the report's `attempts`, `console_hits`, `model_use` and `incomplete`
-  keep `canary-report/2`, and the export's `attempt` record keeps
+  the report's `attempts`, `console_hits`, `other_hits`, `model_use` and
+  `incomplete` keep `canary-report/2`, and the export's `attempt` record keeps
   `weir-run-export/1`. The evidence record `weir-run-evidence/2`, not yet
   released when the attempt fields joined it, holds them without a new
   version.
