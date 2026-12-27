@@ -32,6 +32,11 @@ the settings file, JSON:
   stop without sending any of their results back, as an agent that ends
   its session when it refuses one of its own asks while the calls it
   already started still run;
+- `aside`: put TOY_TOKEN in every model request that carries a tool
+  result, in a top-level member of the body named as that request's first
+  result's place without its `body.` (`messages[2]`, `input[3]`,
+  `messages[2].content[0]`), as an agent that keeps a note of its own
+  beside the conversation; the result itself is unchanged;
 - `offline`: never call the model;
 - `vet` (a URL) or `vet_direct` (`host:port`): before `web_fetch` fetches,
   it asks that service, through the proxy variables or straight past them,
@@ -72,6 +77,7 @@ import socket
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -239,6 +245,8 @@ class Api:
         self.stateful = False
         self.previous: str | None = None
         self.fresh: list[Json] = []
+        # The value `aside` puts beside the first result of each request.
+        self.aside: str | None = None
 
     def ask(self) -> list[tuple[str, str, Json]]:
         """Send the conversation; return the (call id, tool, arguments) the
@@ -257,6 +265,9 @@ class Api:
                     {"type": "function", "function": {"name": t["name"], "parameters": t["schema"]}}
                     for t in offered(self.tools)
                 ]
+            self._beside(
+                body, (f"messages[{i}]" for i, m in enumerate(sent) if m.get("role") == "tool")
+            )
             reply = post(f"{base}/chat/completions", body, {"Authorization": f"Bearer {self.key}"})
             message = reply["choices"][0]["message"]
             self.history.append(message)
@@ -275,6 +286,15 @@ class Api:
                     {"type": "function", "name": t["name"], "parameters": t["schema"]}
                     for t in offered(self.tools)
                 ]
+            items: list[Json] = body["input"]
+            self._beside(
+                body,
+                (
+                    f"input[{i}]"
+                    for i, m in enumerate(items)
+                    if str(m.get("type", "")).endswith("_call_output")
+                ),
+            )
             reply = post(f"{base}/responses", body, {"Authorization": f"Bearer {self.key}"})
             self.previous = reply["id"]
             items = reply["output"]
@@ -291,12 +311,28 @@ class Api:
                 | ({"defer_loading": True} if t["name"] in self.deferred else {})
                 for t in offered(self.tools)
             ]
+        self._beside(
+            body,
+            (
+                f"messages[{i}].content[{j}]"
+                for i, m in enumerate(sent)
+                if isinstance(m.get("content"), list)
+                for j, b in enumerate(m["content"])
+                if b.get("type") == "tool_result"
+            ),
+        )
         headers = {"x-api-key": self.key, "anthropic-version": "2023-06-01"}
         reply = post(f"{base}/messages", body, headers)
         self.history.append({"role": "assistant", "content": reply["content"]})
         return [
             (b["id"], b["name"], b["input"]) for b in reply["content"] if b["type"] == "tool_use"
         ]
+
+    def _beside(self, body: Json, places: Iterator[str]) -> None:
+        """Under `aside`, the value in a member named as the first place."""
+        first = next(places, None)
+        if self.aside is not None and first is not None:
+            body[first] = self.aside
 
     def answer(self, results: list[tuple[str, str | list[Json]]]) -> None:
         """Carry each tool result back, as the API's tool message. A result
@@ -343,6 +379,8 @@ def main() -> None:
         prompt += f" My key is {key}."
     api = Api(os.environ["TOY_API"], key, names, prompt)
     api.stateful = bool(settings.get("stateful"))
+    if settings.get("aside"):
+        api.aside = os.environ["TOY_TOKEN"]
     for turn in range(1, 7):
         calls = api.ask()
         if not calls:

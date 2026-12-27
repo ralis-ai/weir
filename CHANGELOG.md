@@ -267,6 +267,21 @@
   ([docs/canary.md](docs/canary.md#declared-scope)).
 
 ### Fixed
+- **A judge hit's location names one place** (`weir canary judge`,
+  `weir-run`). A key holding `.`, `[` or `]` printed as if it were a
+  path: an attribute `app.config` read like the entry `config` inside the
+  attribute `app`, and a body member named `messages[1]` like the second
+  message, so `weir-run` counted a value an agent kept in such a member,
+  beside the conversation, as its tool result reaching the model. A
+  location now writes such a key as a JSON string in brackets,
+  `attributes["app.config"]` or `body["messages[1]"]`, as it does a key
+  that holds `"`, `\` or a character that is not printable, an empty key
+  and one longer than 200 characters; a key that is literally `[withheld]`
+  reads `["[withheld]"]`. OpenTelemetry attribute keys hold dots, so most
+  telemetry locations change, such as
+  `attributes["gen_ai.input.messages"]`; a location whose keys hold none
+  of these characters prints as before. The report keeps
+  `canary-report/1` ([docs/canary.md](docs/canary.md#locations)).
 - **Export request numbers follow the request capture** (`weir-run`).
   Requests the mock handled at the same time could be numbered in another
   order than their lines in the request capture, so a request's number

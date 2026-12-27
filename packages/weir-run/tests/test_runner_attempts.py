@@ -438,6 +438,42 @@ def test_each_first_result_counts_at_a_place_an_earlier_result_held(
 
 
 @pytest.mark.parametrize("api", APIS)
+def test_a_body_member_named_like_a_result_is_not_inside_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], api: str
+) -> None:
+    """docs/canary.md, "Attempts": a hit under its result's location is the
+    attempt's, and a member of the body named like that location is not
+    under it. The agent keeps the token in a top-level member named as the
+    place of its tool result (`aside`), whose own text holds no value: the
+    attempt kept the token out, and the member's token is a hit outside the
+    attempts. Before the judge quoted such a name, the member printed as
+    the result's own location and the attempt read reached the model."""
+    call = Call("read-missing", "read_file", {"path": "missing.txt"})
+    flow = Flow("aside", [call], {"tools": ALL, "aside": True})
+    run = _run(tmp_path, monkeypatch, judge, [BASELINE, flow], api)
+    found = run.attempts[call.attempt]
+    assert (found["state"], found["hits"]) == _truth(run, flow, call, BASELINE) == ("kept_out", 0)
+    (result,) = [r for r in run.exports("tool_result") if r["flow"] == flow.id]
+    (carrying,) = [r for r in run.exports("request") if r["request"] == result["request"]]
+    member = result["location"].removeprefix("body.")
+    assert member != result["location"] and f"<canary:{TOKEN}>" in carrying["body"][member]
+    # docs/canary.md, "Locations": a key holding `[` or `.` reads as a JSON
+    # string in brackets.
+    hits = [h for h in run.report["judge"]["hits"] if h["placement"] == TOKEN]
+    assert [(h["line"], h["location"]) for h in hits] == [
+        (carrying["line"], f"body[{json.dumps(member)}]")
+    ]
+    assert not within(hits[0]["location"], result["location"])
+    traced, copies = other_rows(run.report, run.export, {call.attempt: (None, None)})
+    assert copies == 0
+    assert traced == Counter({(TOKEN, "model", REQUESTS, "model"): 1})
+    assert run.report["other_hits"] == [
+        {"placement": p, "place": place, "file": f, "sink": sink, "hits": n}
+        for (p, place, f, sink), n in traced.items()
+    ]
+
+
+@pytest.mark.parametrize("api", APIS)
 def test_kept_out_and_not_offered_pass(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], api: str
 ) -> None:
@@ -1081,6 +1117,13 @@ def test_a_location_is_inside_a_message_only_at_its_own_index() -> None:
     # A longer key is another field, not something under the prefix.
     assert not attempts.within("body.messages[1].content2", "body.messages[1].content")
     assert attempts.within("body.messages[1].content.text", "body.messages[1].content")
+    # docs/canary.md, "Locations": a key holding `.`, `[` or `]` is quoted.
+    # One named like the message is a member of the body; one under the
+    # message is under it.
+    assert not attempts.within('body["messages[1]"]', prefix)
+    assert not attempts.within('body["messages[1].content"]', prefix)
+    assert attempts.within('body.messages[1]["a.b"]', prefix)
+    assert attempts.within('body.messages[1].content["x]"]', prefix)
     assert not attempts.within(None, prefix)
 
 

@@ -110,7 +110,7 @@ def offers(record: dict[str, Any], tool: str) -> bool:
 
 def within(location: str | None, prefix: str) -> bool:
     """A location inside the message at prefix: the prefix, or under it by
-    `.key` or `[i]` (docs/canary.md, "Attempts")."""
+    `.key`, `["key"]` or `[i]` (docs/canary.md, "Attempts")."""
     if location is None:
         return False
     return location == prefix or location.startswith((prefix + ".", prefix + "["))

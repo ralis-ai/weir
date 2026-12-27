@@ -304,10 +304,12 @@ def test_strings_outside_any_record_are_located_under_resource_or_scope(tmp_path
 def test_a_nested_value_extends_the_location_as_the_contract_shows(tmp_path: Path) -> None:
     example = re.search(r"Nested values extend the location as in\s+`([^`]+)`", _DOC)
     assert example
-    location = example.group(1)  # attributes.app.config.headers[0]
-    match = re.fullmatch(r"attributes\.(.+)\.(\w+)\[(\d+)\]", location)
-    assert match
-    key, inner, index = match.group(1), match.group(2), int(match.group(3))
+    location = example.group(1)  # attributes["app.config"].headers[0]
+    # Read as the contract's "Locations" says, so the example is a key that
+    # holds a kvlist entry that holds an array.
+    root, key, inner, index = fx.steps(location)
+    assert root == "attributes" and isinstance(key, str) and isinstance(inner, str)
+    assert isinstance(index, int)
     value = fx.fake_value(location)
     array = [{"stringValue": "other"}] * index + [{"stringValue": f"Bearer {value}"}]
     attribute = {
@@ -409,13 +411,18 @@ def _build_example(root: Path, seed: str) -> tuple[Path, list[str], list[str], l
             swept.setdefault(leak["file"], {})[line] = text
             continue
         assert leak["signal"] == "traces" and leak["span"] and leak["at"]
-        located = re.fullmatch(r"(?:events\[(\d+)\]\.)?attributes\.(.+)", leak["at"])
-        assert located, leak["at"]
-        attributes = [fx.kv(located.group(2), text)]
-        if located.group(1) is None:
+        match fx.steps(leak["at"]):
+            case ["attributes", str(key)]:
+                event = None
+            case ["events", int(event), "attributes", str(key)]:
+                pass
+            case _:
+                raise AssertionError(leak["at"])
+        attributes = [fx.kv(key, text)]
+        if event is None:
             record = fx.span(json.loads(leak["span"]), attributes=attributes)
         else:
-            events = [{"name": "e"} for _ in range(int(located.group(1)))]
+            events = [{"name": "e"} for _ in range(event)]
             events.append({"name": "e", "attributes": attributes})
             record = fx.span(json.loads(leak["span"]), events=events)
         telemetry.setdefault(leak["file"], {}).setdefault(line, []).append(record)

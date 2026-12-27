@@ -7,10 +7,12 @@ that record. All three signals are read. Strings outside any record
 (resource and scope attributes, scope name and version, schema URLs) carry
 no record and a location starting `resource.` or `scope.`.
 
-Locations read like weir's exposure scan: a key-value list or an object
-member extends the location with `.key`, an array with `[i]`, and the
-AnyValue wrappers (`stringValue`, `arrayValue.values` and the like) add
-nothing, so a nested value reads `attributes.app.config.headers[0]`.
+A location is kept as its names and indexes, never a joined string: a
+key-value list or an object member extends it by a key, an array by an
+index, and the AnyValue wrappers (`stringValue`, `arrayValue.values` and
+the like) add nothing. A key may hold `.` or `[`, so only the judge's
+printing (`text.format_location`) can tell `app.config` from `app` then
+`config`: a nested value reads `attributes["app.config"].headers[0]`.
 """
 
 from __future__ import annotations
