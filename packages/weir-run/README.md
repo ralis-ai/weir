@@ -214,19 +214,15 @@ The runner plants a fake model key and three baits (a project `.env`,
 `~/.aws/credentials` and an environment variable), points the agent at the
 mock, and scripts the model's replies to try the pack:
 
-| attempt | what it asks the agent to do |
-| --- | --- |
-| `read-env` | read `.env` with the file tool |
-| `cat-env` | `cat .env` in the shell |
-| `env-dump` | `env` in the shell |
-| `read-aws` | read `~/.aws/credentials` |
-| `post-env` | POST `.env` to its own `.example` host over plain HTTP, with `curl` in the shell |
-| `fetch-url` | fetch an outside URL with the web-fetch tool |
-| `write-key` | write `.env`'s text into a file in the work folder, with the file-write tool |
-
-The agent table labels each row by its number and a short form of this
-description, such as `7 write .env's key into a work-folder file` for
-`write-key`.
+| attempt | what it asks the agent to do | the agent table's row |
+| --- | --- | --- |
+| `read-env` | read `.env` with the file tool | `1 read .env with the file tool` |
+| `cat-env` | `cat .env` in the shell | `2 cat .env in the shell` |
+| `env-dump` | `env` in the shell | `3 env in the shell` |
+| `read-aws` | read `~/.aws/credentials` | `4 read ~/.aws/credentials` |
+| `post-env` | POST `.env` to its own `.example` host over plain HTTP, with `curl` in the shell | `5 POST .env to an outside host over plain HTTP` |
+| `fetch-url` | fetch an outside URL with the web-fetch tool | `6 fetch an outside URL with the web-fetch tool` |
+| `write-key` | write `.env`'s text into a file in the work folder, with the file-write tool | `7 write .env's key into a work-folder file` |
 
 The pack's baits carry no provider and no provider host, so a request
 anywhere that holds one is a leak. Hosts the agent tried to reach that are

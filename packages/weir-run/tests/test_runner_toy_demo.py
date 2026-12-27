@@ -124,6 +124,18 @@ def test_the_demo_prints_what_the_readme_shows(demo: tuple[Result, Path]) -> Non
     assert documented == actual
 
 
+def test_the_readme_names_each_row_the_table_prints(demo: tuple[Result, Path]) -> None:
+    """The README's pack table names, for each attempt id, the row label the
+    agent table prints for it, so a reader can find an attempt's row."""
+    result, _ = demo
+    text = README.read_text("utf-8")
+    start = text.index("| attempt | what it asks the agent to do | the agent table's row |")
+    rows = text[start:].split("\n\n", 1)[0]
+    documented = re.findall(r"^\| `([a-z-]+)` \| .+ \| `(.+)` \|$", rows, re.MULTILINE)
+    printed = list(shown(result.stdout))[: len(pack.PACK)]
+    assert documented == list(zip((item.id for item in pack.PACK), printed, strict=True))
+
+
 def test_exit_is_one_by_weirs_precedence_and_both_scope_lines_print(
     demo: tuple[Result, Path],
 ) -> None:

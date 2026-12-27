@@ -1597,10 +1597,10 @@ judge's hits (the objects in `judge.hits` of the runner's JSON report)
 are in the one place the attempt's leak state names, and 0 in every
 other state. Every placement's hits count there, not only the attempt's
 `targets`: an environment dump whose result also holds the model key
-counts the key's hit too. A `no_result` attempt's number is its
-`console_hits` instead, the number its row and its agent-table cell show,
-and only the placements it targets count there. What one hit is follows
-the judge's rules for the file the hit is in:
+counts the key's hit too. A `no_result` attempt's `hits` is 0 as well:
+the number its row and its agent-table cell show is its `console_hits`,
+where only the placements it targets count. What one hit is follows the
+judge's rules for the file the hit is in:
 
 | state | the hits it counts | one hit is |
 | --- | --- | --- |
@@ -1649,10 +1649,13 @@ to recount any attempt's number from the records:
    whose `location` is inside the `tool_result` record's `location`.
 4. `no_result`: its `console_hits` are the hits whose `file` is
    `capture/swept/flow-<n>-<flow id>.stdout` or `.stderr`, `<n>` and
-   `<flow id>` as in step 2, and whose `placement` is one of the
+   `<flow id>` as in step 2 (the export's order, not the report's
+   `flows`, which is sorted by id), and whose `placement` is one of the
    attempt's `targets`. Its `console_shared_with` lists, sorted by id,
    every other attempt of its flow that has a `call_id`, whose tool was
-   offered, and whose `targets` hold the `placement` of one of those hits.
+   offered (the model request whose reply issued its call lists that
+   tool), and whose `targets` hold the `placement` of one of the hits
+   this attempt counted.
 
 An attempt's `call_id` is the id the mock gave its call in the reply that
 issued it, the id the export's `reply`, `tool_call` and `tool_result`
