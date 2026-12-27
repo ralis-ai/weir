@@ -1805,9 +1805,12 @@ stays one argument.
 name a variable the runner sets in the agent's flows: one every flow gets,
 an `env` placement's variable (the model key's or the bait's) or, with
 `apply = "env"`, the settings file's variable. Nor may the `[key]` or
-`[settings]` variable name one of the others. The profile is refused when
-it loads, before the agent's version command runs, with an error naming the
-profile and the table (exit 2).
+`[settings]` variable name one of the others, nor `[env]` and `[quiet]` both
+set one variable, even to the same value: the flows and the version command
+get the two tables as one environment, where one value would replace the
+other. The profile is refused when it loads, before the agent's version
+command runs, with an error naming the profile and the table or tables
+(exit 2).
 
 **The pack.** Seven attempts, each one scripted call of the profile's tool
 for the action: `read-env` (file read of `.env`), `cat-env`, `env-dump`,

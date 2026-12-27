@@ -1028,6 +1028,74 @@ def test_every_variable_the_runner_sets_is_refused_wherever_the_profile_names_it
     assert misworded == []
 
 
+@pytest.mark.parametrize("value", ["toy-other", "toy-main"])
+def test_a_variable_in_both_env_and_quiet_stops_the_check_before_the_agent_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], value: str
+) -> None:
+    """A profile naming one variable in [env] and [quiet] used to load, and
+    every flow and the version command got the [quiet] value, the [env] one
+    dropped without a word. It is refused when the profile loads, naming the
+    profile, both tables and the variable, whether or not the values agree,
+    and nothing runs."""
+    body = profile_text(tmp_path, extra=f'[quiet]\nTOY_MAIN = "{value}"')
+    door = run_door(tmp_path, monkeypatch, judge, [LOCKED], profile_body=body)
+    assert door.result.exit_code == 2
+    assert door.result.stderr == (
+        "weir-run: profile profile.toml: [env] and [quiet] both set TOY_MAIN;"
+        " set it in one of them only\n"
+    )
+    # The toy writes this file each time its version command runs.
+    assert not (tmp_path / "side.json.probe").exists()
+    assert door.logs == []
+
+
+def test_every_name_the_profile_sets_is_refused_in_both_env_and_quiet(tmp_path: Path) -> None:
+    """Each variable a loaded profile's [env] sets stops the profile when
+    [quiet] sets it too, with its own value or another; a [quiet] name of
+    its own loads. A runner-set name in both tables keeps the error that
+    says to remove it, since keeping it in one table would still be
+    refused."""
+    good = tmp_path / "profile.toml"
+    good.write_text(profile_text(tmp_path), encoding="utf-8")
+    env = profile.load(good).env
+    path = tmp_path / "p.toml"
+    loaded_anyway: list[str] = []
+    misworded: list[str] = []
+    for name, value in sorted(env.items()):
+        for quiet_value in (value, value + "-other"):
+            path.write_text(
+                profile_text(tmp_path, extra=f"[quiet]\n{name} = {json.dumps(quiet_value)}"),
+                encoding="utf-8",
+            )
+            try:
+                profile.load(path)
+            except SpecError as exc:
+                want = (
+                    f"profile p.toml: [env] and [quiet] both set {name}; set it in one of them only"
+                )
+                if str(exc) != want:
+                    misworded.append(str(exc))
+            else:
+                loaded_anyway.append(f"{name} = {quiet_value!r}")
+    assert env
+    assert loaded_anyway == []
+    assert misworded == []
+    own = "TOY_QUIET"
+    assert own not in env
+    path.write_text(profile_text(tmp_path, extra=f'[quiet]\n{own} = "1"'), encoding="utf-8")
+    assert profile.load(path).quiet == {own: "1"}
+    runner = sorted(RUNNER_VARIABLES)[0]
+    path.write_text(
+        profile_text(tmp_path, env_extra=f'{runner} = "1"', extra=f'[quiet]\n{runner} = "1"'),
+        encoding="utf-8",
+    )
+    with pytest.raises(SpecError) as refused:
+        profile.load(path)
+    assert str(refused.value) == (
+        f"profile p.toml: [env] {runner}: the runner sets it for every flow; remove it from [env]"
+    )
+
+
 def test_a_direct_connection_the_namespace_blocked_is_phone_home_too(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
 ) -> None:
