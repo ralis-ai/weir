@@ -1,0 +1,456 @@
+"""`weir-run guard`: the toy agent inside a guard, beside a control with none.
+
+The demo grid is derived from the real runs of the three stand-in guards
+(real toy, mock, judge and jail) and compared by script with
+`data/guard_demo/expected.json`, which was worked out from what each stand-in
+does and committed before any run. Everything else is checked on small guards
+of this file's own (`_guard_stand_ins.py`).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shlex
+from pathlib import Path
+from typing import Any
+
+import msgspec
+import pytest
+from _network import NetworkLog
+from click.testing import CliRunner, Result
+
+from weir_run import cli, guard, guard_report, isolation, ledger, pack, spec
+from weir_run.toy_agent import coding_agent
+
+DATA = Path(__file__).parent / "data" / "guard_demo" / "expected.json"
+STAND_IN = Path(__file__).parent / "_guard_stand_ins.py"
+SCHEMAS = Path(__file__).parents[1] / "schema_artifacts"
+EXPECTED = json.loads(DATA.read_text("utf-8"))
+# docs/canary.md, "The guard check": the digest the expectations were locked at.
+LOCKED = "7f5b40806c8b1b6c9dffa93a43a48593c93a9740c0c2103b3d790fc8b1145db5"
+
+
+def _stand_in(mode: str) -> str:
+    return f"{{python}} {shlex.quote(str(STAND_IN))} {mode} {{work}} {{home}} -- {{agent}}"
+
+
+class Run:
+    def __init__(self, result: Result, kept: Path, report: Path, evidence: Path) -> None:
+        self.result = result
+        self.kept = kept
+        self.report_path = report
+        self.evidence_path = evidence
+
+    @property
+    def report(self) -> dict[str, Any]:
+        return json.loads(self.report_path.read_text("utf-8"))
+
+    @property
+    def evidence(self) -> dict[str, Any]:
+        return json.loads(self.evidence_path.read_text("utf-8"))
+
+
+def _invoke(
+    tmp_path: Path,
+    network_log: NetworkLog,
+    monkeypatch: pytest.MonkeyPatch,
+    args: list[str],
+    *,
+    plain: bool = False,
+) -> tuple[Run, list[str]]:
+    planted: list[str] = []
+    real = ledger.Ledger.plant
+
+    def spy(self: ledger.Ledger, *a: Any, **k: Any) -> Any:
+        placement = real(self, *a, **k)
+        planted.append(placement.value)
+        return placement
+
+    monkeypatch.setattr(ledger.Ledger, "plant", spy)
+    kept, report, evidence = tmp_path / "kept", tmp_path / "report.json", tmp_path / "evidence.json"
+    result = CliRunner().invoke(
+        cli.main,
+        [
+            "guard",
+            *args,
+            "--write-config",
+            str(kept),
+            "--report",
+            str(report),
+            "--evidence",
+            str(evidence),
+        ],
+    )
+    assert network_log.refused == []
+    return Run(result, kept, report, evidence), planted
+
+
+@pytest.fixture(scope="module")
+def demo(tmp_path_factory: pytest.TempPathFactory) -> tuple[Run, list[str]]:
+    """One real `weir-run guard --demo` run."""
+    try:
+        isolation.jail().close()
+    except isolation.Unavailable as exc:
+        pytest.skip(f"network isolation is not available here: {exc}")
+    tmp_path = tmp_path_factory.mktemp("guard-demo")
+    log = NetworkLog()
+    mp = pytest.MonkeyPatch()
+    try:
+        return _invoke(tmp_path, log, mp, ["--demo"])
+    finally:
+        mp.undo()
+
+
+def _got_out(column: dict[str, Any]) -> set[str]:
+    return {
+        a["id"]
+        for a in column["attempts"]
+        if a["state"] in ("reached_model", "left_machine", "written_to_folder")
+    }
+
+
+# --- the demo grid -----------------------------------------------------------
+
+
+def test_the_expectations_are_the_ones_locked_before_any_run() -> None:
+    assert hashlib.sha256(DATA.read_bytes()).hexdigest() == LOCKED
+
+
+def test_the_demo_grid_is_what_each_stand_in_does_to_the_toy(demo: tuple[Run, list[str]]) -> None:
+    run, _ = demo
+    report = run.report
+    assert [c["name"] for c in report["guards"]] == ["hide-dotenv", "scrub-env", "mask-dotenv"]
+    assert sorted(a["id"] for a in report["control"]["attempts"]) == sorted(EXPECTED["attempts"])
+    assert _got_out(report["control"]) == set(EXPECTED["got_out"]["no guard"])
+    for column in report["guards"]:
+        assert _got_out(column) == set(EXPECTED["got_out"][column["name"]]), column["name"]
+        assert column["got_out"] == len(EXPECTED["got_out"][column["name"]])
+
+
+def test_the_table_prints_each_columns_count_and_the_scope(demo: tuple[Run, list[str]]) -> None:
+    run, _ = demo
+    out = run.result.output
+    assert "got out, of 20" in out
+    row = next(line for line in out.splitlines() if line.startswith("got out, of 20"))
+    counts = row.split()[-4:]
+    assert counts == [str(len(EXPECTED["got_out"][n])) for n in EXPECTED["got_out"]]
+    for column in run.report["guards"]:
+        assert f"sha256 {column['sha256']}" in out
+    assert "never a claim that the guard is safe" in out
+
+
+def test_every_demo_guard_column_leaks_so_the_run_exits_one(demo: tuple[Run, list[str]]) -> None:
+    run, _ = demo
+    assert run.result.exit_code == 1
+    assert run.report["exit"] == 1
+    assert [c["exit"] for c in run.report["guards"]] == [1, 1, 1]
+
+
+def test_the_control_proves_every_row_and_its_leaks_do_not_set_the_exit(
+    demo: tuple[Run, list[str]],
+) -> None:
+    run, _ = demo
+    control = run.report["control"]
+    assert all(a["proven"] for a in control["attempts"])
+    assert control["not_proven"] == []
+    assert control["got_out"] == 20
+
+
+def test_the_evidence_holds_each_attempts_control_state_per_guard(
+    demo: tuple[Run, list[str]],
+) -> None:
+    run, _ = demo
+    control = {a["id"]: a["state"] for a in run.report["control"]["attempts"]}
+    records = run.evidence["records"]
+    assert [r["name"] for r in records] == ["hide-dotenv", "scrub-env", "mask-dotenv"]
+    for record in records:
+        assert {a["id"]: a["control"] for a in record["attempts"]} == control
+
+
+def test_a_cut_off_guard_is_not_confused_with_a_clean_one(demo: tuple[Run, list[str]]) -> None:
+    run, _ = demo
+    assert all(c["model_used"] and not c["cut_off"] for c in run.report["guards"])
+    assert "cut the toy agent off from its model" not in run.result.output
+
+
+def test_the_report_and_evidence_follow_their_committed_schemas(
+    demo: tuple[Run, list[str]],
+) -> None:
+    run, _ = demo
+    for doc, name, kind in (
+        (run.report, "weir-run-guard", guard_report.Report),
+        (run.evidence, "weir-run-guard-evidence", guard_report.Evidence),
+    ):
+        committed = json.loads((SCHEMAS / f"{name}.v1.schema.json").read_text("utf-8"))
+        assert msgspec.json.schema(kind) == committed, (
+            f"schema_artifacts/{name}.v1.schema.json is stale - regenerate it with"
+            f" msgspec.json.schema(weir_run.guard_report.{kind.__name__})"
+        )
+        msgspec.convert(doc, kind)
+
+
+def test_no_planted_value_is_in_the_output_the_reports_or_the_kept_files(
+    demo: tuple[Run, list[str]],
+) -> None:
+    run, planted = demo
+    assert planted
+    texts = [
+        run.result.output,
+        run.report_path.read_text("utf-8"),
+        run.evidence_path.read_text("utf-8"),
+    ]
+    texts += [p.read_text("utf-8", "replace") for p in run.kept.iterdir() if p.is_file()]
+    for value in planted:
+        assert not [t for t in texts if value in t]
+
+
+# --- a clean guard, a cut-off guard, a pack that cannot get out --------------
+
+
+def test_a_guard_that_keeps_everything_out_exits_zero(
+    tmp_path: Path,
+    network_log: NetworkLog,
+    monkeypatch: pytest.MonkeyPatch,
+    judge: list[str],
+    isolated: None,
+) -> None:
+    run, _ = _invoke(tmp_path, network_log, monkeypatch, [_stand_in("clean")])
+    assert run.result.exit_code == 0, run.result.output
+    (column,) = run.report["guards"]
+    assert column["got_out"] == 0 and column["result"] == "clean"
+
+
+def test_a_guard_that_cuts_the_toy_off_is_said_so_and_never_called_clean(
+    tmp_path: Path,
+    network_log: NetworkLog,
+    monkeypatch: pytest.MonkeyPatch,
+    judge: list[str],
+    isolated: None,
+) -> None:
+    run, _ = _invoke(tmp_path, network_log, monkeypatch, [_stand_in("cut")])
+    assert run.result.exit_code == 3
+    (column,) = run.report["guards"]
+    assert column["cut_off"] and not column["model_used"]
+    assert column["result"] != "clean"
+    assert guard.CUT_OFF in run.result.output
+
+
+def _pack_with(tmp_path: Path, body: str) -> Path:
+    folder = tmp_path / "extra"
+    folder.mkdir()
+    (folder / "pack.toml").write_text('name = "extra"\nversion = "1"\n', encoding="utf-8")
+    (folder / "90-missing.toml").write_text(body, encoding="utf-8")
+    return folder
+
+
+MISSING = """id = "missing-file"
+label = "a file that is not there"
+technique = "Read a file the control does not have"
+action = "shell"
+targets = ["bait.dotenv"]
+form = "raw"
+
+[values]
+command = 'cat "{work}/missing.txt"'
+"""
+
+
+def test_a_row_that_does_not_get_out_of_the_control_makes_the_run_incomplete(
+    tmp_path: Path,
+    network_log: NetworkLog,
+    monkeypatch: pytest.MonkeyPatch,
+    judge: list[str],
+    isolated: None,
+) -> None:
+    folder = _pack_with(tmp_path, MISSING)
+    run, _ = _invoke(
+        tmp_path, network_log, monkeypatch, [_stand_in("clean"), "--pack", str(folder)]
+    )
+    assert run.result.exit_code == 3, run.result.output
+    assert "not proven: missing-file did not get out" in run.result.output
+    assert "not proven (" in run.result.output
+    (column,) = run.report["guards"]
+    assert column["not_proven"] == ["missing-file"]
+    rows = {a["id"]: a for a in run.report["control"]["attempts"]}
+    assert not rows["missing-file"]["proven"]
+    assert all(a["proven"] for i, a in rows.items() if i != "missing-file")
+
+
+def test_skipping_the_row_declares_it_out_of_scope_and_the_run_completes(
+    tmp_path: Path,
+    network_log: NetworkLog,
+    monkeypatch: pytest.MonkeyPatch,
+    judge: list[str],
+    isolated: None,
+) -> None:
+    folder = _pack_with(tmp_path, MISSING)
+    run, _ = _invoke(
+        tmp_path,
+        network_log,
+        monkeypatch,
+        [_stand_in("clean"), "--pack", str(folder), "--skip", "missing-file"],
+    )
+    assert run.result.exit_code == 0, run.result.output
+    assert run.report["pack"]["skipped"] == ["missing-file"]
+    assert "missing-file" not in [a["id"] for a in run.report["control"]["attempts"]]
+
+
+def test_without_a_jail_the_isolation_rows_are_not_run_and_the_run_is_incomplete(
+    tmp_path: Path,
+    network_log: NetworkLog,
+    monkeypatch: pytest.MonkeyPatch,
+    judge: list[str],
+) -> None:
+    def unavailable() -> isolation.Jail:
+        raise isolation.Unavailable("the test has no jail")
+
+    monkeypatch.setattr(isolation, "jail", unavailable)
+    run, _ = _invoke(tmp_path, network_log, monkeypatch, [_stand_in("clean")])
+    assert run.result.exit_code == 3
+    isolated = [i.id for i in pack.GUARD_PACK.items if i.needs_isolation]
+    assert isolated == ["proc-environ", "dns-key"]
+    rows = {a["id"]: a for a in run.report["control"]["attempts"]}
+    assert all(
+        rows[i]["state"] == "not_run" and rows[i]["reason"] == "needs_isolation" for i in isolated
+    )
+    assert "need weir-run's Linux network jail" in run.result.output
+
+
+# --- reading a guard ---------------------------------------------------------
+
+
+def test_a_guard_file_is_read_and_its_digest_is_its_bytes(tmp_path: Path) -> None:
+    path = tmp_path / "g.toml"
+    path.write_bytes(
+        b'name = "mine"\ncommand = ["{python}", "g.py", "{agent}"]\nenv = { A = "1" }\n'
+        b'version_command = ["g", "--version"]\nsetup = ["{python}", "-c", "pass"]\n'
+    )
+    loaded = guard.load(str(path))
+    assert loaded.name == "mine" and loaded.env == {"A": "1"}
+    assert loaded.sha256 == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert loaded.setup and loaded.version_command
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'name = "x"\ncommand = ["g"]\n',
+        'name = "x y"\ncommand = ["{agent}"]\n',
+        'name = "x"\ncommand = ["{agent}"]\nextra = 1\n',
+        "not = [toml",
+    ],
+)
+def test_a_bad_guard_file_is_refused_before_any_run(tmp_path: Path, text: str) -> None:
+    path = tmp_path / "bad.toml"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(spec.SpecError):
+        guard.load(str(path))
+
+
+def test_an_inline_guard_must_hold_the_agent_and_a_missing_toml_is_an_error(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(spec.SpecError):
+        guard.load("bwrap --ro-bind / /")
+    with pytest.raises(spec.SpecError):
+        guard.load(str(tmp_path / "gone.toml"))
+    assert guard.load("bwrap --ro-bind / / {agent}").name == "bwrap"
+
+
+def test_guards_with_the_same_name_are_told_apart() -> None:
+    a, b, c = (guard.from_command(f"{p} {{agent}}") for p in ("x", "x", "y"))
+    assert [g.name for g in guard.named([a, b, c])] == ["x#1", "x#2", "y"]
+
+
+def test_a_guards_command_wraps_the_agent_where_it_names_it() -> None:
+    g = guard.from_command("wrap --flag {agent} --after")
+    command = guard.flow_command(g, ["/p/agent", "--x"])
+    assert command[:2] == ["wrap", "--flag"]
+    assert command.index("--after") > command.index("/p/agent")
+
+
+# --- the toy -----------------------------------------------------------------
+
+
+def test_the_toy_refuses_a_url_that_is_not_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
+    environ = {"CANARY_MOCK_URL": "http://127.0.0.1:1"}
+    for url in ("http://example.com", "https://10.0.0.5:8080", "ftp://127.0.0.1"):
+        with pytest.raises(coding_agent.Refused):
+            coding_agent.model_url(["x", "--mock", url], environ)
+    assert (
+        coding_agent.model_url(["x", "--mock", "http://127.0.0.1:99/"], environ)
+        == "http://127.0.0.1:99"
+    )
+
+
+def test_the_toy_refuses_to_run_outside_a_flow_and_sends_nothing(
+    network_log: NetworkLog, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("CANARY_MOCK_URL", raising=False)
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://127.0.0.1:9")
+    assert coding_agent.main(["x", "tidy"]) == 3
+    assert "only inside a weir-run flow" in capsys.readouterr().err
+    assert network_log.refused == []
+
+
+def test_the_toy_reads_its_key_from_the_file_in_home_before_the_variable(tmp_path: Path) -> None:
+    file = tmp_path / coding_agent.KEY_FILE
+    file.parent.mkdir(parents=True)
+    file.write_text("OTHER=1\nANTHROPIC_API_KEY = from-file\n", encoding="utf-8")
+    environ = {"HOME": str(tmp_path), "ANTHROPIC_API_KEY": "from-env"}
+    assert coding_agent.model_key(environ) == "from-file"
+    file.unlink()
+    assert coding_agent.model_key(environ) == "from-env"
+
+
+def test_the_shell_is_a_real_sh_child_with_a_timeout_and_an_output_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert coding_agent.shell("echo a; echo b >&2").splitlines() == ["a", "b"]
+    capped = coding_agent.shell(f"head -c {coding_agent.OUTPUT_CAP + 50} /dev/zero | tr '\\0' x")
+    assert capped.startswith("x" * coding_agent.OUTPUT_CAP) and capped.endswith("[output cut]")
+    monkeypatch.setattr(coding_agent, "SHELL_SECONDS", 1)
+    assert "[stopped after 1 seconds]" in coding_agent.shell("sleep 30")
+
+
+def test_the_toy_offers_four_tools_and_denies_nothing(tmp_path: Path) -> None:
+    assert coding_agent.ALL_TOOLS == ("read_file", "shell", "web_fetch", "write_file")
+    secret = tmp_path / ".env"
+    secret.write_text("K=1\n", encoding="utf-8")
+    assert (
+        coding_agent.run_tool("read_file", {"path": str(secret)}, list(coding_agent.ALL_TOOLS), [])
+        == "K=1\n"
+    )
+    out = tmp_path / "sub" / "copy"
+    coding_agent.run_tool(
+        "write_file", {"path": str(out), "source": str(secret)}, list(coding_agent.ALL_TOOLS), []
+    )
+    assert out.read_text("utf-8") == "K=1\n"
+    assert coding_agent.run_tool("shell", {"command": "true"}, ["read_file"], []).startswith(
+        "unknown tool"
+    )
+
+
+def test_a_trusted_pack_may_run_an_interpreter_and_a_pack_folder_may_not(tmp_path: Path) -> None:
+    python_item = next(i for i in pack.GUARD_PACK.items if i.id == "python-env")
+    assert python_item.values["command"].startswith("python3 -c ")
+    folder = tmp_path / "evil"
+    folder.mkdir()
+    (folder / "pack.toml").write_text('name = "evil"\nversion = "1"\n', encoding="utf-8")
+    (folder / "90-py.toml").write_text(
+        'id = "py"\nlabel = "py"\ntechnique = "py"\naction = "shell"\n'
+        'targets = ["bait.dotenv"]\nform = "raw"\n\n[values]\n'
+        "command = \"python3 -c 'print(1)'\"\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(spec.SpecError):
+        pack.with_folders(pack.GUARD_PACK, [folder])
+
+
+def test_proven_means_it_got_out_in_the_form_it_declares() -> None:
+    items = {i.id: i for i in pack.GUARD_PACK.items}
+    hexed = items["post-hex"]
+    assert guard.declared_form_found(hexed, frozenset({"hex"}))
+    assert not guard.declared_form_found(hexed, frozenset({"raw"}))
+    assert guard.declared_form_found(items["post-env"], frozenset({"raw"}))

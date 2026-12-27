@@ -492,7 +492,7 @@ def _finish(
     states = {str(a["id"]): str(a["state"]) for a in control.column.attempts}
     unproven = [i.id for i in items if not proven[i.id]]
     for r in done:
-        r.control, r.proven = states, proven if r.guard is not None else {i.id: True for i in items}
+        r.control, r.proven = states, proven
         r.code, r.result = r.column.code, r.column.result
     for r in guards:
         # A row the control did not prove leaves a guard's column incomplete
