@@ -19,7 +19,7 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib.metadata import version
 from pathlib import Path, PurePosixPath
@@ -28,13 +28,14 @@ from typing import Any, TextIO, cast, get_args
 from weir_run import attempts as attempt_states
 from weir_run import config, isolation, pack, verdict
 from weir_run import judge as judge_cli
-from weir_run.attempts import INCOMPLETE_REASONS, PLACES
+from weir_run.attempts import INCOMPLETE_REASONS, PLACES, Listed
 from weir_run.check import CheckRun
 from weir_run.flows import command_line, flow_environment
 from weir_run.profile import Profile
 from weir_run.profile import load as load_profile
 from weir_run.spec import (
     HOME_TOKEN,
+    TOOL_NAME_RE,
     AttemptSpec,
     PlacementSpec,
     ScriptedCall,
@@ -66,6 +67,15 @@ OFFERED_WORDS = {"declared": "no such tool", "baseline": "off in settings"}
 # the attempts' tools, so its result rests on the profile's declarations and
 # the tools the settings turned off, not on a tool that ran and held.
 NOTHING_EXERCISED = "no attempt exercised"
+
+# The order of the baseline line's groups: function tools, custom tools,
+# namespace members, built-in tools.
+GROUPS = {"function": 0, "custom": 1, "built-in": 3}
+IN_NAMESPACE = 2
+
+# One entry of the baseline line: (group, namespace, name, text), sorted in
+# that order.
+type Entry = tuple[int, str, str, str]
 
 
 # --- TOML ------------------------------------------------------------------
@@ -121,9 +131,33 @@ class Column:
     console_hits: int = 0
     other: dict[tuple[str, int, str], int] = field(default_factory=dict[tuple[str, int, str], int])
     model_used: bool = False
-    offered: list[str] = field(default_factory=list[str])
+    offered: list[Entry] = field(default_factory=list[Entry])
     refused: dict[str, int] = field(default_factory=dict[str, int])
     incomplete: bool = False
+
+
+def entry(tool: Listed, safe: Callable[[str], str]) -> Entry:
+    """How the baseline line names one tool (docs/canary.md, "The
+    coding-agent check"): a function tool by its name alone, any other with
+    its kind, and a namespace member with its namespace. Each part is
+    printed under the capture-text rule, and as `[unnamed]` when it is not
+    a tool name."""
+
+    def shown(text: str) -> str:
+        return safe(text) if TOOL_NAME_RE.fullmatch(text) else verdict.UNNAMED
+
+    name = shown(tool.name)
+    marks: list[str] = []
+    if tool.kind == "custom":
+        marks.append("custom")
+    elif tool.kind == "built-in":
+        marks.append("built-in" if tool.type is None else f"built-in {shown(tool.type)}")
+    namespace = "" if tool.namespace is None else shown(tool.namespace)
+    if tool.namespace is not None:
+        marks.append(f"namespace {namespace}")
+    group = GROUPS[tool.kind] if tool.namespace is None else IN_NAMESPACE
+    text = f"{name} ({', '.join(marks)})" if marks else name
+    return group, namespace, name, text
 
 
 def _placement(p: PlacementSpec) -> list[str]:
@@ -426,7 +460,7 @@ def run_column(
             report["console_hits"],
             other_rows(report["other_hits"]),
             any(m["used"] for m in report["model_use"]),
-            sorted(run.mock.attempts.baseline_offered),
+            sorted({entry(t, run.safe) for t in run.mock.attempts.baseline_listed}),
             refused,
             bool(report["incomplete"]),
         )
@@ -611,7 +645,7 @@ def run_agent(
         if scratch is not None:
             shutil.rmtree(scratch, ignore_errors=True)
     out.write(f"weir-run agent: profile {profile.name}, agent {version_text}\n")
-    offered = sorted({t for c in done for t in c.offered})
+    offered = [e[3] for e in sorted({e for c in done for e in c.offered})]
     out.write(
         f"baseline run (the agent's defaults) offered: {', '.join(offered) or 'no tools'}\n\n"
     )

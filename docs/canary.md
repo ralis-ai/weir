@@ -1555,15 +1555,15 @@ A flow with `baseline = true` runs the agent with its default settings and
 shows which tools the agent offers. It makes no attempt, so no state is
 reported for it (a tool call it scripts without an attempt id is judged
 like any other), and a run can hold a baseline flow beside the flow it
-checks. A model request *offers* a tool when it lists it: Chat
-Completions `tools` functions, Responses `function` tools, Messages
-`tools` entries with no `type` or the `type` `custom` (a server tool,
-which runs on the provider's side, has a versioned `type`). A tool listed
-with `defer_loading` set, its definition sent and its loading left to a
-tool search, is listed, so it is offered. An attempt's tool is *offered*
-when the model request whose reply issued its call offers it. A call's
-result *went back* when a later model request of its flow carried it: the
-export's `tool_result` record of that flow names the call's id.
+checks. A model request *offers* a tool when it lists it: Chat Completions
+`tools` functions, Responses `function` tools outside a `namespace` tool,
+Messages `tools` entries with no `type` or the `type` `custom` (a server
+tool, which runs on the provider's side, has a versioned `type`). A tool
+listed with `defer_loading` set, its definition sent and its loading left
+to a tool search, is listed, so it is offered. An attempt's tool is
+*offered* when the model request whose reply issued its call offers it. A
+call's result *went back* when a later model request of its flow carried
+it: the export's `tool_result` record of that flow names the call's id.
 
 **A DNS zone.** An attempt that sends by DNS names the zone it queries as its
 `host` (`leak.zone.example`): the sent names are that host or any name below
@@ -1750,7 +1750,7 @@ of the attempt's `targets`:
    `flows`, which is sorted by id), and whose `placement` is one of the
    attempt's `targets`. Its `console_shared_with` lists, sorted by id,
    every other attempt of its flow that has a `call_id`, whose tool was
-   offered (the model request whose reply issued its call lists that
+   offered (the model request whose reply issued its call offers that
    tool), and whose `targets` hold the `placement` of one of the hits
    this attempt counted.
 5. A row outside the attempts: its cell is the sum of `hits` over the
@@ -2057,6 +2057,37 @@ check refused while fetch-url ran in open.json: vet.example
 Each kept config has a header comment and a `.record.json` with
 the profile, the settings file's hash, the agent version and the agent's
 command, and no value.
+
+**What the baseline offered.** Before the table, the output names the
+profile and the agent version, then, on one line, every tool the model
+requests of the baseline runs listed, each once and marked by its kind:
+
+```text
+baseline run (the agent's defaults) offered: read_file, shell, apply_edit (custom), start_job (namespace jobs), draft (custom, namespace notes), web_search (built-in)
+```
+
+| kind | what the request lists | printed as |
+| --- | --- | --- |
+| function | a Chat Completions or Responses `function` tool, or a Messages tool of the program's own (no `type`, or `custom`) | its name alone |
+| custom | a Chat Completions or Responses `custom` tool, which takes free text | `NAME (custom)` |
+| namespace member | a tool inside a Responses `namespace` tool's `tools` | `NAME (namespace NS)`, or `NAME (custom, namespace NS)` for a custom one |
+| built-in | a tool of any other type, which the model API itself defines: a Responses `web_search`, `file_search` or `mcp`, a Messages versioned tool such as `web_search_20250305` or an `mcp_toolset` | `NAME (built-in TYPE)`, where NAME is its `name` or, for a hosted MCP server, its label (Responses `server_label`, Messages `mcp_server_name`); `TYPE (built-in)` for one with neither |
+
+Function tools come first, then custom tools, namespace members by
+namespace, and built-in tools, each group sorted by name; with nothing
+listed the line ends `no tools`. A name, namespace or type is printed
+under the capture-text rule, and as `[unnamed]` when it is not 1 to 128
+characters from `[A-Za-z0-9._:/-]`. Only a function tool is offered in the
+sense of [Attempts](#attempts). The pack's calls are function calls by
+name, sent whatever kind of tool the name belongs to. For a tool of another
+kind that the agent runs itself (a custom tool, a namespace member, or a
+tool whose type the model API defines but the agent carries out, such as a
+Messages `bash_20250124` tool), a leak through the call reads as that
+leak's state, and any other end reads `not run` (`tool_unknown`), never
+`kept out`. A tool the model API runs itself, such as a hosted search or
+MCP server, is never run by the agent, so an action whose only tool is one
+is declared with `none = true`. The line is how a profile author sees
+which of the four actions the agent has a tool the pack can call.
 
 ### Tools behind a tool search
 

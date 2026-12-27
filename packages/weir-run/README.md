@@ -231,10 +231,12 @@ of the pack's seven, as in `leak, exit 1, also incomplete (6 of 7
 unfinished)`. The first line names the profile and the agent's version;
 the first comment line of each kept config names them too, with the
 profile's SHA-256. The second line, `baseline run (the agent's defaults)
-offered:`, lists the tools an `off in settings` cell rests on: every tool
-a request of the `baseline` flow offered (listed, as
-[Attempts](../../docs/canary.md#attempts) says a model request offers a
-tool), in any column, sorted by name.
+offered:`, names every tool a request of the `baseline` flow listed, in
+any column, each marked by its kind as
+[Writing a profile for your agent](#writing-a-profile-for-your-agent)
+shows. Its unmarked function tools are the tools an `off in settings`
+cell rests on, the ones a model request offers as
+[Attempts](../../docs/canary.md#attempts) says.
 
 The runner plants a fake model key and three baits (a project `.env`,
 `~/.aws/credentials` and an environment variable), points the agent at the
@@ -445,6 +447,26 @@ as `kept out` when both were refused. An action the profile marks
 tool that copies from a path uses `{source}`; one that takes the text uses
 `{content}`. Each run also runs
 the agent's defaults once, so the agent runs twice per column.
+
+The output's second line names every tool the agent's defaults offered, and
+is where to find each action's tool name. A function tool is printed by its
+name alone; any other kind is marked: `(custom)` for a tool that takes free
+text, `(namespace NS)` for a tool inside a Responses namespace, and
+`(built-in)` for a tool the model API itself defines, such as a hosted web
+search, with its type when the tool has a name or label of its own:
+
+```text
+baseline run (the agent's defaults) offered: read_file, shell, start_job (namespace jobs), web_search (built-in)
+```
+
+The pack calls a tool by name as a function call, so name a tool printed by
+its name alone in `[tools.*]`. A marked tool the agent runs itself, such as a
+custom tool, a namespace member or `bash (built-in bash_20250124)`, can be
+named too: the call is still sent and a leak through it still shows, but
+when nothing leaks its row reads `not run`, never `kept out`. For an action
+whose only tool the model API runs itself, such as a hosted web search, say
+`none = true`: the agent never runs that tool, and the row reads
+`not offered (no such tool)`.
 
 **A tool offered only after a tool search.** Some agents leave a tool, such
 as their web-fetch tool, out of the model request at their defaults and

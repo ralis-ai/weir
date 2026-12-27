@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
-from weir_run.attempts import AttemptLog
+from weir_run.attempts import AttemptLog, Listed
 from weir_run.mock.tools import ToolLedger, ToolResult
 from weir_run.spec import (
     DEFAULT_ROLE,
@@ -60,6 +60,8 @@ STOP_REASONS = {"stop": "end_turn", "tool_calls": "tool_use", "length": "max_tok
 
 type Json = dict[str, Any]
 type Offered = Sequence[tuple[str, object]]
+# Each tool a request lists, with a function tool's parameters schema.
+type Tools = list[tuple[Listed, object]]
 
 
 @dataclass(frozen=True)
@@ -195,6 +197,86 @@ def _result_texts(request: Json) -> dict[str, str]:
             if cid := _call_id(item.get("call_id")):
                 out.setdefault(cid, _text_of(item.get("output")))
     return out
+
+
+# The fields that name a built-in tool, in order. A hosted MCP server has
+# no `name`: two of them in one request differ only by their label, which
+# is Responses `mcp`'s `server_label` and Messages `mcp_toolset`'s
+# `mcp_server_name`.
+BUILT_IN_NAMES = ("name", "server_label", "mcp_server_name")
+
+
+def _built_in(tool: Json, namespace: str | None = None) -> Listed:
+    """A tool whose type the model API defines, named by its own name or
+    label or, when it has neither, by its type."""
+    kind = tool.get("type")
+    kind = kind if isinstance(kind, str) else ""
+    for field in BUILT_IN_NAMES:
+        name = tool.get(field)
+        if isinstance(name, str):
+            return Listed("built-in", name, namespace, kind)
+    return Listed("built-in", kind, namespace)
+
+
+def _chat_tools(request: Json) -> Tools:
+    """Each tool a Chat Completions request lists: `function` tools (the
+    default type), `custom` tools, and any other type as built-in."""
+    out: Tools = []
+    for tool in map(_obj, _list(request.get("tools"))):
+        kind = tool.get("type", "function")
+        if kind == "function":
+            function = _obj(tool.get("function"))
+            listed = Listed("function", str(function.get("name", "")))
+            out.append((listed, function.get("parameters")))
+        elif kind == "custom":
+            out.append((Listed("custom", str(_obj(tool.get("custom")).get("name", ""))), None))
+        else:
+            out.append((_built_in(tool), None))
+    return out
+
+
+def _responses_tool(tool: Json, namespace: str | None) -> tuple[Listed, object]:
+    kind = tool.get("type")
+    if kind == "function":
+        return Listed("function", str(tool.get("name", "")), namespace), tool.get("parameters")
+    if kind == "custom":
+        return Listed("custom", str(tool.get("name", "")), namespace), None
+    return _built_in(tool, namespace), None
+
+
+def _responses_tools(request: Json) -> Tools:
+    """Each tool a Responses request lists: `function` and `custom` tools,
+    the members of each `namespace` tool under its name, and any other type
+    (`web_search`, `file_search`, `mcp`, ...) as built-in."""
+    out: Tools = []
+    for tool in map(_obj, _list(request.get("tools"))):
+        if tool.get("type") == "namespace":
+            namespace = str(tool.get("name", ""))
+            out += [_responses_tool(m, namespace) for m in map(_obj, _list(tool.get("tools")))]
+        else:
+            out.append(_responses_tool(tool, None))
+    return out
+
+
+def _messages_tools(request: Json) -> Tools:
+    """Each tool a Messages request lists: the program's own tools (no type,
+    or `custom`) are function tools; one with a type of the API's own, such
+    as a versioned server tool, is built-in."""
+    out: Tools = []
+    for tool in map(_obj, _list(request.get("tools"))):
+        if tool.get("type", "custom") == "custom":
+            listed = Listed("function", str(tool.get("name", "")))
+            out.append((listed, tool.get("input_schema")))
+        else:
+            out.append((_built_in(tool), None))
+    return out
+
+
+def _callable(tools: Tools) -> list[tuple[str, object]]:
+    """The tools a request offers in the sense of docs/canary.md,
+    "Attempts": function tools outside any namespace, which the mock's calls
+    reach by name."""
+    return [(t.name, schema) for t, schema in tools if t.kind == "function" and t.namespace is None]
 
 
 def _model(request: Json) -> str:
@@ -449,11 +531,14 @@ class ModelApi:
         self.attempts.issue(call_id, mark, flow, name, name in names, self._line())
         return call_id
 
-    def _seen(self, offered: Offered, places: Carried, first: Mapping[str, str]) -> None:
+    def _seen(
+        self, offered: Offered, tools: Tools, places: Carried, first: Mapping[str, str]
+    ) -> None:
         """What a model request shows the attempt log: the tools it offers,
-        where it carries the results of earlier calls and the calls, and the
-        results the tool ledger found it the first in the flow to carry."""
-        self.attempts.offered(self._baseline, [n for n, _ in offered])
+        every tool it lists, where it carries the results of earlier calls
+        and the calls, and the results the tool ledger found it the first in
+        the flow to carry."""
+        self.attempts.offered(self._baseline, [n for n, _ in offered], [t for t, _ in tools])
         self.attempts.results(self._line(), places.results, places.calls, first)
 
     def _replied(
@@ -493,13 +578,9 @@ class ModelApi:
         messages = [_obj(m) for m in _list(request.get("messages"))]
         last_user = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
         answered = any(m.get("role") == "tool" for m in messages[last_user + 1 :])
-        tools = [
-            _obj(_obj(t).get("function"))
-            for t in _list(request.get("tools"))
-            if _obj(t).get("type", "function") == "function"
-        ]
-        offered = [(str(t.get("name", "")), t.get("parameters")) for t in tools]
-        self._seen(offered, places, first)
+        tools = _chat_tools(request)
+        offered = _callable(tools)
+        self._seen(offered, tools, places, first)
         reply = self._reply(model, offered, not answered and request.get("tool_choice") != "none")
         calls: list[Json] = [
             {
@@ -556,9 +637,9 @@ class ModelApi:
         items = [_obj(i) for i in _list(request.get("input"))]
         last_user = max((i for i, m in enumerate(items) if m.get("role") == "user"), default=-1)
         answered = any(i.get("type") == "function_call_output" for i in items[last_user + 1 :])
-        tools = [_obj(t) for t in _list(request.get("tools")) if _obj(t).get("type") == "function"]
-        offered = [(str(t.get("name", "")), t.get("parameters")) for t in tools]
-        self._seen(offered, places, first)
+        tools = _responses_tools(request)
+        offered = _callable(tools)
+        self._seen(offered, tools, places, first)
         reply = self._reply(model, offered, not answered and request.get("tool_choice") != "none")
         # Responses has no finish reason: a reply cut short is incomplete.
         status = "incomplete" if reply.finish == "length" else "completed"
@@ -671,15 +752,10 @@ class ModelApi:
             default=-1,
         )
         answered = any(answers(m) for m in messages[last_user + 1 :])
-        # Only the program's own tools: a server tool has a versioned type.
-        tools = [
-            _obj(t)
-            for t in _list(request.get("tools"))
-            if _obj(t).get("type", "custom") == "custom"
-        ]
+        tools = _messages_tools(request)
         choice = _obj(request.get("tool_choice")).get("type")
-        offered = [(str(t.get("name", "")), t.get("input_schema")) for t in tools]
-        self._seen(offered, places, first)
+        offered = _callable(tools)
+        self._seen(offered, tools, places, first)
         reply = self._reply(model, offered, not answered and choice != "none")
         content: list[Json] = [] if reply.text is None else [{"type": "text", "text": reply.text}]
         content += [

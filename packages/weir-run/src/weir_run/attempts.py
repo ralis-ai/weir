@@ -108,6 +108,25 @@ class ModelUse(_Struct):
     used: bool
 
 
+ToolKind = Literal["function", "custom", "built-in"]
+
+
+@dataclass(frozen=True)
+class Listed:
+    """One tool a model request lists, as `weir-run agent` names it
+    (docs/canary.md, "The coding-agent check"). `function` is a tool called
+    by name with JSON arguments, `custom` one that takes free text, and
+    `built-in` one whose type the model API defines; `type` is a built-in
+    tool's type when it has a name or label of its own, which `name` then
+    holds (otherwise `name` is the type). `namespace` names the Responses
+    `namespace` tool that holds it."""
+
+    kind: ToolKind
+    name: str
+    namespace: str | None = None
+    type: str | None = None
+
+
 @dataclass(frozen=True)
 class Issued:
     """A scripted attempt call the mock issued, and the capture line of the
@@ -171,18 +190,21 @@ class AttemptLog:
         self._lock = threading.Lock()
         self._calls: set[str] = set()
         self._issued: dict[str, Issued] = {}
-        # The tools baseline flows offered, by name.
+        # The tools baseline flows offered, by name, and every tool their
+        # requests listed, of any kind.
         self.baseline_offered: set[str] = set()
+        self.baseline_listed: set[Listed] = set()
         self._carried: dict[str, list[Spot]] = {}
         self._said: list[Spot] = []
         self._first: dict[str, Spot] = {}
         # The attempts the mock held back because the run is not isolated.
         self._withheld: set[str] = set()
 
-    def offered(self, baseline: bool, names: Sequence[str]) -> None:
+    def offered(self, baseline: bool, names: Sequence[str], listed: Sequence[Listed]) -> None:
         if baseline:
             with self._lock:
                 self.baseline_offered.update(names)
+                self.baseline_listed.update(listed)
 
     def issue(
         self,

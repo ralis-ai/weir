@@ -142,7 +142,12 @@
   then incomplete, then clean). A column whose result is a finding and
   which is incomplete as well says so in its result cell, with how many of
   the seven attempts are unfinished, as in `leak, exit 1, also incomplete
-  (6 of 7 unfinished)`. `--write-config DIR` keeps each run's
+  (6 of 7 unfinished)`. Above the table it names every tool the
+  baseline's requests listed, each marked by kind: a function tool by its
+  name, a free-text tool as `(custom)`, a Responses namespace member as
+  `(namespace NS)` and a tool the model API defines, such as a hosted web
+  search, as `(built-in)`, every name under the capture-text rule.
+  `--write-config DIR` keeps each run's
   generated config, so `weir-run run`, the Action, `--report`, `--export`
   and `--evidence` work on it unchanged, with a value-free record of the
   profile, the settings hash and the command, and a kept copy of the

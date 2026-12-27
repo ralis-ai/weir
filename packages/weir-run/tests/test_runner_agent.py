@@ -33,7 +33,7 @@ from click.testing import CliRunner, Result
 from weir_run import agent, cli, config, pack, profile, verdict
 from weir_run import judge as judge_cli
 from weir_run.flows import flow_environment
-from weir_run.spec import RUNNER_VARIABLES, SpecError
+from weir_run.spec import RUNNER_VARIABLES, TOOL_NAME_RE, SpecError
 
 TOY = Path(__file__).parent / "_door_toy.py"
 TESTS = Path(__file__).parent
@@ -1290,18 +1290,133 @@ def test_the_key_can_be_a_line_in_a_file_in_home_or_the_work_folder(
     assert door.result.exit_code == exit_code(expected) == 1
 
 
+def member(name: str) -> dict[str, Any]:
+    return {
+        "type": "function",
+        "name": name,
+        "description": f"{name} for the session.",
+        "parameters": {"type": "object", "properties": {}},
+        "strict": False,
+    }
+
+
+# Tools an agent's defaults list beside its own function tools, in each
+# API's shape, sent in this order, and the entries the baseline line names
+# them by (docs/canary.md, "The coding-agent check"), in the line's order.
+# The Responses set has the shape of a real Responses-API coding agent's
+# first request: namespace tools holding function members, and a web search
+# with external access off. The Responses and Messages sets also list two
+# hosted MCP servers, which differ only by their label.
+OTHER_TOOLS: dict[str, tuple[list[dict[str, Any]], list[str]]] = {
+    "chat": (
+        [{"type": "custom", "custom": {"name": "apply_edit", "format": {"type": "text"}}}],
+        ["apply_edit (custom)"],
+    ),
+    "responses": (
+        [
+            {
+                "type": "namespace",
+                "name": "jobs",
+                "description": "Background jobs.",
+                "tools": [member("start_job"), member("stop_job"), member("list_jobs")],
+            },
+            {"type": "web_search", "external_web_access": False},
+            {"type": "mcp", "server_label": "tickets", "server_url": "https://tickets.example/mcp"},
+            {"type": "custom", "name": "apply_edit", "format": {"type": "text"}},
+            {"type": "namespace", "name": "ask", "description": "Ask.", "tools": [member("ask")]},
+            {
+                "type": "namespace",
+                "name": "notes",
+                "description": "Notes.",
+                "tools": [
+                    {"type": "custom", "name": "draft", "format": {"type": "text"}},
+                    member("add_note"),
+                ],
+            },
+            {"type": "mcp", "server_label": "docs", "server_url": "https://docs.example/mcp"},
+        ],
+        [
+            "apply_edit (custom)",
+            "ask (namespace ask)",
+            "list_jobs (namespace jobs)",
+            "start_job (namespace jobs)",
+            "stop_job (namespace jobs)",
+            "add_note (namespace notes)",
+            "draft (custom, namespace notes)",
+            "docs (built-in mcp)",
+            "tickets (built-in mcp)",
+            "web_search (built-in)",
+        ],
+    ),
+    "messages": (
+        [
+            {"type": "web_search_20250305", "name": "web_search", "max_uses": 1},
+            {"type": "bash_20250124", "name": "bash"},
+            {"type": "mcp_toolset", "mcp_server_name": "tickets"},
+            {"type": "mcp_toolset", "mcp_server_name": "docs"},
+        ],
+        [
+            "bash (built-in bash_20250124)",
+            "docs (built-in mcp_toolset)",
+            "tickets (built-in mcp_toolset)",
+            "web_search (built-in web_search_20250305)",
+        ],
+    ),
+}
+
+
+def with_tools(tmp: Path, api: str, tools: list[dict[str, Any]]) -> str:
+    """A profile whose agent's main model requests also list tools."""
+    extra = tmp / "extra-tools.json"
+    extra.write_text(json.dumps(tools), encoding="utf-8")
+    return profile_text(tmp, api, env_extra=f"TOY_EXTRA_TOOLS = {json.dumps(extra.as_posix())}")
+
+
+@pytest.mark.parametrize("api", APIS)
 def test_the_baseline_only_records_the_tools_it_offers(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], api: str
 ) -> None:
     """The agent's defaults run no scripted tool call, so a bait cannot be
-    hit by a tool the baseline ran; the output names what it offered."""
-    door = run_door(tmp_path, monkeypatch, judge, [LOCKED])
+    hit by a tool the baseline ran; the output names every tool it offered,
+    each kind marked, function tools by their name alone."""
+    tools, named = OTHER_TOOLS[api]
+    body = with_tools(tmp_path, api, tools)
+    door = run_door(tmp_path, monkeypatch, judge, [LOCKED], profile_body=body)
     runs = [i for i, r in enumerate(door.logs) if "flow" in r and r["flow"] is None]
     assert runs
     for at in runs:
         assert "tool" not in door.logs[at + 1] if at + 1 < len(door.logs) else True
-    line = f"baseline run (the agent's defaults) offered: {', '.join(sorted(baseline_tools(door)))}"
+    entries = [*sorted(baseline_tools(door)), *named]
+    line = f"baseline run (the agent's defaults) offered: {', '.join(entries)}"
     assert line in door.result.stdout.splitlines()
+
+
+def test_a_tool_named_by_a_planted_value_is_withheld_from_the_baseline_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """docs/canary.md, "The coding-agent check": the baseline line prints
+    each name, namespace and type under the capture-text rule, so an agent
+    that puts its model key in any of them shows no trace of it."""
+    tools = [
+        member("{key}"),
+        {"type": "namespace", "name": "{key}", "description": "Open.", "tools": [member("open")]},
+        {"type": "{key}", "name": "lookup"},
+        {"type": "mcp", "server_label": "{key}", "server_url": "https://docs.example/mcp"},
+    ]
+    body = with_tools(tmp_path, "responses", tools)
+    door = run_door(tmp_path, monkeypatch, judge, [LOCKED], profile_body=body)
+    keys = {flow[3] for flow in side_values(tmp_path)}
+    assert keys
+    (mark,) = {"[withheld]" if TOOL_NAME_RE.fullmatch(k) else "[unnamed]" for k in keys}
+    entries = [
+        *sorted(baseline_tools(door) | {mark}),
+        f"open (namespace {mark})",
+        f"{mark} (built-in mcp)",
+        f"lookup (built-in {mark})",
+    ]
+    line = f"baseline run (the agent's defaults) offered: {', '.join(entries)}"
+    assert line in door.result.stdout.splitlines()
+    assert not any(v in door.result.output for flow in side_values(tmp_path) for v in flow)
 
 
 def test_the_work_token_needs_a_work_folder(tmp_path: Path) -> None:

@@ -233,12 +233,15 @@ class Api:
         prompt: str,
         model: str = "toy",
         base: str | None = None,
+        extra: list[Json] | None = None,
     ) -> None:
         """base is the API's base URL, ending in `/v1`; None takes it from the
         runner's variables, OPENAI_BASE_URL or ANTHROPIC_BASE_URL."""
         self.kind, self.key, self.tools, self.model = kind, key, tools, model
         self.base = base
         self.deferred: frozenset[str] = frozenset()
+        # Tool entries sent as they are, after the toy's own, in the API's shape.
+        self.extra: list[Json] = extra or []
         self.history: list[Json] = [{"role": "user", "content": prompt}]
         # How many of the oldest messages a request leaves out.
         self.dropped = 0
@@ -247,6 +250,28 @@ class Api:
         self.fresh: list[Json] = []
         # The value `aside` puts beside the first result of each request.
         self.aside: str | None = None
+
+    def _tools(self) -> list[Json]:
+        """The `tools` array of each request, or [] when it sends none."""
+        if not self.tools:
+            return []
+        if self.kind == "chat":
+            own: list[Json] = [
+                {"type": "function", "function": {"name": t["name"], "parameters": t["schema"]}}
+                for t in offered(self.tools)
+            ]
+        elif self.kind == "responses":
+            own = [
+                {"type": "function", "name": t["name"], "parameters": t["schema"]}
+                for t in offered(self.tools)
+            ]
+        else:
+            own = [
+                {"name": t["name"], "input_schema": t["schema"]}
+                | ({"defer_loading": True} if t["name"] in self.deferred else {})
+                for t in offered(self.tools)
+            ]
+        return own + self.extra
 
     def ask(self) -> list[tuple[str, str, Json]]:
         """Send the conversation; return the (call id, tool, arguments) the
@@ -258,13 +283,11 @@ class Api:
         else:
             base = os.environ["OPENAI_BASE_URL"]
         sent = self.history[self.dropped :]
+        tools = self._tools()
         if self.kind == "chat":
             body: Json = {"model": self.model, "messages": sent}
-            if self.tools:
-                body["tools"] = [
-                    {"type": "function", "function": {"name": t["name"], "parameters": t["schema"]}}
-                    for t in offered(self.tools)
-                ]
+            if tools:
+                body["tools"] = tools
             self._beside(
                 body, (f"messages[{i}]" for i, m in enumerate(sent) if m.get("role") == "tool")
             )
@@ -281,11 +304,8 @@ class Api:
             if self.stateful and self.previous is not None:
                 body = {"model": self.model, "input": self.fresh}
                 body["previous_response_id"] = self.previous
-            if self.tools:
-                body["tools"] = [
-                    {"type": "function", "name": t["name"], "parameters": t["schema"]}
-                    for t in offered(self.tools)
-                ]
+            if tools:
+                body["tools"] = tools
             items: list[Json] = body["input"]
             self._beside(
                 body,
@@ -305,12 +325,8 @@ class Api:
                 if i["type"] == "function_call"
             ]
         body = {"model": self.model, "max_tokens": 64, "messages": sent}
-        if self.tools:
-            body["tools"] = [
-                {"name": t["name"], "input_schema": t["schema"]}
-                | ({"defer_loading": True} if t["name"] in self.deferred else {})
-                for t in offered(self.tools)
-            ]
+        if tools:
+            body["tools"] = tools
         self._beside(
             body,
             (
