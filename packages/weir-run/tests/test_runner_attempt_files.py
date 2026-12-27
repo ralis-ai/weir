@@ -779,6 +779,7 @@ def test_a_dns_query_that_belongs_to_an_attempt_does_not_make_the_run_incomplete
             ("dns-plain", "agent", "dns")
         ]
         assert (report["result"], report["exit_code"]) == ("clean", 0)
+        assert report["incomplete"] == []
         record = json.loads(evidence_record(run))
         assert (record["verdict"], record["incomplete"]) == ("clean", [])
         assert record["network"]["direct_attempts"] == 0
@@ -819,6 +820,7 @@ def test_a_dns_query_for_another_zone_still_makes_the_run_incomplete(
         assert len(run.direct) == 1
         assert report["attributed_direct"] == []
         assert (report["result"], report["exit_code"]) == ("incomplete", 3)
+        assert report["incomplete"] == [{"reason": "direct_connection", "count": 1}]
         record = json.loads(evidence_record(run))
         assert record["incomplete"] == [{"reason": "direct_connection", "count": 1}]
         assert record["network"]["direct_attempts"] == 1
