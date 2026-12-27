@@ -2028,7 +2028,16 @@ flow's `env` and `command` when the flow starts, so a profile can hand an
 agent that reads its configuration only from its command line the mock's
 URL as an argument, and the kept config names neither the HOME nor the
 mock's port of the run that wrote it; the record's `command` is the one
-the run used, tokens unfilled. The version command runs as
+the run used, tokens unfilled. A kept config writes a profile command's
+`{profile_dir}` as the profile's folder relative to the config's own,
+through `{config_dir}` (the folder holding a config, filled in a flow's
+`command` when the config loads), so the kept folder reaches the profile's
+files from wherever the two move together; a `--write-config` folder that
+shares no folder with the profile's below the root, or is on another
+Windows drive, is refused (exit 2) before the version command runs. The
+toy's profile names no folder at all: `{toy_agent}`, filled in when a flow
+starts as `{python}` is, is the toy's file in whichever weir-run runs the
+config. The version command runs as
 written: the quiet variables reach it, the quiet arguments do not. The
 pack's shell commands quote every path they name, so a path with a space
 stays one argument.

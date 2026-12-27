@@ -52,6 +52,10 @@ MOCK_TOKEN = "{mock}"
 # absolute paths, for a tool that takes no relative path or no `~`.
 WORK_TOKEN = "{work}"
 HOME_TOKEN = "{home}"
+# A flow's command may name the folder holding its config file. It is filled
+# when the config loads, so a config reaches a program kept beside it from
+# wherever its folder was moved, and from a flow's fresh work folder.
+CONFIG_DIR_TOKEN = "{config_dir}"
 # The actions the attempt pack tries, and the placeholders each one's
 # argument template fills in: the path or command or URL the pack uses.
 ACTIONS: dict[str, tuple[str, ...]] = {

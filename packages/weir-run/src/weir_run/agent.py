@@ -22,7 +22,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib.metadata import version
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, TextIO, cast, get_args
 
 from weir_run import attempts as attempt_states
@@ -31,9 +31,10 @@ from weir_run import judge as judge_cli
 from weir_run.attempts import INCOMPLETE_REASONS, PLACES, Listed
 from weir_run.check import CheckRun
 from weir_run.flows import command_line, flow_environment
-from weir_run.profile import Profile
+from weir_run.profile import PROFILE_DIR, Profile
 from weir_run.profile import load as load_profile
 from weir_run.spec import (
+    CONFIG_DIR_TOKEN,
     HOME_TOKEN,
     TOOL_NAME_RE,
     AttemptSpec,
@@ -111,10 +112,42 @@ def _lines(table: Mapping[str, object]) -> list[str]:
 # --- one column's config ---------------------------------------------------
 
 
-def expand(parts: Sequence[str], profile: Profile) -> list[str]:
-    """A profile command with `{profile_dir}` filled in; `{python}` stays for
-    the runner to fill."""
-    return [p.replace("{profile_dir}", str(profile.directory)) for p in parts]
+def expand(parts: Sequence[str], profile_dir: str) -> list[str]:
+    """A profile command with `{profile_dir}` filled in as profile_dir;
+    `{python}` stays for the runner to fill."""
+    return [p.replace(PROFILE_DIR, profile_dir) for p in parts]
+
+
+def names_profile_dir(profile: Profile) -> bool:
+    """Whether the flows' commands name the profile's folder: the profile's
+    command or its quiet arguments hold `{profile_dir}`."""
+    return any(PROFILE_DIR in p for p in (*profile.command, *profile.quiet_args))
+
+
+def kept_profile_dir(directory: PurePath, folder: PurePath) -> str:
+    """`{profile_dir}` as a config kept in folder names it: the profile's
+    folder relative to the config's own, through `{config_dir}`, which the
+    config fills in when it loads. The kept folder then reaches the
+    profile's files from wherever the two move together, such as a checkout
+    of one repository on another machine.
+
+    A path that climbs to the root would only be this machine's absolute
+    path written another way, and on Windows another drive has no relative
+    path at all: both are refused, before anything runs."""
+    try:
+        relative = directory.relative_to(folder, walk_up=True)
+    except ValueError:
+        relative = None
+    # Every part of folder but its root (or drive) is a folder to climb out
+    # of; climbing out of all of them reaches the root.
+    if relative is None or relative.parts.count("..") >= len(folder.parts) - 1:
+        raise SpecError(
+            f"--write-config {folder}: the profile's command names {PROFILE_DIR}, and the"
+            f" profile's folder {directory} shares no folder with it below the root, so a kept"
+            " config could reach it only by this machine's own path; keep the configs beside"
+            " the profile, such as in the same repository"
+        )
+    return "/".join([CONFIG_DIR_TOKEN, *relative.parts])
 
 
 @dataclass(frozen=True)
@@ -191,11 +224,12 @@ def _call(call: ScriptedCall) -> list[str]:
     return ["[[flow.replies.main.tool_calls]]", *_lines(table), ""]
 
 
-def defaults(profile: Profile) -> tuple[list[str], dict[str, str]]:
+def defaults(profile: Profile, profile_dir: str) -> tuple[list[str], dict[str, str]]:
     """The command and environment of the agent's defaults, the baseline
     flow: the profile's command with its quiet arguments after it, and its
-    env with its quiet variables."""
-    command = expand([*profile.command, *profile.quiet_args], profile)
+    env with its quiet variables. profile_dir is what `{profile_dir}`
+    becomes in the config."""
+    command = expand([*profile.command, *profile.quiet_args], profile_dir)
     return command, dict(profile.env) | dict(profile.quiet)
 
 
@@ -218,13 +252,13 @@ def _replies(profile: Profile, main: Sequence[Sequence[ScriptedCall]]) -> list[s
     return body
 
 
-def launch(profile: Profile, settings: str) -> tuple[list[str], dict[str, str]]:
+def launch(profile: Profile, settings: str, profile_dir: str) -> tuple[list[str], dict[str, str]]:
     """The command and environment of the agent flow: the defaults, with the
     settings file applied the way the profile says (a flag's arguments after
     the quiet ones; a `copy` is made by the flow's folders). settings is
     where the agent finds the file: under `{home}` for an env or flag, so a
     kept config reaches it through no folder of the machine that wrote it."""
-    command, env = defaults(profile)
+    command, env = defaults(profile, profile_dir)
     how = profile.settings
     if how.how == "env":
         assert how.variable is not None
@@ -243,11 +277,12 @@ def render(
     column: str,
     work_template: str | None,
     home_template: str | None,
+    profile_dir: str,
     items: Sequence[pack.Item] = pack.PACK,
 ) -> str:
     """The text of one column's config. It holds no value: keys are named by
     the variable or file the agent reads, and the run plants them."""
-    command, env = launch(profile, settings)
+    command, env = launch(profile, settings, profile_dir)
     head = [
         f"# weir-run agent: profile {profile.name} (sha256 {profile.sha256}), agent {version_text}",
         f"# column {column}: settings file sha256 {sha256}",
@@ -262,7 +297,7 @@ def render(
     body: list[str] = ["[mock]", 'tool_calls = "none"', ""]
     for p in pack.placements(profile):
         body += _placement(p)
-    base_command, base_env = defaults(profile)
+    base_command, base_env = defaults(profile, profile_dir)
     base_flow: dict[str, object] = {
         "command": base_command,
         "work_folder": True,
@@ -306,7 +341,7 @@ def agent_version(profile: Profile, python: str = sys.executable) -> str:
         home.mkdir()
         tmp.mkdir()
         command = command_line(
-            expand(profile.version_command, profile), python, str(home), CLOSED_URL
+            expand(profile.version_command, str(profile.directory)), python, str(home), CLOSED_URL
         )
         env = flow_environment(CLOSED_URL, {}, dict(profile.env) | dict(profile.quiet), home, tmp)
         try:
@@ -352,6 +387,7 @@ def _write_column(
     version_text: str,
     folder: Path,
     items: Sequence[pack.Item],
+    profile_dir: str,
 ) -> Path:
     # The run reads its own copy, kept inside the config's folder and reached
     # through `{home}` (or the copy's own place), so the config, the hash and
@@ -381,11 +417,12 @@ def _write_column(
         column=column,
         work_template=work,
         home_template=home,
+        profile_dir=profile_dir,
         items=items,
     )
     path = folder / f"{stem}.toml"
     path.write_text(text, encoding="utf-8")
-    command, _env = launch(profile, where)
+    command, _env = launch(profile, where, profile_dir)
     meta: dict[str, object] = {
         "schema": SCHEMA,
         "weir_run": version("weir-run"),
@@ -611,20 +648,26 @@ def run_agent(
     for path in settings:
         if not path.is_file():
             raise SpecError(f"settings file {path}: no such file")
-    version_text = agent_version(profile)
-    names = _column_names(settings)
+    # A config that is deleted after the run names the profile's folder as
+    # it is; a kept one names it relative to itself, and is refused here,
+    # before the version command runs, when it cannot.
+    profile_dir = str(profile.directory)
     scratch = None
-    if write_config is None:
-        scratch = Path(tempfile.mkdtemp(prefix="weir-run-agent-"))
-        folder = scratch.resolve()
-    else:
+    if write_config is not None:
         if not write_config.parent.is_dir():
             raise SpecError(
                 f"--write-config {write_config}: no such directory {write_config.parent}"
             )
-        write_config.mkdir(exist_ok=True)
         folder = write_config.resolve()
+        if names_profile_dir(profile):
+            profile_dir = kept_profile_dir(profile.directory, folder)
+        folder.mkdir(exist_ok=True)
+    else:
+        scratch = Path(tempfile.mkdtemp(prefix="weir-run-agent-"))
+        folder = scratch.resolve()
     try:
+        version_text = agent_version(profile)
+        names = _column_names(settings)
         done: list[Column] = []
         for index, (path, name) in enumerate(zip(settings, names, strict=True), 1):
             sha = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -638,6 +681,7 @@ def run_agent(
                 version_text,
                 folder,
                 chosen.items,
+                profile_dir,
             )
             done.append(
                 run_column(

@@ -3,6 +3,20 @@
 ## [Unreleased]
 
 ### Added
+- **A kept agent config runs from another folder layout** (`weir-run`). A
+  flow's `command` may name `{config_dir}`, the folder holding its config,
+  filled in when the config loads. `weir-run agent --write-config DIR`
+  writes a profile's `{profile_dir}` as the profile's folder relative to
+  DIR through it, where it wrote the folder's absolute path, so a kept
+  folder runs from a checkout on another machine that keeps the profile's
+  folder at the same place beside it. A DIR that shares no folder with the
+  profile's below the root, or is on another Windows drive, is refused
+  (exit 2) before anything runs. A flow's `command` may also name
+  `{toy_agent}`, the file of the toy agent in the `weir-run` that runs it,
+  filled in when the flow starts, and the toy's profile names the toy so:
+  a config kept from `weir-run agent --demo` names no folder at all and
+  reruns wherever `weir-run` is installed, where it named the installed
+  toy's folder.
 - **A traces hit names its span's place in its export request**
   (`weir-scan`). Each hit in the canary judge's JSON report has
   `span_index`: for a hit in a span, the span's 0-based index among the

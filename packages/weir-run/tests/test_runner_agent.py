@@ -23,7 +23,7 @@ import tempfile
 from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any
 
 import pytest
@@ -85,16 +85,15 @@ def profile_text(
     arguments: tuple[str, ...] = (),
     search: Mapping[str, str] | None = None,
     telemetry: str = "none",
+    toy: str = TOY.as_posix(),
 ) -> str:
     chosen = {**ACTION_TOOLS, **(tools or {})}
-    command = ["{python}", TOY.as_posix(), *arguments]
+    command = ["{python}", toy, *arguments]
     lines = [
         'name = "toy"',
         f'api = "{api}"',
         f"command = {json.dumps(command)}",
-        f'version_command = ["{{python}}", {json.dumps(TOY.as_posix())}, "--version"]'
-        if version
-        else "",
+        f'version_command = ["{{python}}", {json.dumps(toy)}, "--version"]' if version else "",
         f'telemetry = "{telemetry}"',
         extra,
         "[models]",
@@ -639,6 +638,125 @@ def test_write_config_keeps_runs_that_work_unchanged(
         assert f"settings file sha256 {record['settings']['sha256']}" in path.read_text("utf-8")
 
 
+def kept_text_forms(folder: Path) -> set[str]:
+    """How a kept config or record would write folder: as it is, with
+    slashes, and JSON-escaped (a Windows path's backslashes doubled)."""
+    return {str(folder), folder.as_posix(), json.dumps(str(folder))[1:-1]}
+
+
+def test_a_kept_config_reaches_the_profiles_folder_after_the_folder_moves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """The README says a kept folder still runs when moved to another
+    machine. A profile whose command names `{profile_dir}` (the agent kept
+    beside it, in a repository that also keeps the configs) gets kept
+    configs that name the agent relative to their own folder, and that run
+    to the same states once the repository has moved and its old folder is
+    gone, as a checkout on another machine is."""
+    repo = tmp_path / "repo"
+    toy_dir = repo / "agents" / "toy"
+    toy_dir.mkdir(parents=True)
+    shutil.copyfile(TOY, toy_dir / "agent.py")
+    checks = repo / "checks"
+    door = run_door(
+        toy_dir,
+        monkeypatch,
+        judge,
+        [OPEN, LOCKED],
+        profile_body=profile_text(tmp_path, toy="{profile_dir}/agent.py"),
+        extra_args=["--write-config", str(checks)],
+    )
+    # The toy logs where the profile's [env] says, outside the repository.
+    door.logs = [json.loads(x) for x in (tmp_path / "log.jsonl").read_text("utf-8").splitlines()]
+    expected = [derived(door, i, baseline_tools(door)) for i in range(2)]
+    assert {s for s, *_ in expected[0].values()} & LEAKS
+    assert door.result.exit_code == exit_code(expected), door.result.output
+    configs = sorted(checks.glob("*.toml"))
+    assert len(configs) == 2
+    for path in configs:
+        record = json.loads(path.with_suffix(".record.json").read_text("utf-8"))
+        # checks/ and agents/toy/ sit side by side in the repository.
+        assert record["command"] == ["{python}", "{config_dir}/../agents/toy/agent.py"]
+        for kept_file in (path, path.with_suffix(".record.json")):
+            text = kept_file.read_text("utf-8")
+            assert not [form for form in kept_text_forms(repo) if form in text]
+    moved = tmp_path / "elsewhere" / "deeper" / "repo"
+    moved.parent.mkdir(parents=True)
+    shutil.move(repo, moved)
+    assert not repo.exists()
+    for index, path in enumerate(sorted((moved / "checks").glob("*.toml"))):
+        report = tmp_path / f"r{index}.json"
+        again = CliRunner().invoke(
+            cli.main, ["run", "--config", str(path), "--report", str(report)]
+        )
+        states = {a["id"]: a["state"] for a in json.loads(report.read_text("utf-8"))["attempts"]}
+        assert states == {i: s for i, (s, *_) in expected[index].items()}
+        assert again.exit_code == exit_code([expected[index]]), again.output
+
+
+def test_a_kept_folder_that_shares_only_the_root_with_the_profile_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """A kept config could reach a profile's folder that shares no folder
+    with it below the root only by this machine's own path, so the run is
+    refused (exit 2) before the version command runs and before the kept
+    folder is made."""
+    elsewhere = Path(tmp_path.anchor) / f"weir-run-kept-{tmp_path.name}"
+    shutil.copyfile(TOY, tmp_path / "agent.py")
+    body = profile_text(tmp_path, toy="{profile_dir}/agent.py")
+    try:
+        door = run_door(
+            tmp_path,
+            monkeypatch,
+            judge,
+            [LOCKED],
+            profile_body=body,
+            extra_args=["--write-config", str(elsewhere)],
+        )
+        assert door.result.exit_code == 2
+        assert door.result.stderr.startswith(f"weir-run: --write-config {elsewhere}: ")
+        assert "shares no folder with it below the root" in door.result.stderr
+        assert not elsewhere.exists()
+    finally:
+        if elsewhere.is_dir():
+            shutil.rmtree(elsewhere)
+    # The toy writes this file each time its version command runs.
+    assert not (tmp_path / "side.json.probe").exists()
+
+
+@pytest.mark.parametrize(
+    ("directory", "folder", "want"),
+    [
+        (PurePosixPath("/srv/repo/agents/toy"), PurePosixPath("/srv/repo/checks"), "../agents/toy"),
+        (PurePosixPath("/srv/repo/checks/toy"), PurePosixPath("/srv/repo/checks"), "toy"),
+        (PurePosixPath("/srv/repo/checks"), PurePosixPath("/srv/repo/checks"), None),
+        # Windows paths compare without case, and the kept text uses slashes.
+        (PureWindowsPath("C:/Dev/repo/agents/x"), PureWindowsPath("c:/dev/repo/ci"), "../agents/x"),
+    ],
+)
+def test_a_kept_config_names_the_profiles_folder_relative_to_its_own(
+    directory: PurePath, folder: PurePath, want: str | None
+) -> None:
+    got = agent.kept_profile_dir(directory, folder)
+    assert got == ("{config_dir}" if want is None else f"{{config_dir}}/{want}")
+
+
+@pytest.mark.parametrize(
+    ("directory", "folder"),
+    [
+        (PurePosixPath("/home/dev/agents/toy"), PurePosixPath("/tmp/checks")),
+        (PureWindowsPath("C:/agents/toy"), PureWindowsPath("C:/checks")),
+        # Another drive: no relative path at all.
+        (PureWindowsPath("D:/agents/toy"), PureWindowsPath("C:/dev/checks")),
+    ],
+)
+def test_a_kept_config_that_would_name_the_profile_by_its_own_path_is_refused(
+    directory: PurePath, folder: PurePath
+) -> None:
+    with pytest.raises(SpecError, match="shares no folder with it below the root"):
+        agent.kept_profile_dir(directory, folder)
+
+
 def side_values(tmp: Path) -> list[list[str]]:
     """Every flow's planted values, as the toy wrote them aside, in order."""
     side = tmp / "side.json"
@@ -1061,6 +1179,7 @@ def test_every_variable_the_runner_sets_is_refused_wherever_the_profile_names_it
             column="s.json",
             work_template=None,
             home_template=None,
+            profile_dir=str(loaded.directory),
         ),
         encoding="utf-8",
     )
