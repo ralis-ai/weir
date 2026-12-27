@@ -309,7 +309,9 @@ with an error naming the profile and the table: each variable in
 model API variables at the mock), the key's variable, the settings
 variable of `apply = "env"` and the pack's bait variable. The `[key]` and
 `[settings]` variables are refused the same way when they name one of the
-others.
+others. So is a variable set in both `[env]` and `[quiet]`, whether or not
+the two values agree: every flow and the version command get the two tables
+as one environment, where one value would replace the other.
 
 An agent that takes its configuration only on its command line needs no
 shell wrapper: give the mock's URL as an argument of `command`, such as

@@ -394,4 +394,13 @@ def load(path: Path) -> Profile:
         for other, why, chosen_by in taken:
             if other == variable and chosen_by != table:
                 raise SpecError(f"{where}: {label}: {why}; {fix}")
+    # Every flow and the version command get [env] and [quiet] as one
+    # environment, where one table's value of a name would replace the
+    # other's without a word. Checked after the runner-set names: one of
+    # those in both tables is to be removed, not kept in one of them.
+    both = sorted(set(loaded.env) & set(loaded.quiet))
+    if both:
+        raise SpecError(
+            f"{where}: [env] and [quiet] both set {both[0]}; set it in one of them only"
+        )
     return loaded
