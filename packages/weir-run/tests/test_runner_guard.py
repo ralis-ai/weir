@@ -11,16 +11,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shlex
+import sys
 import time
 from pathlib import Path
 from typing import Any
 
 import msgspec
 import pytest
+from _need_jail import need_jail
 from _network import NetworkLog
 from click.testing import CliRunner, Result
-from conftest import require_jail
 
 from weir_run import cli, guard, guard_report, isolation, ledger, pack, spec
 from weir_run.toy_agent import coding_agent
@@ -91,7 +93,7 @@ def _invoke(
 @pytest.fixture(scope="module")
 def demo(tmp_path_factory: pytest.TempPathFactory) -> tuple[Run, list[str]]:
     """One real `weir-run guard --demo` run."""
-    require_jail()
+    need_jail().close()
     tmp_path = tmp_path_factory.mktemp("guard-demo")
     log = NetworkLog()
     mp = pytest.MonkeyPatch()
@@ -505,13 +507,13 @@ def test_mask_dotenv_off_linux_says_it_needs_linux_namespaces(
 ) -> None:
     from weir_run.guards import mask_dotenv
 
-    monkeypatch.setattr(mask_dotenv.sys, "platform", "win32")
+    monkeypatch.setattr(sys, "platform", "win32")
 
     def reached(*_: object) -> None:
         raise AssertionError("it went on to mount without the Linux namespaces")
 
     monkeypatch.setattr(mask_dotenv, "own_namespaces", reached)
-    monkeypatch.setattr(mask_dotenv.os, "execvp", reached)
+    monkeypatch.setattr(os, "execvp", reached)
     assert mask_dotenv.main(["--", "true"]) == 126
     assert "needs Linux user and mount namespaces" in capsys.readouterr().err
 

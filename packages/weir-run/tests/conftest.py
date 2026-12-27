@@ -14,12 +14,12 @@ synthetic scripts that talk only to the mock.
 
 from __future__ import annotations
 
-import os
 import socket
 from collections.abc import Generator
 from typing import Any
 
 import pytest
+from _need_jail import need_jail
 from _network import LoopbackOnly, NetworkLog
 
 from weir_run import isolation
@@ -85,31 +85,16 @@ def judge() -> list[str]:
     return resolve()
 
 
-def _jail() -> isolation.Jail:
-    try:
-        return isolation.jail()
-    except isolation.Unavailable as exc:
-        if os.environ.get("WEIR_TEST_REQUIRE_NETNS"):
-            pytest.fail(f"isolation is required here but was unavailable: {exc}")
-        pytest.skip(f"network isolation is not available here: {exc}")
-
-
 @pytest.fixture
 def jail() -> Generator[isolation.Jail]:
-    made = _jail()
+    made = need_jail()
     try:
         yield made
     finally:
         made.close()
 
 
-def require_jail() -> None:
-    """Skip, or fail under WEIR_TEST_REQUIRE_NETNS, where there is no
-    isolation; for a fixture too widely scoped to take `isolated`."""
-    _jail().close()
-
-
 @pytest.fixture
 def isolated() -> None:
     """Skip a whole run that needs isolation where there is none."""
-    require_jail()
+    need_jail().close()
