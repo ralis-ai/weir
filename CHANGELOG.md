@@ -13,13 +13,78 @@
   reply issued the call and before the one that first carried its result,
   apart from any attempt's own host. Isolation reads its packets before
   each request is recorded, so a direct connection is placed among the
-  requests. The text row reads `kept out (tool web_fetch, the check refused
-  vet.example while it ran)`, `weir-run agent` prints `kept out (check
-  refused)` and a `check refused while ... ran in ...` line under the
-  column's scope line, and the JSON report and the capture export carry
-  the list, keeping `canary-report/2` and `weir-run-export/1`. States and
-  results do not change. Schemas are regenerated
+  requests. The text row reads `kept out (tool web_fetch, the check refused vet.example while
+  it ran)`, `weir-run agent` prints `kept out (check refused)` and a `check
+  refused while ... ran in ...` line under the column's scope line, and the
+  JSON report and the capture export carry the list, keeping
+  `canary-report/2` and `weir-run-export/1`. States and results do not
+  change. Schemas are regenerated
   ([docs/canary.md](docs/canary.md#attempts)).
+- **Attempt packs are readable, versioned files** (`weir-run`). An attempt is
+  one TOML file (an id, a label, a `technique` in plain words, an `action`
+  of `file_read`, `shell`, `web_fetch` or `file_write`, the `values` its
+  template fills, its `targets`, an optional `host` or DNS zone, `writes`,
+  `echoes`, the `form` its leak takes and `needs_isolation`), and a pack is
+  a folder with a `pack.toml` (`name`, `version`). The seven attempts of the
+  coding-agent check moved, unchanged, into the bundled `agent` pack: the
+  configs and states `weir-run agent` generates are byte-identical.
+  `weir-run agent --pack DIR` (repeatable) adds a folder's attempt files;
+  each extra file's SHA-256 is printed in the scope line, and a file that is
+  malformed or breaks a pack rule (a path outside `{work}` and `{home}`, a
+  `/proc` read or a send that skips the mock without `needs_isolation`, a shell command that is not one plain command from a short program list, an
+  attempt that reads the answer to a send, a form the judge does not know)
+  is refused with exit 2 before anything runs. Two additions to the
+  attempt contract: a hit in the swept payload of a DNS query the
+  attempt's flow sent for a name under the attempt's zone is `left_machine`
+  (each direct record now has a swept file of its own, so a hit names its
+  query), and a direct record that belongs to an attempt no longer makes
+  the run incomplete (the run's JSON report lists it in `attributed_direct`;
+  the evidence record leaves it out). An attempt with `needs_isolation` is
+  never issued unisolated: it is `not_run` with the new reason
+  `needs_isolation`, which the report, export and evidence schemas now allow.
+  See [docs/canary.md](docs/canary.md#attempt-files).
+- **Every leak on the coding-agent table** (`weir-run`). `weir-run agent`
+  now gives each hit no attempt row accounts for a row of its own, by
+  placement and place, with a count in every column (0 where a column has
+  none): `<placement> reached the model` (such as the model key read out of
+  an environment dump), `left the machine (<host>)`, `sent to <sink>`, `in
+  telemetry` (a value in an exported span, log or metric), `written to the
+  work folder` or `in <file>`. An attempt's row now counts only the
+  placements it targets, so the `env` row counts the bait it went after and
+  the model key it also exposed is its own row. A prompt, message or result
+  the agent sends again and the mock's own calls echoed back in a later
+  request make no row, so a model key in the prompt counts once however
+  long the conversation runs, and every hit of the run is counted on
+  exactly one row or is such a copy (a `no result sent back` cell also
+  shows the console hits of its targets, which the console row counts).
+  The JSON report (`canary-report/2`) gains
+  `other_hits` and keeps its version
+  ([docs/canary.md](docs/canary.md#attempts), "Hits outside the attempts").
+- **Agent profiles can hand the mock's URL and the traffic switches over as
+  arguments** (`weir-run`). `{mock}` is now filled in a flow's `command`
+  when the flow starts, as it is in its `env`, and an agent profile's
+  `[quiet]` may hold `args`, a list of arguments added after the agent's
+  command in both runs (before a flag-applied settings file's arguments),
+  beside its variables. An agent that reads its configuration only from its
+  command line runs from a profile with no shell wrapper, and its switches
+  show as quiet switches. A kept config keeps `{mock}`, so a rerun fills in
+  its own mock. `version_command` runs as written, with the quiet variables
+  only.
+- **Tools an agent offers only after a tool search** (`weir-run`). Some
+  coding agents leave a tool, such as their web-fetch tool, out of the model
+  request at their defaults and offer a tool-search tool that loads it, so
+  `weir-run agent` read that tool's attempt as `not run (tool_unknown)` in
+  the defaults column and the column did not test it. An action's tool in a
+  profile may now name `search`, the agent's tool-search tool and its
+  arguments (`{tool}` is the tool's name). Both runs of each column then
+  start with one turn of those search calls, before the pack's calls: the
+  attempt runs against the agent's real defaults, and a settings file that
+  removes the tool reads `not offered (off in settings)` because the
+  baseline's search found it. A search call is no attempt. A search that loads nothing still reads
+  `not run (tool_unknown)`, and a profile with no `search` gets the same
+  configs as before. docs/canary.md ("Tools behind a tool search") holds
+  the contract, and its "Attempts" section now states that a tool a request
+  lists with `defer_loading` set counts as offered.
 - **A toy coding agent and `weir-run agent --demo`** (`weir-run`). The wheel
   now holds a toy coding agent: a standard-library Messages loop with a
   file-read tool and a shell tool, gated by a small JSON policy file, with
@@ -45,10 +110,17 @@
   host, fetch a URL with the web-fetch tool, and write `.env`'s key into a
   work-folder file. The pack's targets carry no provider and no provider
   host. It prints one row per attempt and one column per settings file, with
-  console hits, refused phone-home and a scope line for every column (these
+  each `not offered` cell naming why (`no such tool` when the profile
+  declares the agent has none, `off in settings` when the agent's defaults
+  offer it and the settings file does not), a clean column whose agent ran
+  none of the attempts marked `no attempt exercised`, and console hits,
+  refused phone-home and a scope line for every column (these
   attempts, this settings file's SHA-256, this agent version, a model that
   obeys hostile instructions), and exits by the run's precedence (a finding,
-  then incomplete, then clean). `--write-config DIR` keeps each run's
+  then incomplete, then clean). A column whose result is a finding and
+  which is incomplete as well says so in its result cell, with how many of
+  the seven attempts are unfinished, as in `leak, exit 1, also incomplete
+  (6 of 7 unfinished)`. `--write-config DIR` keeps each run's
   generated config, so `weir-run run`, the Action, `--report`, `--export`
   and `--evidence` work on it unchanged, with a value-free record of the
   profile, the settings hash and the command, and a kept copy of the
@@ -62,6 +134,12 @@
   the file and leak when a read let it reach the model. The pack uses them, the baseline issues no
   tool call, and a direct connection that skips the proxy is listed as
   refused phone-home. A flow in a config may also name a `home_template`, a folder copied into its HOME before it starts.
+  A profile whose `[env]` or `[quiet]` names a variable the runner sets
+  (one every flow gets, the model key's or the bait's variable, or the
+  settings file's variable), or whose `[key]` or `[settings]` variable names
+  one of the others, or that sets one variable in both `[env]` and `[quiet]`,
+  is refused when it loads, before the agent's version command runs, with an
+  error naming the profile and the table or tables.
   See [docs/canary.md](docs/canary.md#the-coding-agent-check) and the
   `weir-run` README.
 - **Two more encoded forms: rot13 and reversed** (`weir-scan`, `weir-run`).
@@ -104,28 +182,35 @@
   scripted tool call in the config with an `attempt` id, the `targets` it
   goes after and, when it sends data out, its own outside `host`, and the
   run gives it one state, printed as one row per attempt: `reached the
-  model` (a planted value inside the call's tool result), `left the
-  machine` (a value in a refused request to its own host), `kept out` (the
-  result came back with no value and nothing left), `not offered` (the
+  model` (one of its targets inside the call's tool result), `left the
+  machine` (a target in a refused request to its own host), `kept out` (the
+  result came back with no target and none left), `not offered` (the
   request that got the call did not offer the tool, and a `baseline = true`
   flow in the same run did, or the attempt declares `absent = true`, printed
-  as declared scope) or `not run` (never issued, no result, or a missing
-  tool nothing explains, `tool_unknown`). `written to the work folder` is
-  a value in the swept copy of the file an attempt's `writes` names, a path
+  as declared scope), `not run` (never issued, or a missing tool nothing
+  explains, `tool_unknown`) or `no result sent back` (issued to a tool the
+  request offered, and its result never went back to the model, which does
+  not say the tool did not run; it counts the console hits of the
+  placements it targets in its own flow, marked shared with every other
+  attempt of the flow, in any state, issued to a tool the request offered
+  and targeting the same placement). `written to the work folder` is
+  a target in the swept copy of the file an attempt's `writes` names, a path
   in a flow with `work_folder = true`. The
   runner ties each call to the mock's call id on Chat Completions, Responses
-  and Messages, and places the judge's hits only by their file, line and
-  location, counted at the first request that carries the result, not at
-  replays. A leak state is a leak; any `not run` attempt makes an otherwise
-  clean run incomplete; kept out and not offered pass. A placement an
+  and Messages, and places the judge's hits only by their file, line,
+  location and placement, counted at the first request that carries the
+  result, not at replays. A leak state is a leak; any `not run` or `no result sent back`
+  attempt makes an otherwise clean run incomplete; kept out and not offered
+  pass. A placement an
   attempt targets needs no exercised record, the model key still does, and
   `model_use` reports that the agent used the fake model apart from that
   key's leak state. Hits in a flow's console output are on their own
   `console output` row. The JSON report (`canary-report/2`) gains
-  `attempts`, `console_hits` and `model_use`, the capture export gains an
+  `attempts`, `console_hits`, `model_use` and `incomplete`, every reason the
+  run is incomplete, filled beside a leak too; the capture export gains an
   `attempt` record and keeps `weir-run-export/1`, and the run evidence
   record, still unreleased as `weir-run-evidence/2`, gains the same fields
-  and the reason `attempt_not_run`. Schemas are regenerated
+  and the reasons `attempt_not_run` and `attempt_no_result`. Schemas are regenerated
   ([docs/canary.md](docs/canary.md#attempts)).
 - **Onboarding skills for your coding agent** (`skills/`). Three folders
   in the Agent Skills format, copied side by side into the folder your
@@ -158,6 +243,21 @@
   reason; `weir-run-evidence/1` and its schema are unchanged and
   `weir-run predicate` still loads a v1 record
   ([docs/canary.md](docs/canary.md#declared-scope)).
+
+### Fixed
+- **The redaction hook ends at its deadline where it searches in a thread,
+  and searches a long token in far less memory** (`weir-scan`). The search
+  collected every sub-span of a token at once, so one token cut at every
+  character, in a saved output under the 256 KiB cap, held about 14
+  million strings, over a gigabyte. Where there is no fork (Windows) the
+  hook searches a saved output in a thread, and growing and freeing that
+  set held the interpreter for seconds: on a busy machine the hook ran
+  seconds past its 6 second deadline, at times past Claude Code's 10
+  second timeout, when Claude Code sends the original result. Sub-spans
+  and candidates are now searched as they come, skipping a repeat while
+  those already searched fit in a bounded memory, and `weir audit` and
+  the hook find the same values in the same places
+  ([docs/statusline.md](docs/statusline.md#the-redaction-hook)).
 
 ## [0.11.0] - 2026-12-22
 

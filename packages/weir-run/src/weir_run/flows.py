@@ -13,7 +13,7 @@ import os
 import signal
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +21,7 @@ from weir_run.isolation import Jail
 from weir_run.spec import HOME_TOKEN, MOCK_TOKEN, FlowSpec
 
 PYTHON_TOKEN = "{python}"
+MOCK_VARIABLE = "CANARY_MOCK_URL"
 
 
 def flow_environment(
@@ -39,7 +40,7 @@ def flow_environment(
         "TMP": str(tmp),
         "LANG": "C.UTF-8",
         "PYTHONUTF8": "1",
-        "CANARY_MOCK_URL": mock_url,
+        MOCK_VARIABLE: mock_url,
         "OPENAI_BASE_URL": f"{mock_url}/v1",
         "OPENAI_API_BASE": f"{mock_url}/v1",
         # Clients that read OPENAI_HOST append /v1/chat/completions themselves.
@@ -75,11 +76,14 @@ def flow_environment(
     return env
 
 
-def command_line(flow: FlowSpec, python: str, home: str) -> list[str]:
-    """The flow's command with `{home}` filled in, so a kept config can name a
+def command_line(command: Sequence[str], python: str, home: str, mock: str) -> list[str]:
+    """A flow's command with `{python}` (a whole part), `{home}` and `{mock}`
+    filled in. They are filled when the flow starts, never when its config
+    is written: the mock's port changes every run, and a kept config names a
     file it ships in `home_template` without a machine's absolute path."""
     return [
-        python if part == PYTHON_TOKEN else part.replace(HOME_TOKEN, home) for part in flow.command
+        python if part == PYTHON_TOKEN else part.replace(HOME_TOKEN, home).replace(MOCK_TOKEN, mock)
+        for part in command
     ]
 
 
@@ -96,7 +100,8 @@ def run(
     configured folder when none is given); return its ledger status."""
     if flow.skip is not None:
         return "skipped"
-    command = command_line(flow, python, env.get("HOME", ""))
+    # The command names the HOME and the mock its own variables name.
+    command = command_line(flow.command, python, env.get("HOME", ""), env.get(MOCK_VARIABLE, ""))
     with stdout.open("wb") as out, stderr.open("wb") as err:
         # Its own process group, so a timeout or the end of the flow can
         # stop everything it started.

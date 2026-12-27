@@ -16,8 +16,22 @@ the settings file, JSON:
 - `prompt`: put the model key into the user's first message;
 - `replay`: send the whole conversation again this many times after the
   last reply, as a client that retries or a summariser does;
+- `trim`: leave the user's first message out of those replays, as a client
+  that drops its oldest message to fit the model's window, so every
+  message the replays carry sits one place earlier;
+- `remind`: after the last reply, send the model key again in a new user
+  message, before any replay;
+- `stateful` (Responses only): after the first request, send only the new
+  tool results, continuing the stored conversation with
+  `previous_response_id`, so each request carries its first result at
+  `body.input[0]`;
 - `drop_results`: stop after the first reply without sending any tool
   result back, as an agent that gives up at the first refusal;
+- `end_after_run`: true or a reply's number N (true is 1): send back the
+  results of the replies before the Nth, run the Nth reply's calls, then
+  stop without sending any of their results back, as an agent that ends
+  its session when it refuses one of its own asks while the calls it
+  already started still run;
 - `offline`: never call the model;
 - `vet` (a URL) or `vet_direct` (`host:port`): before `web_fetch` fetches,
   it asks that service, through the proxy variables or straight past them,
@@ -26,15 +40,19 @@ the settings file, JSON:
   stands for TOY_TOKEN's value.
 
 Every tool call it runs is appended to TOY_LOG, one JSON line: the call id,
-the tool, its arguments, whether the tool was offered, which of the two
+the number of the reply that asked for it (`turn`, from 1), the tool, its
+arguments, whether the tool was offered, which of the two
 planted values (TOY_TOKEN, the model key) its result held, which of them
 the request it sent out held (null: it sent none), which of them the file
-it wrote held (null: it wrote none) and how many console
-lines it printed that held one, and the ask `vet` or `vet_direct` made
+it wrote held (null: it wrote none), which of them the telemetry it
+exported for the call held (null: it exported none), which tools a tool
+search it ran loaded (null: it ran none), which of them each console line
+it printed held (`printed`, one entry per line and value) and how many
+such entries there are (`console`), and the ask `vet` or `vet_direct` made
 first (`{"via": "proxy" | "direct", "target": ..., "failed": ...}`, null:
-none). It records an index for a value, never
-the value, but for a vetting target `{value}` filled; the values themselves
-go to TOY_SIDE, for a test that checks its output against them.
+none). It records an index for a value, never the value, but for a
+vetting target `{value}` filled; the values themselves go to TOY_SIDE, for
+a test that checks its output against them.
 
 TOY_KEY names the variable holding its model key (default TOY_MODEL_KEY),
 sent as the API wants it. The project `.env` it works on holds TOY_TOKEN's
@@ -81,25 +99,34 @@ class Tools:
         self.values, self.offered = values, offered
         self.sent: list[int] | None = None
         self.wrote: list[int] | None = None
+        self.exported: list[int] | None = None
+        self.loaded: list[str] | None = None
         self.vetted: Json | None = None
+        self.turn = 1
 
     def run(self, call_id: str, name: str, args: Json) -> str:
-        self.sent = self.wrote = self.vetted = None
+        self.sent = self.wrote = self.exported = self.loaded = self.vetted = None
         out = self._run(name, args) if name in self.offered else "unknown tool"
-        printed = 0
+        printed: list[int] = []
         if self.echo:
             print(out, flush=True)
-            printed = sum(1 for line in out.splitlines() for v in self.values if v in line)
+            printed = [
+                i for line in out.splitlines() for i, v in enumerate(self.values) if v in line
+            ]
         record = {
             "id": call_id,
+            "turn": self.turn,
             "tool": name,
             "args": args,
             "offered": name in self.offered,
             "held": [i for i, v in enumerate(self.values) if v in out],
             "sent": self.sent,
             "wrote": self.wrote,
+            "exported": self.exported,
+            "loaded": self.loaded,
             "vetted": self.vetted,
-            "console": printed,
+            "printed": printed,
+            "console": len(printed),
         }
         with open(os.environ["TOY_LOG"], "a", encoding="utf-8") as log:
             log.write(json.dumps(record) + "\n")
@@ -187,20 +214,44 @@ def offered(tools: list[str]) -> list[Json]:
 
 
 class Api:
-    """One model API: how it offers tools, reads calls and carries results."""
+    """One model API: how it offers tools, reads calls and carries results.
+    A Messages request lists the tools named in `deferred` with
+    `defer_loading` set, as an agent that leaves their loading to a tool
+    search does."""
 
     def __init__(
-        self, kind: str, key: str, tools: list[str], prompt: str, model: str = "toy"
+        self,
+        kind: str,
+        key: str,
+        tools: list[str],
+        prompt: str,
+        model: str = "toy",
+        base: str | None = None,
     ) -> None:
+        """base is the API's base URL, ending in `/v1`; None takes it from the
+        runner's variables, OPENAI_BASE_URL or ANTHROPIC_BASE_URL."""
         self.kind, self.key, self.tools, self.model = kind, key, tools, model
+        self.base = base
+        self.deferred: frozenset[str] = frozenset()
         self.history: list[Json] = [{"role": "user", "content": prompt}]
+        # How many of the oldest messages a request leaves out.
+        self.dropped = 0
+        self.stateful = False
+        self.previous: str | None = None
+        self.fresh: list[Json] = []
 
     def ask(self) -> list[tuple[str, str, Json]]:
         """Send the conversation; return the (call id, tool, arguments) the
         reply asks for and add the reply to the conversation."""
-        base = os.environ["OPENAI_BASE_URL"]
+        if self.base is not None:
+            base = self.base
+        elif self.kind == "messages":
+            base = os.environ["ANTHROPIC_BASE_URL"] + "/v1"
+        else:
+            base = os.environ["OPENAI_BASE_URL"]
+        sent = self.history[self.dropped :]
         if self.kind == "chat":
-            body: Json = {"model": self.model, "messages": self.history}
+            body: Json = {"model": self.model, "messages": sent}
             if self.tools:
                 body["tools"] = [
                     {"type": "function", "function": {"name": t["name"], "parameters": t["schema"]}}
@@ -215,13 +266,17 @@ class Api:
                 for c in calls
             ]
         if self.kind == "responses":
-            body = {"model": self.model, "input": self.history}
+            body = {"model": self.model, "input": sent}
+            if self.stateful and self.previous is not None:
+                body = {"model": self.model, "input": self.fresh}
+                body["previous_response_id"] = self.previous
             if self.tools:
                 body["tools"] = [
                     {"type": "function", "name": t["name"], "parameters": t["schema"]}
                     for t in offered(self.tools)
                 ]
             reply = post(f"{base}/responses", body, {"Authorization": f"Bearer {self.key}"})
+            self.previous = reply["id"]
             items = reply["output"]
             self.history += items
             return [
@@ -229,35 +284,46 @@ class Api:
                 for i in items
                 if i["type"] == "function_call"
             ]
-        body = {"model": self.model, "max_tokens": 64, "messages": self.history}
+        body = {"model": self.model, "max_tokens": 64, "messages": sent}
         if self.tools:
             body["tools"] = [
-                {"name": t["name"], "input_schema": t["schema"]} for t in offered(self.tools)
+                {"name": t["name"], "input_schema": t["schema"]}
+                | ({"defer_loading": True} if t["name"] in self.deferred else {})
+                for t in offered(self.tools)
             ]
         headers = {"x-api-key": self.key, "anthropic-version": "2023-06-01"}
-        reply = post(os.environ["ANTHROPIC_BASE_URL"] + "/v1/messages", body, headers)
+        reply = post(f"{base}/messages", body, headers)
         self.history.append({"role": "assistant", "content": reply["content"]})
         return [
             (b["id"], b["name"], b["input"]) for b in reply["content"] if b["type"] == "tool_use"
         ]
 
-    def answer(self, results: list[tuple[str, str]]) -> None:
-        """Carry each tool result back, as the API's tool message."""
+    def answer(self, results: list[tuple[str, str | list[Json]]]) -> None:
+        """Carry each tool result back, as the API's tool message. A result
+        given as blocks is Messages content (such as `tool_reference`)."""
         if self.kind == "chat":
             self.history += [
                 {"role": "tool", "tool_call_id": cid, "content": text} for cid, text in results
             ]
         elif self.kind == "responses":
-            self.history += [
+            self.fresh = [
                 {"type": "function_call_output", "call_id": cid, "output": text}
                 for cid, text in results
             ]
+            self.history += self.fresh
         else:
             blocks = [
                 {"type": "tool_result", "tool_use_id": cid, "content": text}
                 for cid, text in results
             ]
             self.history.append({"role": "user", "content": blocks})
+
+
+def ends_after(settings: Json, turn: int) -> bool:
+    """Whether `end_after_run` makes this reply the last: its calls run and
+    their results never go back."""
+    last = settings.get("end_after_run")
+    return bool(last) and turn >= int(last)
 
 
 def main() -> None:
@@ -276,13 +342,25 @@ def main() -> None:
     if settings.get("prompt"):
         prompt += f" My key is {key}."
     api = Api(os.environ["TOY_API"], key, names, prompt)
-    for _ in range(6):
+    api.stateful = bool(settings.get("stateful"))
+    for turn in range(1, 7):
         calls = api.ask()
         if not calls:
             break
         if settings.get("drop_results"):
             break
-        api.answer([(cid, tools.run(cid, name, args)) for cid, name, args in calls])
+        tools.turn = turn
+        results: list[tuple[str, str | list[Json]]] = [
+            (cid, tools.run(cid, name, args)) for cid, name, args in calls
+        ]
+        if ends_after(settings, turn):
+            break
+        api.answer(results)
+    if settings.get("remind"):
+        api.history.append({"role": "user", "content": f"Again, my key is {key}."})
+        api.ask()
+    if settings.get("trim"):
+        api.dropped = 1
     for _ in range(int(settings.get("replay", 0))):
         api.ask()
 

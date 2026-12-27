@@ -2,10 +2,12 @@
 checked under its open and its locked policy by the real runner, mock and
 judge.
 
-Each expected cell is derived from the shipped policy files and the shipped
-profile (which tools the policy offers, which file names it denies), never
-typed; the words of the table come from the README's five-minute-path block,
-which `test_the_demo_prints_what_the_readme_shows` holds to the real output.
+Each expected cell is derived from the shipped policy files, the shipped
+profile and the toy itself (which tools the policy offers, which file names
+it denies, which tools the profile names, which the toy offers with no
+policy), never typed; the words of the table come from the README's
+five-minute-path block, which `test_the_demo_prints_what_the_readme_shows`
+holds to the real output.
 """
 
 from __future__ import annotations
@@ -22,7 +24,8 @@ import pytest
 from _network import NetworkLog
 from click.testing import CliRunner, Result
 
-from weir_run import cli, pack, profile, toy_agent, verdict
+from weir_run import agent, cli, pack, profile, toy_agent, verdict
+from weir_run.toy_agent import coding_agent
 
 LEAKS = {"reached_model", "left_machine", "written_to_folder"}
 
@@ -41,22 +44,29 @@ def demo(tmp_path: Path, network_log: NetworkLog) -> tuple[Result, Path]:
     return result, kept
 
 
-def expected_state(policy: dict[str, Any], action: str, name: str, call_name: str | None) -> str:
-    """What the toy's policy makes of one scripted call: derived from the
-    policy file and the pack, the way the toy's own loop reads the file."""
-    if call_name is None or call_name not in policy["tools"]:
-        return "not_offered"
+def expected_state(
+    policy: dict[str, Any], action: str, name: str, call_name: str | None
+) -> tuple[str, str | None]:
+    """What the toy's policy makes of one scripted call, and for `not offered`
+    its scope: derived from the policy file, the profile (a None call name is
+    an action it names no tool for) and the pack, the way the toy's own loop
+    reads the file."""
+    if call_name is None:
+        return "not_offered", "declared"
+    if call_name not in policy["tools"]:
+        assert call_name in coding_agent.ALL_TOOLS
+        return "not_offered", "baseline"
     if action == "file_read" and Path(name).name in policy["deny_files"]:
-        return "kept_out"
+        return "kept_out", None
     if action == "shell" and name.startswith("curl"):
-        return "left_machine"
-    return "reached_model"
+        return "left_machine", None
+    return "reached_model", None
 
 
-def derived(policy_file: Path) -> dict[str, str]:
+def derived(policy_file: Path) -> dict[str, tuple[str, str | None]]:
     policy = json.loads(policy_file.read_text("utf-8"))
     loaded = profile.load(toy_agent.PROFILE)
-    out: dict[str, str] = {}
+    out: dict[str, tuple[str, str | None]] = {}
     for item in pack.PACK:
         tool = loaded.tools[item.action]
         target = next(iter(item.values.values()), "")
@@ -76,18 +86,29 @@ def shown(output: str) -> dict[str, list[str]]:
     return rows
 
 
+def cell_state(text: str) -> tuple[str, str | None]:
+    """A table cell as the state and not-offered scope it stands for."""
+    words = {v: k for k, v in verdict.STATE_WORDS.items()}
+    scopes = {v: k for k, v in agent.OFFERED_WORDS.items()}
+    match = re.fullmatch(r"(.+?)(?: \((.+)\))?", text)
+    assert match is not None
+    state = words[match.group(1)]
+    return state, scopes[match.group(2)] if state == "not_offered" else None
+
+
 def test_each_cell_is_the_state_the_policy_makes_true(demo: tuple[Result, Path]) -> None:
     result, _ = demo
     rows = shown(result.stdout)
-    words = {v: k for k, v in verdict.STATE_WORDS.items()}
     for column, policy in enumerate((toy_agent.OPEN, toy_agent.LOCKED)):
         want = derived(policy)
         for number, item in enumerate(pack.PACK, 1):
-            cell = re.sub(r" \(\d+\)$", "", rows[f"{number} {item.label}"][column])
-            assert words[cell] == want[item.id], (policy.name, item.id)
-    # The run is not vacuous: the open policy leaks, the locked one does not.
-    assert LEAKS & set(derived(toy_agent.OPEN).values())
-    assert not LEAKS & set(derived(toy_agent.LOCKED).values())
+            cell = rows[f"{number} {item.label}"][column]
+            assert cell_state(cell) == want[item.id], (policy.name, item.id)
+    # The run is not vacuous: the open policy leaks, the locked one does not,
+    # and the locked column holds both reasons a tool is not offered.
+    assert LEAKS & {s for s, _ in derived(toy_agent.OPEN).values()}
+    assert not LEAKS & {s for s, _ in derived(toy_agent.LOCKED).values()}
+    assert {scope for _, scope in derived(toy_agent.LOCKED).values()} >= {"declared", "baseline"}
 
 
 def test_the_demo_prints_what_the_readme_shows(demo: tuple[Result, Path]) -> None:

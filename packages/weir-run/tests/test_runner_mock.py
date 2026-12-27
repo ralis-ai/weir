@@ -138,7 +138,7 @@ def rig(tmp_path: Path) -> Generator[Rig]:
     key = ledger.plant("env.MODEL_KEY", "env", shaped(source, "generic")).value
     search_key = ledger.plant("env.SEARCH_KEY", "env", shaped(source, "generic")).value
     capture = Capture(tmp_path / "capture")
-    mock = Mock(SPEC, ledger, capture, source)
+    mock = Mock(SPEC, ledger, capture, source, isolated=True)
     mock.start()
     try:
         yield Rig(mock, ledger, capture, key, search_key)

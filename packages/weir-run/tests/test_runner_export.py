@@ -684,7 +684,7 @@ def test_a_scripted_reply_is_exported_as_the_api_renders_it(api: str, stream: bo
     """A scripted turn with text and a tool call, cut short: the reply
     record holds both, and the finish reason the reply on the wire says."""
     records: list[dict[str, Any]] = []
-    model = ModelApi("unused", "none", record=records.append)
+    model = ModelApi("unused", "none", record=records.append, isolated=True)
     call = ScriptedCall("lookup", {"url": "{mock}/ep/x"})
     turn = ScriptedTurn(text="Looking it up.", tool_calls=(call,), finish="length")
     flow = FlowSpec("f", ("x",), Path("."), replies={DEFAULT_ROLE: (turn,)})

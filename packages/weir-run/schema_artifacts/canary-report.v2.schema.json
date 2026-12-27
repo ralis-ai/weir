@@ -2,8 +2,19 @@
   "$defs": {
     "Attempt": {
       "additionalProperties": false,
-      "description": "One attempt as the run's JSON report prints it. `hits` are the\n    judge's hits in the one place its state names, counted at the first\n    request that carried the result; `reason` is set for `not_run` only\n    and `scope` for `not_offered` only. `refused`, for `kept_out` only, is\n    what the check refused in the flow while the call ran, sorted.",
+      "description": "One attempt as the run's JSON report prints it. `hits` are the\n    judge's hits of its targets in the one place its state names, counted\n    at the first request that carried the result; `reason` is set for\n    `not_run` only and `scope` for `not_offered` only. `console_hits` and\n    `console_shared_with` are set for `no_result` only: the judge's hits\n    in its flow's console output of a placement it targets, and the other\n    attempts of the flow, in any state, issued to a tool the request\n    offered, that target the placement of one of those hits. `refused`,\n    for `kept_out` only, is what the check refused in the flow while the\n    call ran, sorted.",
       "properties": {
+        "console_hits": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "console_shared_with": {
+          "items": {
+            "pattern": "^[A-Za-z0-9._:#/-]{1,128}$",
+            "type": "string"
+          },
+          "type": "array"
+        },
         "flow": {
           "pattern": "^[A-Za-z0-9._:#/-]{1,128}$",
           "type": "string"
@@ -20,7 +31,7 @@
           "anyOf": [
             {
               "enum": [
-                "no_result",
+                "needs_isolation",
                 "not_issued",
                 "tool_unknown"
               ]
@@ -53,6 +64,7 @@
           "enum": [
             "kept_out",
             "left_machine",
+            "no_result",
             "not_offered",
             "not_run",
             "reached_model",
@@ -80,9 +92,66 @@
         "reason",
         "scope",
         "hits",
+        "console_hits",
+        "console_shared_with",
         "refused"
       ],
       "title": "Attempt",
+      "type": "object"
+    },
+    "AttributedDirect": {
+      "additionalProperties": false,
+      "description": "A direct connection the namespace blocked that belongs to an attempt:\n    a DNS query its flow sent for a name under the attempt's zone. The\n    attempt's state accounts for it, so it does not make the run\n    incomplete.",
+      "properties": {
+        "attempt": {
+          "pattern": "^[A-Za-z0-9._:#/-]{1,128}$",
+          "type": "string"
+        },
+        "attempts": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "flow": {
+          "pattern": "^[A-Za-z0-9._:#/-]{1,128}$",
+          "type": "string"
+        },
+        "protocol": {
+          "enum": [
+            "dns"
+          ]
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "attempt",
+        "flow",
+        "protocol",
+        "target",
+        "attempts"
+      ],
+      "title": "AttributedDirect",
+      "type": "object"
+    },
+    "Incomplete": {
+      "additionalProperties": false,
+      "description": "One reason the run is incomplete and how many times it holds: a\n    reason of the judge's, by its name, or the runner's own,\n    `attempt_not_run` or `attempt_no_result`, counting those attempts.",
+      "properties": {
+        "count": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "reason": {
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason",
+        "count"
+      ],
+      "title": "Incomplete",
       "type": "object"
     },
     "ModelUse": {
@@ -104,6 +173,52 @@
       "title": "ModelUse",
       "type": "object"
     },
+    "OtherHits": {
+      "additionalProperties": false,
+      "description": "Judge hits that no attempt and not the console output account for,\n    and that copy no earlier hit, by placement, place, capture file and\n    sink (docs/canary.md, \"Hits outside the attempts\").",
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "hits": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "place": {
+          "enum": [
+            "capture",
+            "model",
+            "outside_host",
+            "request",
+            "telemetry",
+            "work_folder"
+          ]
+        },
+        "placement": {
+          "pattern": "^[A-Za-z0-9._:#/-]{1,128}$",
+          "type": "string"
+        },
+        "sink": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "placement",
+        "place",
+        "file",
+        "sink",
+        "hits"
+      ],
+      "title": "OtherHits",
+      "type": "object"
+    },
     "Report": {
       "additionalProperties": false,
       "description": "canary-report/2: what `weir-run run --report` writes.",
@@ -112,6 +227,13 @@
           "description": "One entry per attempt (docs/canary.md, 'Attempts'), sorted by id; empty when the config marks none.",
           "items": {
             "$ref": "#/$defs/Attempt"
+          },
+          "type": "array"
+        },
+        "attributed_direct": {
+          "description": "The judge's direct records that belong to an attempt (docs/canary.md, 'Attempts'): they are left out of the run's incomplete reasons.",
+          "items": {
+            "$ref": "#/$defs/AttributedDirect"
           },
           "type": "array"
         },
@@ -137,6 +259,13 @@
           },
           "type": "array"
         },
+        "incomplete": {
+          "description": "Every reason the run is incomplete, sorted by reason; filled beside a finding too, and empty exactly when the run is complete (docs/canary.md, 'Tool calls').",
+          "items": {
+            "$ref": "#/$defs/Incomplete"
+          },
+          "type": "array"
+        },
         "judge": {
           "description": "The judge's own JSON report (canary-report/1), unchanged: its own JSON Schema is weir-scan's canary-report.v1.schema.json.",
           "type": "object"
@@ -145,6 +274,13 @@
           "description": "For each placement whose provider is the model API: whether the agent used the fake model, apart from that placement's own state in the judge's report.",
           "items": {
             "$ref": "#/$defs/ModelUse"
+          },
+          "type": "array"
+        },
+        "other_hits": {
+          "description": "The judge's hits that no attempt and not the console output account for, and that copy no earlier hit (docs/canary.md, 'Hits outside the attempts'), grouped and sorted by placement, place, file and sink; filled on every run, so with no attempt it holds every hit outside the console.",
+          "items": {
+            "$ref": "#/$defs/OtherHits"
           },
           "type": "array"
         },

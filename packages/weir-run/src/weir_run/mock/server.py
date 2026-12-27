@@ -106,6 +106,8 @@ class Mock:
         ledger: Ledger,
         capture: Capture,
         source: ByteSource,
+        *,
+        isolated: bool,
     ) -> None:
         self.spec = spec
         self.ledger = ledger
@@ -122,6 +124,7 @@ class Mock:
             capture.keep,
             self.attempts,
             capture.request_line,
+            isolated=isolated,
         )
         # The placements of the model API whose key went in a credential
         # field of a request the model API answered.

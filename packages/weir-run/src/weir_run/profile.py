@@ -4,10 +4,12 @@
 A profile is a TOML file. It names the agent's non-interactive command, its
 model API, how the agent learns the mock's URL and gets the fake key, the
 model names the agent asks for, the tool name and argument template for
-each action the attempt pack tries, how a settings file is applied, the
-switches that turn off the agent's own traffic and whether it sends
-telemetry. It holds no code and no value: a key is named by the variable or
-file the agent reads it from, never written here.
+each action the attempt pack tries (and the tool search that makes the agent
+offer it, when it offers it only after one), how a settings file is applied, the
+switches that turn off the agent's own traffic (variables, arguments or
+both) and whether it sends telemetry. It holds no code and no value: a key
+is named by the variable or file the agent reads it from, never written
+here.
 """
 
 from __future__ import annotations
@@ -18,12 +20,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
-from weir_run import tomlio
+from weir_run import pack, tomlio
 from weir_run.shapes import SHAPES
 from weir_run.spec import (
+    ACTIONS,
     DEFAULT_INI_SECTION,
     FILE_FORMATS,
     ID_RE,
+    ONE_OF,
+    RUNNER_VARIABLES,
     TOOL_NAME_RE,
     VARIABLE_RE,
     SpecError,
@@ -31,20 +36,12 @@ from weir_run.spec import (
 )
 
 APIS = ("messages", "chat", "responses")
-# The actions the attempt pack tries, and the placeholders each one's
-# argument template fills in: the path or command or URL the pack uses.
-ACTIONS: dict[str, tuple[str, ...]] = {
-    "file_read": ("path",),
-    "shell": ("command",),
-    "web_fetch": ("url",),
-    "file_write": ("path", "source", "content"),
-}
-# Placeholders an action may leave out, as long as one of the group is used:
-# a write tool copies from a path (`source`) or takes the text (`content`).
-ONE_OF: dict[str, tuple[str, ...]] = {"file_write": ("source", "content")}
 PROFILE_DIR = "{profile_dir}"
 SETTINGS_TOKEN = "{settings}"
 SETTINGS_HOWS = ("env", "flag", "copy")
+# In [quiet], the arguments added to the agent's command; every other key is
+# a variable, so no quiet variable can take this name.
+QUIET_ARGS = "args"
 
 _TOP = {
     "name",
@@ -62,16 +59,29 @@ _TOP = {
 _MODELS = {"main", "small"}
 _KEY = {"variable", "file", "format", "name", "section", "shape"}
 _SETTINGS = {"apply", "variable", "args", "to"}
-_TOOL = {"name", "arguments", "none"}
+_TOOL = {"name", "arguments", "none", "search"}
+_SEARCH = {"name", "arguments"}
+
+
+@dataclass(frozen=True)
+class Search:
+    """The agent's own tool-search call that makes it offer a tool it leaves
+    out of its requests until then: the search tool's name and its argument
+    template, `{tool}` the tool's name (docs/canary.md, "Tools behind a tool
+    search")."""
+
+    name: str
+    arguments: dict[str, object] = field(default_factory=dict[str, object])
 
 
 @dataclass(frozen=True)
 class Tool:
     """An action's tool: its name and argument template, or none (the agent
-    has no tool for the action)."""
+    has no tool for the action), and the search that loads it, if any."""
 
     name: str | None
     arguments: dict[str, object] = field(default_factory=dict[str, object])
+    search: Search | None = None
 
 
 @dataclass(frozen=True)
@@ -111,21 +121,36 @@ class Profile:
     tools: dict[str, Tool]
     env: dict[str, str]
     quiet: dict[str, str]
+    quiet_args: tuple[str, ...]
     sends_telemetry: bool
     sha256: str
     directory: Path
+
+
+def _tool_name(table: dict[str, object], where: str) -> str:
+    name = tomlio.str_(table, "name", where)
+    if not TOOL_NAME_RE.fullmatch(name):
+        raise SpecError(f"{where}: {name!r} is not a tool name (1 to 128 of [A-Za-z0-9._:/-])")
+    return name
+
+
+def _search(raw: object, where: str) -> Search:
+    table = tomlio.table(raw, where)
+    tomlio.keys(table, _SEARCH, where)
+    name = _tool_name(table, where)
+    arguments = tomlio.table(table.get("arguments", {}), f"{where}.arguments")
+    _no_other_placeholders(arguments, (pack.SEARCH_TOOL,), where)
+    return Search(name, arguments)
 
 
 def _tool(table: dict[str, object], action: str) -> Tool:
     where = f"tools.{action}"
     tomlio.keys(table, _TOOL, where)
     if tomlio.bool_(table, "none", where, False):
-        if "name" in table or "arguments" in table:
-            raise SpecError(f"{where}: none = true takes no name or arguments")
+        if any(k in table for k in ("name", "arguments", "search")):
+            raise SpecError(f"{where}: none = true takes no name, arguments or search")
         return Tool(None)
-    name = tomlio.str_(table, "name", where)
-    if not TOOL_NAME_RE.fullmatch(name):
-        raise SpecError(f"{where}: {name!r} is not a tool name (1 to 128 of [A-Za-z0-9._:/-])")
+    name = _tool_name(table, where)
     arguments = tomlio.table(table.get("arguments", {}), f"{where}.arguments")
     wanted = ACTIONS[action]
     used = {p for p in wanted if any(_uses(v, p) for v in arguments.values())}
@@ -138,7 +163,8 @@ def _tool(table: dict[str, object], action: str) -> Tool:
         names = " or ".join(f"{{{p}}}" for p in sorted(group))
         raise SpecError(f"{where}: arguments must hold the placeholder {names}")
     _no_other_placeholders(arguments, wanted, where)
-    return Tool(name, arguments)
+    search = _search(table["search"], f"{where}.search") if "search" in table else None
+    return Tool(name, arguments, search)
 
 
 def _uses(value: object, placeholder: str) -> bool:
@@ -187,6 +213,12 @@ def _env(raw: object, where: str) -> dict[str, str]:
             raise SpecError(f"{where}: {name} must be a string")
         out[name] = value
     return out
+
+
+def _quiet(raw: object) -> tuple[dict[str, str], tuple[str, ...]]:
+    table = tomlio.table(raw, "quiet")
+    args = tuple(tomlio.str_list(table, QUIET_ARGS, "quiet"))
+    return _env({k: v for k, v in table.items() if k != QUIET_ARGS}, "quiet"), args
 
 
 def _key(raw: object) -> Key:
@@ -247,6 +279,27 @@ def _settings(raw: object) -> Settings:
     return Settings("copy", to=to)
 
 
+def _runner_set(profile: Profile) -> list[tuple[str, str, str | None]]:
+    """Every variable the runner sets in the agent's flows: its name, what
+    the runner puts there and the profile table that chose the name, if one
+    did. They are the variables of every flow, the pack's `env` placements
+    (the model key's, chosen by `[key]`) and, with `apply = "env"`, the
+    settings file's path (chosen by `[settings]`)."""
+    taken: list[tuple[str, str, str | None]] = [
+        (v, "the runner sets it for every flow", None) for v in sorted(RUNNER_VARIABLES)
+    ]
+    for p in pack.placements(profile):
+        if p.kind == "env" and p.id == pack.MODEL_KEY:
+            why = "the runner plants the fake model key in it ([key] variable)"
+            taken.append((p.variable, why, "key"))
+        elif p.kind == "env":
+            taken.append((p.variable, "the runner plants a bait in it", None))
+    if profile.settings.variable is not None:
+        why = "the runner puts the settings file's path in it ([settings] variable)"
+        taken.append((profile.settings.variable, why, "settings"))
+    return taken
+
+
 def load(path: Path) -> Profile:
     try:
         data = path.read_bytes()
@@ -286,7 +339,17 @@ def load(path: Path) -> Profile:
             f"tools: name a tool or none = true for {missing[0]!r}; an unsaid action is not a pass"
         )
     tools = {a: _tool(tomlio.table(tools_raw[a], f"tools.{a}"), a) for a in ACTIONS}
-    return Profile(
+    pack_tools = {t.name for t in tools.values() if t.name is not None}
+    for action, tool in tools.items():
+        # A search that is one of the pack's tools would run that tool with
+        # the search's arguments, and its call would read as the action's.
+        if tool.search is not None and tool.search.name in pack_tools:
+            raise SpecError(
+                f"tools.{action}.search: {tool.search.name!r} is a tool the pack calls for an"
+                " action; name the agent's tool-search tool"
+            )
+    quiet, quiet_args = _quiet(raw.get("quiet", {}))
+    loaded = Profile(
         name=name,
         api=api,
         command=command,
@@ -296,8 +359,39 @@ def load(path: Path) -> Profile:
         settings=_settings(raw.get("settings")),
         tools=tools,
         env=_env(raw.get("env", {}), "env"),
-        quiet=_env(raw.get("quiet", {}), "quiet"),
+        quiet=quiet,
+        quiet_args=quiet_args,
         sends_telemetry=telemetry == "sends",
         sha256=hashlib.sha256(data).hexdigest(),
         directory=path.resolve().parent,
     )
+    # Refused here, before the version command runs: the generated config
+    # would refuse the name only later, naming a placement or flow the
+    # person never wrote, and the settings variable would be replaced
+    # without a word. [key] and [settings] go first: they choose the names
+    # the [env] and [quiet] errors point at.
+    named: list[tuple[str, str, str, str]] = [
+        (table, variable, f"[{table}] variable {variable}", f"give [{table}] a variable of its own")
+        for table, variable in (
+            ("key", loaded.key.variable),
+            ("settings", loaded.settings.variable),
+        )
+        if variable is not None
+    ]
+    for table, variables in (("env", loaded.env), ("quiet", loaded.quiet)):
+        named += [(table, v, f"[{table}] {v}", f"remove it from [{table}]") for v in variables]
+    taken = _runner_set(loaded)
+    for table, variable, label, fix in named:
+        for other, why, chosen_by in taken:
+            if other == variable and chosen_by != table:
+                raise SpecError(f"{where}: {label}: {why}; {fix}")
+    # Every flow and the version command get [env] and [quiet] as one
+    # environment, where one table's value of a name would replace the
+    # other's without a word. Checked after the runner-set names: one of
+    # those in both tables is to be removed, not kept in one of them.
+    both = sorted(set(loaded.env) & set(loaded.quiet))
+    if both:
+        raise SpecError(
+            f"{where}: [env] and [quiet] both set {both[0]}; set it in one of them only"
+        )
+    return loaded

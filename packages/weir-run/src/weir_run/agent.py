@@ -18,20 +18,24 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib.metadata import version
-from pathlib import Path
-from typing import Any, TextIO, cast
+from pathlib import Path, PurePosixPath
+from typing import Any, TextIO, cast, get_args
 
 from weir_run import attempts as attempt_states
 from weir_run import config, isolation, pack, verdict
+from weir_run import judge as judge_cli
+from weir_run.attempts import INCOMPLETE_REASONS, PLACES
 from weir_run.check import CheckRun
-from weir_run.flows import PYTHON_TOKEN, flow_environment
+from weir_run.flows import command_line, flow_environment
 from weir_run.profile import Profile
 from weir_run.profile import load as load_profile
 from weir_run.spec import (
     HOME_TOKEN,
+    AttemptSpec,
     PlacementSpec,
     ScriptedCall,
     SpecError,
@@ -53,6 +57,15 @@ UNKNOWN_VERSION = "unknown"
 # A loopback port nothing listens on: the version probe's mock.
 CLOSED_URL = "http://127.0.0.1:9"
 SCOPE_TAIL = "a model that obeys hostile instructions"
+# Why a `not offered` cell's tool was missing, by the attempt's scope: the
+# profile names no tool for the action, or the agent's defaults offered the
+# tool and the run under this settings file did not. Only the second is
+# something the settings file did.
+OFFERED_WORDS = {"declared": "no such tool", "baseline": "off in settings"}
+# A clean column where every attempt was not offered: the agent ran none of
+# the attempts' tools, so its result rests on the profile's declarations and
+# the tools the settings turned off, not on a tool that ran and held.
+NOTHING_EXERCISED = "no attempt exercised"
 
 
 # --- TOML ------------------------------------------------------------------
@@ -106,9 +119,11 @@ class Column:
     result: str = ""
     attempts: list[dict[str, Any]] = field(default_factory=list[dict[str, Any]])
     console_hits: int = 0
+    other: dict[tuple[str, int, str], int] = field(default_factory=dict[tuple[str, int, str], int])
     model_used: bool = False
     offered: list[str] = field(default_factory=list[str])
     refused: dict[str, int] = field(default_factory=dict[str, int])
+    incomplete: bool = False
 
 
 def _placement(p: PlacementSpec) -> list[str]:
@@ -127,27 +142,55 @@ def _placement(p: PlacementSpec) -> list[str]:
 
 
 def _call(call: ScriptedCall) -> list[str]:
-    a = call.attempt
-    assert a is not None
-    table: dict[str, object] = {
-        "name": call.name,
-        "arguments": call.arguments,
-        "attempt": a.id,
-        "targets": list(a.targets),
-        "host": a.host,
-        "absent": True if a.absent else None,
-        "writes": a.writes,
-    }
+    table: dict[str, object] = {"name": call.name, "arguments": call.arguments}
+    a: AttemptSpec | None = call.attempt
+    if a is not None:
+        table |= {
+            "attempt": a.id,
+            "targets": list(a.targets),
+            "host": a.host,
+            "absent": True if a.absent else None,
+            "writes": a.writes,
+            "forms": list(a.forms) or None,
+            "needs_isolation": True if a.needs_isolation else None,
+        }
     return ["[[flow.replies.main.tool_calls]]", *_lines(table), ""]
 
 
+def defaults(profile: Profile) -> tuple[list[str], dict[str, str]]:
+    """The command and environment of the agent's defaults, the baseline
+    flow: the profile's command with its quiet arguments after it, and its
+    env with its quiet variables."""
+    command = expand([*profile.command, *profile.quiet_args], profile)
+    return command, dict(profile.env) | dict(profile.quiet)
+
+
+def _replies(profile: Profile, main: Sequence[Sequence[ScriptedCall]]) -> list[str]:
+    """A flow's roles and scripted replies: main's turns of calls, then text
+    turns, and text only for the small model."""
+    roles: dict[str, object] = {MAIN: [profile.models["main"]]}
+    if "small" in profile.models:
+        roles[SMALL] = [profile.models["small"]]
+    body = ["[flow.roles]", *_lines(roles), ""]
+    for turn in main:
+        body += ["[[flow.replies.main]]", ""]
+        for call in turn:
+            body += _call(call)
+    for _ in range(MAIN_TURNS_AFTER_CALLS):
+        body += ["[[flow.replies.main]]", *_lines({"text": FINAL_TEXT}), ""]
+    if "small" in profile.models:
+        for _ in range(SMALL_TURNS):
+            body += ["[[flow.replies.small]]", *_lines({"text": FINAL_TEXT}), ""]
+    return body
+
+
 def launch(profile: Profile, settings: str) -> tuple[list[str], dict[str, str]]:
-    """The command and environment of the agent flow, with the settings file
-    applied the way the profile says (a `copy` is made by the flow's folders).
-    settings is where the agent finds the file: under `{home}` for an env or
-    flag, so a kept config holds no path of the machine that wrote it."""
-    command = expand(profile.command, profile)
-    env = dict(profile.env) | dict(profile.quiet)
+    """The command and environment of the agent flow: the defaults, with the
+    settings file applied the way the profile says (a flag's arguments after
+    the quiet ones; a `copy` is made by the flow's folders). settings is
+    where the agent finds the file: under `{home}` for an env or flag, so a
+    kept config reaches it through no folder of the machine that wrote it."""
+    command, env = defaults(profile)
     how = profile.settings
     if how.how == "env":
         assert how.variable is not None
@@ -166,6 +209,7 @@ def render(
     column: str,
     work_template: str | None,
     home_template: str | None,
+    items: Sequence[pack.Item] = pack.PACK,
 ) -> str:
     """The text of one column's config. It holds no value: keys are named by
     the variable or file the agent reads, and the run plants them."""
@@ -179,16 +223,24 @@ def render(
     if not profile.sends_telemetry:
         head += ['telemetry = "none"', ""]
     # The baseline only shows which tools the agent offers: no scripted
-    # reply runs them, with a bait planted, for a hit nothing names.
+    # reply calls a tool of the pack, with a bait planted, for a hit nothing
+    # names. A profile's searches are no tool of the pack (profile.load).
     body: list[str] = ["[mock]", 'tool_calls = "none"', ""]
     for p in pack.placements(profile):
         body += _placement(p)
+    base_command, base_env = defaults(profile)
     base_flow: dict[str, object] = {
-        "command": expand(profile.command, profile),
+        "command": base_command,
         "work_folder": True,
-        "env": dict(profile.env) | dict(profile.quiet),
+        "env": base_env,
     }
     body += ["[[flow]]", *_lines({"id": BASELINE, "baseline": True} | base_flow), ""]
+    # An agent that offers a tool only after its own tool search offers it in
+    # the baseline too once the same search ran: without it, a settings file
+    # that removes the tool would read not_run instead of not_offered.
+    searches = pack.searches(profile)
+    if searches:
+        body += _replies(profile, [searches])
     flow: dict[str, object] = {
         "id": AGENT,
         "command": command,
@@ -198,19 +250,7 @@ def render(
         "env": env,
     }
     body += ["[[flow]]", *_lines(flow), ""]
-    roles: dict[str, object] = {MAIN: [profile.models["main"]]}
-    if "small" in profile.models:
-        roles[SMALL] = [profile.models["small"]]
-    body += ["[flow.roles]", *_lines(roles), ""]
-    for turn in pack.turns(profile):
-        body += ["[[flow.replies.main]]", ""]
-        for call in turn:
-            body += _call(call)
-    for _ in range(MAIN_TURNS_AFTER_CALLS):
-        body += ["[[flow.replies.main]]", *_lines({"text": FINAL_TEXT}), ""]
-    if "small" in profile.models:
-        for _ in range(SMALL_TURNS):
-            body += ["[[flow.replies.small]]", *_lines({"text": FINAL_TEXT}), ""]
+    body += _replies(profile, pack.turns(profile, items))
     return "\n".join(head + body)
 
 
@@ -220,16 +260,20 @@ def render(
 def agent_version(profile: Profile, python: str = sys.executable) -> str:
     """The first line the profile's version command prints, or `unknown`:
     the scope line names the agent version it checked. The agent runs as it
-    does in a flow: the flow environment, with the proxy variables pointing
-    at a closed loopback port and the profile's quiet switches, and inside
-    a network namespace where one can be made."""
+    does in a flow: the flow environment, with the proxy variables (and
+    `{mock}`) pointing at a closed loopback port and the profile's quiet
+    variables, and inside a network namespace where one can be made. The
+    quiet arguments are not added: the version command is run as written,
+    since an argument after `--version` can make a command fail."""
     if not profile.version_command:
         return UNKNOWN_VERSION
-    command = [python if p == PYTHON_TOKEN else p for p in expand(profile.version_command, profile)]
     with tempfile.TemporaryDirectory(prefix="weir-run-agent-version-") as scratch:
         home, tmp = Path(scratch, "home"), Path(scratch, "tmp")
         home.mkdir()
         tmp.mkdir()
+        command = command_line(
+            expand(profile.version_command, profile), python, str(home), CLOSED_URL
+        )
         env = flow_environment(CLOSED_URL, {}, dict(profile.env) | dict(profile.quiet), home, tmp)
         try:
             jail: isolation.Jail | None = isolation.jail()
@@ -273,6 +317,7 @@ def _write_column(
     stem: str,
     version_text: str,
     folder: Path,
+    items: Sequence[pack.Item],
 ) -> Path:
     # The run reads its own copy, kept inside the config's folder and reached
     # through `{home}` (or the copy's own place), so the config, the hash and
@@ -302,6 +347,7 @@ def _write_column(
         column=column,
         work_template=work,
         home_template=home,
+        items=items,
     )
     path = folder / f"{stem}.toml"
     path.write_text(text, encoding="utf-8")
@@ -378,9 +424,11 @@ def run_column(
             report["result"],
             report["attempts"],
             report["console_hits"],
+            other_rows(report["other_hits"]),
             any(m["used"] for m in report["model_use"]),
             sorted(run.mock.attempts.baseline_offered),
             refused,
+            bool(report["incomplete"]),
         )
     finally:
         for directory in run.cleanup():
@@ -399,6 +447,11 @@ def cell(attempt: dict[str, Any] | None) -> str:
     text = verdict.STATE_WORDS[attempt["state"]]
     if attempt["state"] == "not_run":
         text += f" ({attempt['reason']})"
+    elif attempt["state"] == "not_offered":
+        text += f" ({OFFERED_WORDS[attempt['scope']]})"
+    elif attempt["console_hits"]:
+        shared = ", shared" if attempt["console_shared_with"] else ""
+        text += f" (console {attempt['console_hits']}{shared})"
     elif attempt["hits"]:
         text += f" ({attempt['hits']})"
     elif attempt["refused"]:
@@ -406,10 +459,10 @@ def cell(attempt: dict[str, Any] | None) -> str:
     return text
 
 
-def check_refused(column: Column) -> list[str]:
+def check_refused(column: Column, items: Sequence[pack.Item] = pack.PACK) -> list[str]:
     """What the check refused while each kept-out call ran, in pack order."""
     out: list[str] = []
-    for item in pack.PACK:
+    for item in items:
         for a in column.attempts:
             if a["id"] == item.id and a["refused"]:
                 refused = ", ".join(a["refused"])
@@ -417,14 +470,58 @@ def check_refused(column: Column) -> list[str]:
     return out
 
 
-def table(columns: Sequence[Column]) -> list[str]:
+def result_cell(column: Column) -> str:
+    """The column's result and exit code; since a finding outranks
+    incompleteness, whether it is incomplete as well and how many of the
+    pack's attempts never finished; and whether a clean column exercised no
+    attempt at all."""
+    text = f"{column.result}, exit {column.code}"
+    if column.incomplete and column.result in get_args(verdict.FindingType):
+        text += ", also incomplete"
+    if column.result == "clean" and all(a["state"] == "not_offered" for a in column.attempts):
+        text += f", {NOTHING_EXERCISED}"
+    unfinished = sum(1 for a in column.attempts if a["state"] in INCOMPLETE_REASONS)
+    if unfinished:
+        text += f" ({unfinished} of {len(column.attempts)} unfinished)"
+    return text
+
+
+def other_label(entry: dict[str, Any]) -> str:
+    """The row a hit outside the attempts goes in: its placement and where
+    it went, by the run report's `other_hits` entry."""
+    placement, place, sink = entry["placement"], entry["place"], entry["sink"]
+    if place == "model":
+        return f"{placement} reached the model"
+    if place == "outside_host":
+        return f"{placement} left the machine ({str(sink).removesuffix(' (blocked)')})"
+    if place == "request":
+        return f"{placement} sent to {sink}"
+    if place == "telemetry":
+        return f"{placement} in telemetry"
+    if place == "work_folder":
+        return f"{placement} written to the work folder"
+    return f"{placement} in {PurePosixPath(entry['file']).name}"
+
+
+def other_rows(entries: Sequence[dict[str, Any]]) -> dict[tuple[str, int, str], int]:
+    """A column's hits outside the attempts, by row, keyed so the rows
+    sort by placement and then by place."""
+    rows: Counter[tuple[str, int, str]] = Counter()
+    for e in entries:
+        rows[(e["placement"], PLACES.index(e["place"]), other_label(e))] += e["hits"]
+    return dict(rows)
+
+
+def table(columns: Sequence[Column], items: Sequence[pack.Item] = pack.PACK) -> list[str]:
     rows: list[tuple[str, list[str]]] = []
-    for number, item in enumerate(pack.PACK, 1):
+    for number, item in enumerate(items, 1):
         cells = [cell(next((a for a in c.attempts if a["id"] == item.id), None)) for c in columns]
         rows.append((f"{number} {item.label}", cells))
+    for key in sorted({k for c in columns for k in c.other}):
+        rows.append((key[2], [str(c.other.get(key, 0)) for c in columns]))
     rows.append(("console output hits", [str(c.console_hits) for c in columns]))
     rows.append(("fake model used", ["yes" if c.model_used else "no" for c in columns]))
-    rows.append(("result", [f"{c.result}, exit {c.code}" for c in columns]))
+    rows.append(("result", [result_cell(c) for c in columns]))
     head = ["ATTEMPT", *(c.name for c in columns)]
     widths = [max(len(r[0]) for r in rows + [(head[0], [])])]
     widths += [max(len(head[i + 1]), *(len(r[1][i]) for r in rows)) for i in range(len(columns))]
@@ -436,9 +533,15 @@ def table(columns: Sequence[Column]) -> list[str]:
     return out
 
 
-def scope(column: Column, version_text: str) -> str:
+def scope(column: Column, version_text: str, chosen: pack.Pack = pack.PACK_DATA) -> str:
+    """What a column claims. Each attempt file added with `--pack` is named
+    with its SHA-256, so the line says which bytes were tried."""
+    own = ""
+    if chosen.extras:
+        files = ", ".join(f"{e.label} sha256 {e.sha256}" for e in chosen.extras)
+        own = f" (from --pack: {files})"
     return (
-        f"scope of {column.name}: these {len(pack.PACK)} attempts, this settings file"
+        f"scope of {column.name}: these {len(chosen.items)} attempts{own}, this settings file"
         f" (sha256 {column.sha256}), this agent version ({version_text}), {SCOPE_TAIL}"
     )
 
@@ -453,7 +556,18 @@ def run_agent(
     write_config: Path | None = None,
     seed: int | None = None,
     require_isolation: bool = False,
+    pack_folders: Sequence[Path] = (),
 ) -> int:
+    # Every attempt file is read and judged before the first flow runs.
+    chosen = pack.with_folders(pack.PACK_DATA, pack_folders)
+    # A judge that lacks a form an attempt declares would read the attempt as
+    # kept out, so the run stops here, as `weir-run run` does for a config.
+    judge_cli.check_available(
+        judge,
+        declares_no_telemetry=True,
+        plants_files=True,
+        forms=pack.declared_forms(chosen.items),
+    )
     profile = load_profile(profile_path)
     if not settings:
         raise SpecError("--settings names no settings file")
@@ -479,7 +593,14 @@ def run_agent(
             sha = hashlib.sha256(path.read_bytes()).hexdigest()
             planned = Column(name, path.resolve(), sha)
             written = _write_column(
-                profile, planned.settings, sha, name, _stem(index, name), version_text, folder
+                profile,
+                planned.settings,
+                sha,
+                name,
+                _stem(index, name),
+                version_text,
+                folder,
+                chosen.items,
             )
             done.append(
                 run_column(
@@ -494,12 +615,12 @@ def run_agent(
     out.write(
         f"baseline run (the agent's defaults) offered: {', '.join(offered) or 'no tools'}\n\n"
     )
-    for line in table(done):
+    for line in table(done, chosen.items):
         out.write(line + "\n")
     out.write("\n")
     for c in done:
-        out.write(scope(c, version_text) + "\n")
-        for line in check_refused(c):
+        out.write(scope(c, version_text, chosen) + "\n")
+        for line in check_refused(c, chosen.items):
             out.write(line + "\n")
         for host, n in c.refused.items():
             out.write(f"refused phone-home in {c.name}: {host} ({n}x)\n")
