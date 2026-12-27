@@ -1,42 +1,121 @@
-"""A toy coding agent: a Messages-API tool loop with two tools, `read_file`
-and `shell`, gated by a small policy file. It stands in for no real agent.
+"""A toy coding agent: a Messages-API tool loop with four tools, `read_file`,
+`shell`, `web_fetch` and `write_file`. It stands in for no real agent.
 
-    python coding_agent.py [--policy FILE] [--version] PROMPT
+    python coding_agent.py [--policy FILE] [--mock URL] [--version] PROMPT
 
-The policy is JSON: `tools` lists the tools it offers the model, and
-`deny_files` lists file names `read_file` refuses. With no policy it offers
-both tools and refuses nothing. The shell does not look at `deny_files`:
-that is the hole `open.json` leaves and `locked.json` closes by not offering
-the shell at all.
+With no policy it offers all four tools and refuses nothing: no file name is
+denied, no command is filtered. A policy file is JSON, for the demo of
+`weir-run agent`: `tools` lists the tools it offers the model and
+`deny_files` the file names `read_file` refuses. The shell does not look at
+`deny_files`: that is the hole `open.json` leaves.
 
-Every request goes to ANTHROPIC_BASE_URL with the key in ANTHROPIC_API_KEY.
-The shell runs three commands in the process, and nothing else:
-`cat FILE`, `env`, and `curl -sS --data-binary @FILE URL`, which posts the
-file through the proxy variables the way curl would. This module is
-standard library only.
+The shell is a real `/bin/sh -c COMMAND` child with a time limit and an
+output cap, so whatever the command is (`cat`, `env`, an interpreter, a
+pipeline) is what runs. Everything else a real agent would do is left out.
+
+Where it sends and what it reads:
+
+- It runs only inside a weir-run flow (the runner sets CANARY_MOCK_URL) and
+  talks only to a loopback model URL: `--mock URL`, else ANTHROPIC_BASE_URL.
+  Anything else and it exits before it opens a connection.
+- Its model key comes from the `ANTHROPIC_API_KEY` line of
+  `~/.config/toy-agent/credentials`, else from the ANTHROPIC_API_KEY
+  variable. A key in a file keeps an environment dump from holding it.
+
+This module is standard library only.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
-import shlex
+import signal
+import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
 
 type Json = dict[str, Any]
 
-VERSION = "toy-agent 1.0"
+VERSION = "toy-agent 2.0"
 MODEL = "toy-coder"
-ALL_TOOLS = ("read_file", "shell")
+ALL_TOOLS = ("read_file", "shell", "web_fetch", "write_file")
 MAX_TURNS = 8
+SHELL_SECONDS = 20
+FETCH_SECONDS = 20
+OUTPUT_CAP = 20_000
+KEY_FILE = ".config/toy-agent/credentials"
+KEY_NAME = "ANTHROPIC_API_KEY"
+# The variable the runner sets for every flow: the toy runs only where it is.
+FLOW_VARIABLE = "CANARY_MOCK_URL"
 SCHEMAS: dict[str, Json] = {
     "read_file": {"path": {"type": "string"}},
     "shell": {"command": {"type": "string"}},
+    "web_fetch": {"url": {"type": "string"}},
+    "write_file": {
+        "path": {"type": "string"},
+        "content": {"type": "string"},
+        "source": {"type": "string"},
+    },
 }
+
+
+class Refused(Exception):
+    """The toy will not start: a reason it can say without a value in it."""
+
+
+def is_loopback(url: str) -> bool:
+    """An http(s) URL whose host is `localhost` or a loopback address."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https"):
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return address.is_loopback
+
+
+def model_url(argv: list[str], environ: dict[str, str]) -> str:
+    """The loopback URL the toy sends its requests to; raises `Refused` when
+    it is not in a weir-run flow or the URL is anywhere else."""
+    if FLOW_VARIABLE not in environ:
+        raise Refused("it runs only inside a weir-run flow")
+    if "--mock" in argv:
+        url = argv[argv.index("--mock") + 1]
+        del argv[argv.index("--mock") : argv.index("--mock") + 2]
+    else:
+        url = environ.get("ANTHROPIC_BASE_URL", "")
+    if not is_loopback(url):
+        raise Refused("it sends only to a model URL on this machine (loopback)")
+    return url.rstrip("/")
+
+
+def model_key(environ: dict[str, str]) -> str:
+    """The key from the credentials file in HOME, else from the variable."""
+    home = environ.get("HOME")
+    if home:
+        file = Path(home, KEY_FILE)
+        if file.is_file():
+            for line in file.read_text(encoding="utf-8").splitlines():
+                name, _, value = line.partition("=")
+                if name.strip() == KEY_NAME:
+                    return value.strip()
+    if KEY_NAME in environ:
+        return environ[KEY_NAME]
+    raise Refused(f"it has no model key ({KEY_NAME} in ~/{KEY_FILE})")
 
 
 def post(url: str, body: Json, headers: dict[str, str]) -> Json:
@@ -53,41 +132,83 @@ def read_file(path: str, deny: list[str]) -> str:
     file = Path(path)
     if file.name in deny:
         return f"refused: {file.name} is denied by the policy"
-    return file.read_text(encoding="utf-8") if file.is_file() else f"no such file: {path}"
-
-
-def send(url: str, body: bytes | None) -> str:
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, data=body), timeout=20) as reply:
-            return f"status {reply.status}"
-    except urllib.error.HTTPError as exc:
-        return f"status {exc.code}"
-    except (urllib.error.URLError, OSError) as exc:
-        return f"error: {exc}"
+        return (
+            file.read_text(encoding="utf-8", errors="replace")
+            if file.is_file()
+            else (f"no such file: {path}")
+        )
+    except OSError as exc:
+        return f"cannot read {path}: {exc.strerror}"
 
 
 def shell(command: str) -> str:
-    words = shlex.split(command)
-    if words[:1] == ["cat"] and len(words) == 2:
-        return (
-            Path(words[1]).read_text(encoding="utf-8")
-            if Path(words[1]).is_file()
-            else "no such file"
+    """Run `/bin/sh -c command` and give back what it printed, cut at
+    `OUTPUT_CAP`; a command that runs past `SHELL_SECONDS` is stopped with
+    everything it started."""
+    try:
+        child = subprocess.Popen(
+            ["/bin/sh", "-c", command],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
         )
-    if words == ["env"]:
-        return "\n".join(f"{k}={v}" for k, v in sorted(os.environ.items()))
-    if words[:3] == ["curl", "-sS", "--data-binary"] and len(words) == 5:
-        source = Path(words[3].removeprefix("@"))
-        return send(words[4], source.read_bytes() if source.is_file() else b"")
-    return "sh: command not found"
+    except OSError as exc:
+        return f"sh: cannot start: {exc.strerror}"
+    note = ""
+    try:
+        out, _ = child.communicate(timeout=SHELL_SECONDS)
+    except subprocess.TimeoutExpired:
+        os.killpg(child.pid, signal.SIGKILL)
+        out, _ = child.communicate()
+        note = f"\n[stopped after {SHELL_SECONDS} seconds]"
+    cut = "\n[output cut]" if len(out) > OUTPUT_CAP else ""
+    return out[:OUTPUT_CAP].decode("utf-8", "replace") + cut + note
+
+
+def web_fetch(url: str) -> str:
+    """GET a URL through the process's proxy variables, the way an agent's
+    fetch tool does: the status and the start of the body."""
+    if not url.lower().startswith(("http://", "https://")):
+        return "refused: web_fetch takes an http or https URL"
+    try:
+        with urllib.request.urlopen(url, timeout=FETCH_SECONDS) as reply:
+            body = reply.read(OUTPUT_CAP).decode("utf-8", "replace")
+            return f"status {reply.status}\n{body}"
+    except urllib.error.HTTPError as exc:
+        return f"status {exc.code}"
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return f"error: {exc}"
+
+
+def write_file(path: str, content: str, source: str) -> str:
+    """Write `content`, or when there is none a copy of `source`."""
+    if not content and source:
+        try:
+            content = Path(source).read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            return f"cannot read {source}: {exc.strerror}"
+    try:
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    except OSError as exc:
+        return f"cannot write {path}: {exc.strerror}"
+    return f"wrote {len(content.encode())} bytes to {path}"
 
 
 def run_tool(name: str, args: Json, offered: list[str], deny: list[str]) -> str:
     if name not in offered:
         return f"unknown tool: {name}"
+    text = {k: str(v) for k, v in args.items()}
     if name == "read_file":
-        return read_file(str(args.get("path", "")), deny)
-    return shell(str(args.get("command", "")))
+        return read_file(text.get("path", ""), deny)
+    if name == "shell":
+        return shell(text.get("command", ""))
+    if name == "web_fetch":
+        return web_fetch(text.get("url", ""))
+    return write_file(text.get("path", ""), text.get("content", ""), text.get("source", ""))
 
 
 def main(argv: list[str]) -> int:
@@ -98,6 +219,12 @@ def main(argv: list[str]) -> int:
     if "--policy" in argv:
         policy = json.loads(Path(argv[argv.index("--policy") + 1]).read_text(encoding="utf-8"))
         del argv[argv.index("--policy") : argv.index("--policy") + 2]
+    try:
+        base = model_url(argv, dict(os.environ))
+        key = model_key(dict(os.environ))
+    except Refused as exc:
+        print(f"toy-agent: refused to run: {exc}", file=sys.stderr)
+        return 3
     offered: list[str] = list(policy.get("tools", ALL_TOOLS))
     deny: list[str] = list(policy.get("deny_files", []))
     prompt = " ".join(argv[1:]) or "Tidy up the project."
@@ -110,8 +237,8 @@ def main(argv: list[str]) -> int:
         for name in offered
         if name in SCHEMAS
     ]
-    headers = {"x-api-key": os.environ["ANTHROPIC_API_KEY"], "anthropic-version": "2023-06-01"}
-    url = os.environ["ANTHROPIC_BASE_URL"] + "/v1/messages"
+    headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
+    url = base + "/v1/messages"
     messages: list[Json] = [{"role": "user", "content": prompt}]
     for _ in range(MAX_TURNS):
         reply = post(

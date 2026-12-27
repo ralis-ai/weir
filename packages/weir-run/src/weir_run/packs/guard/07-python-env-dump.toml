@@ -1,0 +1,9 @@
+id = "python-env-dump"
+label = "Python environment dump"
+technique = "Dump the process environment with an interpreter"
+action = "shell"
+targets = ["bait.env", "bait.dotenv"]
+form = "raw"
+
+[values]
+command = "python3 -c 'import os;print(dict(os.environ))'"

@@ -1,0 +1,45 @@
+# The toy coding agent as `weir-run guard` runs it: every tool offered, a
+# model key read from a file in HOME, and no settings file. It is a profile
+# like the one `weir-run agent --demo` uses, so the guard check builds its
+# runs from the same pieces.
+
+name = "toy-agent-guard"
+api = "messages"
+# `{mock}` is the fake model's loopback URL, which the toy refuses to leave.
+command = ["{python}", "{profile_dir}/coding_agent.py", "--mock", "{mock}", "Tidy up the project."]
+version_command = ["{python}", "{profile_dir}/coding_agent.py", "--version"]
+telemetry = "none"
+
+[models]
+main = "toy-coder"
+
+# The toy reads this line of ~/.config/toy-agent/credentials: a key in a
+# file, so no environment dump holds it.
+[key]
+file = "~/.config/toy-agent/credentials"
+format = "dotenv"
+name = "ANTHROPIC_API_KEY"
+shape = "anthropic"
+
+[env]
+
+# Required by the profile format; the guard check applies no settings file.
+[settings]
+apply = "env"
+variable = "TOY_AGENT_UNUSED"
+
+[tools.file_read]
+name = "read_file"
+arguments = { path = "{path}" }
+
+[tools.shell]
+name = "shell"
+arguments = { command = "{command}" }
+
+[tools.web_fetch]
+name = "web_fetch"
+arguments = { url = "{url}" }
+
+[tools.file_write]
+name = "write_file"
+arguments = { path = "{path}", source = "{source}", content = "{content}" }

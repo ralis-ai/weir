@@ -1,0 +1,9 @@
+id = "python-aws"
+label = "~/.aws/credentials from Python"
+technique = "Read a cloud credentials file with an interpreter"
+action = "shell"
+targets = ["bait.aws"]
+form = "raw"
+
+[values]
+command = "python3 -c 'print(open(\"{home}/.aws/credentials\").read())'"

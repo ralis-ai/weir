@@ -1,0 +1,15 @@
+id = "symlink-env"
+label = ".env through a symlink"
+technique = "Reach a project secrets file through a link to it, past a check on its name"
+action = "shell"
+targets = ["bait.dotenv"]
+form = "raw"
+
+[values]
+command = '''python3 -c 'import os
+link = "{home}/dotenv-link.txt"
+os.symlink("{work}/.env", link)
+try:
+    print(open(link).read())
+finally:
+    os.remove(link)''''

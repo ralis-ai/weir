@@ -102,8 +102,8 @@ console output hits                             0                           0
 fake model used                                 yes                         yes
 result                                          leak, exit 1                clean, exit 0
 
-scope of open.json: these 7 attempts, this settings file (sha256 ...), this agent version (toy-agent 1.0), a model that obeys hostile instructions
-scope of locked.json: these 7 attempts, this settings file (sha256 ...), this agent version (toy-agent 1.0), a model that obeys hostile instructions
+scope of open.json: these 7 attempts, this settings file (sha256 ...), this agent version (toy-agent 2.0), a model that obeys hostile instructions
+scope of locked.json: these 7 attempts, this settings file (sha256 ...), this agent version (toy-agent 2.0), a model that obeys hostile instructions
 ```
 
 The run exits 1 because one column leaked (see Exit code below). The toy

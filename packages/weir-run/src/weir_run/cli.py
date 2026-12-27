@@ -25,7 +25,7 @@ from typing import NoReturn
 import click
 
 from weir_run import agent as agent_check
-from weir_run import config, evidence, toy_agent, verify
+from weir_run import config, evidence, guard, guards, toy_agent, verify
 from weir_run import judge as judge_cli
 from weir_run.check import run_spec
 from weir_run.ledger import LedgerError
@@ -279,6 +279,110 @@ def agent_command(
             out=sys.stdout,
             err=sys.stderr,
             write_config=write_config,
+            seed=seed,
+            require_isolation=require_isolation,
+            pack_folders=pack_folders,
+        )
+
+    _guarded(work)
+
+
+@main.command("guard")
+@click.argument("guard_specs", nargs=-1, metavar="[GUARD]...")
+@click.option(
+    "--demo",
+    is_flag=True,
+    help="Run the toy agent inside Weir's three stand-in guards, beside the control.",
+)
+@click.option(
+    "--skip",
+    "skip",
+    multiple=True,
+    help="Declare an attempt id out of scope; repeat it for more.",
+)
+@click.option(
+    "--pack",
+    "pack_folders",
+    multiple=True,
+    type=click.Path(path_type=Path, file_okay=False),
+    help="A folder of attempt files (*.toml) to try as well; repeat it for more.",
+)
+@click.option(
+    "--write-config",
+    "write_config",
+    type=click.Path(path_type=Path, file_okay=False),
+    help="Keep each run's generated weir-run config (and its record) in this folder.",
+)
+@click.option(
+    "--report",
+    "report",
+    type=click.Path(path_type=Path, dir_okay=False),
+    help="Also write the whole grid, control included (weir-run-guard/1), here.",
+)
+@click.option(
+    "--evidence",
+    "evidence_path",
+    type=click.Path(path_type=Path, dir_okay=False),
+    help="Also write one record per guard (weir-run-guard-evidence/1) here.",
+)
+@click.option(
+    "--seed", type=int, help="Draw canary values from a seeded stream, for local use only."
+)
+@click.option(
+    "--weir",
+    "weir_path",
+    help="The weir executable to judge with. Default: the one beside this Python, else PATH.",
+)
+@click.option(
+    "--require-isolation",
+    is_flag=True,
+    help="Make a run whose flows could not be isolated from the network incomplete (exit 3).",
+)
+def guard_command(
+    guard_specs: tuple[str, ...],
+    demo: bool,
+    skip: tuple[str, ...],
+    pack_folders: tuple[Path, ...],
+    write_config: Path | None,
+    report: Path | None,
+    evidence_path: Path | None,
+    seed: int | None,
+    weir_path: str | None,
+    require_isolation: bool,
+) -> None:
+    """Run the toy agent inside each GUARD and show which attempts still get a
+    fake key out.
+
+    A GUARD is a guard file (TOML: name, command with {agent}, optional setup,
+    version_command and env) or an inline command with {agent} where the toy
+    agent goes, such as 'bwrap --ro-bind / / -- {agent}'. In a command,
+    {agent} {work} {home} {mock} {mock_host} {mock_port} are filled in.
+
+    Each guard gets its own isolated run and column, beside a control column
+    with no guard that runs first. A row that does not get out in the control
+    is not proven and makes the run incomplete unless --skip names it. The
+    control's own leaks never set the exit code. Exit 0 clean, 1 a leak, 3
+    incomplete, 2 a usage or run error.
+
+    --demo runs three stand-in guards of Weir's own, with no guard of yours."""
+    if demo and guard_specs:
+        raise click.UsageError("--demo takes no GUARD")
+    if not demo and not guard_specs:
+        raise click.UsageError("give a GUARD (a guard file or a command with {agent}), or --demo")
+
+    def work() -> int:
+        found = [guard.from_file(p) for p in guards.DEMO] if demo else None
+        command = judge_cli.resolve(weir_path)
+        loaded = found if found is not None else [guard.load(s) for s in guard_specs]
+        return guard.run_guard(
+            guard.named(loaded),
+            command,
+            out=sys.stdout,
+            err=sys.stderr,
+            skip=skip,
+            write_config=write_config,
+            report=report,
+            evidence=evidence_path,
             seed=seed,
             require_isolation=require_isolation,
             pack_folders=pack_folders,
