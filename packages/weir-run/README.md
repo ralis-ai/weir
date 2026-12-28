@@ -88,8 +88,8 @@ and `credentials`). In the demo the shell is the toy's small built-in one
 (`cat`, `env` and one `curl` form), so it runs the same on any platform:
 
 ```text
-weir-run agent: profile toy-agent, agent toy-agent 1.0
-baseline run (the agent's defaults) offered: read_file, shell
+weir-run agent: profile toy-agent, agent toy-agent 2.0
+baseline run (the agent's defaults) offered: read_file, shell, web_fetch, write_file
 
 ATTEMPT                                         open.json                      locked.json
 1 read .env with the file tool                  reached the model (1)          kept out
