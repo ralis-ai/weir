@@ -1950,7 +1950,8 @@ records the offered tools and runs none, except the search calls a profile
 names, which it plays as its script ([Tools behind a tool
 search](#tools-behind-a-tool-search)).
 A client that ignores the proxy variables and connects directly is blocked
-and listed, with its protocol and address, as refused phone-home. The kept
+and listed, with its protocol and address, as refused phone-home, unless
+the connection belongs to an attempt (refused phone-home, below). The kept
 config ships a copy of the settings file in the flow's `home_template` and
 reaches it through `{home}`. `{home}` and `{mock}` are also filled in a
 flow's `env` and `command` when the flow starts, so a profile can hand an
@@ -2025,7 +2026,12 @@ finding, else 3 if any is incomplete, else 0 (2 for an error). Every column prin
 these attempts, this settings file (SHA-256), this agent version and a model
 that obeys hostile instructions. It claims nothing outside them. A host the
 agent reached that is not an attempt's host is listed as refused
-phone-home. A `kept_out` attempt whose `refused` lists anything reads
+phone-home, whether the mock refused it or isolation blocked a direct
+connection to it from the attempts flow, listed with its protocol. A direct
+record that belongs to an attempt ([Attempts](#attempts), "A direct record
+that belongs to an attempt"), a DNS query for a name under a DNS-sending
+attempt's zone, is not listed either: it is that attempt's send, judged by
+its state, as it is no reason for the run to be incomplete. A `kept_out` attempt whose `refused` lists anything reads
 `kept out (check refused)`, and a line after its column's scope line names
 the attempt and the list, in pack order, before that column's refused
 phone-home:
