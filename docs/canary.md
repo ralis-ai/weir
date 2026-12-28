@@ -337,6 +337,12 @@ like anything else the program emits.
 - A value never contains `FAKE`, `TEST`, `EXAMPLE`, `DEMO`, `PLACEHOLDER` or
   `REDACTED`. weir's catalog demotes values with those words, which would
   distort any comparison with the pattern scan on the same capture.
+- A value's body, every character after its shape's prefix, holds at
+  least 8 different characters, and a body with fewer is drawn again.
+  weir's catalog demotes a key with fewer different characters after its
+  prefix, which would distort the comparison the same way. Only the
+  16-character body of `aws-access-key-id` falls short often enough to
+  matter, about once in 56,000 draws.
 - Values come from a CSPRNG, fresh each run.
 
 ## The encoded forms

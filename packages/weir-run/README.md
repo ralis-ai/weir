@@ -681,7 +681,9 @@ A canary is a provider's prefix followed by random `[A-Za-z0-9]`, so
 software that checks a key's prefix or length accepts it. Each provider
 shape matches the key pattern weir's catalog judges that provider's keys
 by. No value ever contains `FAKE`, `TEST`, `EXAMPLE`, `DEMO`,
-`PLACEHOLDER` or `REDACTED`, in any letter case.
+`PLACEHOLDER` or `REDACTED`, in any letter case, and the body after the
+prefix always holds at least 8 different characters: weir's catalog does
+not call a value with fewer a key.
 
 | shape | prefix and body |
 | --- | --- |
