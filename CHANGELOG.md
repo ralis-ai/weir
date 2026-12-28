@@ -279,8 +279,8 @@
   that value in its review queue as `value shape not eligible` and exited
   0, while the canary check on the same capture reported the leak. A body
   with fewer than 8 different characters is now drawn again, for every
-  shape ([docs/canary.md](docs/canary.md#canary-values)). A seeded stream
-  changes only where a body is drawn again.
+  shape ([docs/canary.md](docs/canary.md#canary-values)). A seeded run
+  draws the same values as before up to the first body drawn again.
 - **Export request numbers follow the request capture** (`weir-run`).
   Requests the mock handled at the same time could be numbered in another
   order than their lines in the request capture, so a request's number
