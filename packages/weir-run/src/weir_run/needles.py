@@ -132,19 +132,43 @@ def needles(value: str) -> list[tuple[str, bytes]]:
 _BASE64_CHAR = "[A-Za-z0-9+/_-]?"
 
 
-def patterns(value: str) -> dict[str, str]:
-    """Every needle of value and the regex that replaces it. A base64 core
-    also takes the character before it and the one after it where that
-    character holds bits of value: those bits are value's, so the
-    character changes with it."""
+def _either(one: bytes, other: bytes) -> str:
+    """A regex for text holding, at each place, one's character there or
+    other's: the encodings of a value and of it with its ASCII letters'
+    case swapped differ only in the characters a letter's case bit falls
+    in, one character for each bit, so each place varies on its own."""
+    return "".join(
+        re.escape(chr(a)) if a == b else f"[{re.escape(chr(a))}{re.escape(chr(b))}]"
+        for a, b in zip(one, other, strict=True)
+    )
+
+
+def patterns(value: str, *, any_case: bool = False) -> dict[str, str]:
+    """Every needle of value and the regex that replaces it; with any_case,
+    each needle matches value in any letter case, in base64 and hex in any
+    case of its ASCII letters. A base64 core also takes the character
+    before it and the one after it where that character holds bits of
+    value: those bits are value's, so the character changes with it."""
     data = value.encode("utf-8")
-    out = {n.decode("utf-8"): re.escape(n.decode("utf-8")) for _, n in needles(value)}
+    swapped = data.swapcase()
+    out: dict[str, str] = {}
+    for form, needle in needles(value):
+        exact = re.escape(needle.decode("utf-8"))
+        if any_case and form == "hex":
+            exact = f"(?i:{_either(data.hex().encode(), swapped.hex().encode())})"
+        elif any_case and form not in ("base64", "base64url"):
+            exact = f"(?i:{exact})"
+        out[needle.decode("utf-8")] = exact
     for urlsafe in (False, True):
-        for k, core in enumerate(base64_cores(data, urlsafe=urlsafe)):
+        pairs = zip(
+            base64_cores(data, urlsafe=urlsafe), base64_cores(swapped, urlsafe=urlsafe), strict=True
+        )
+        for k, (core, other) in enumerate(pairs):
             if core:
                 lead = _BASE64_CHAR if k % 3 else ""
                 tail = _BASE64_CHAR if (k + len(data)) % 3 else ""
-                out[core.decode("ascii")] = lead + re.escape(core.decode("ascii")) + tail
+                body = _either(core, other) if any_case else re.escape(core.decode("ascii"))
+                out[core.decode("ascii")] = lead + body + tail
     return out
 
 

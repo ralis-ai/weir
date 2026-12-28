@@ -497,7 +497,8 @@ action tools, and `none = true` takes no search. See
   them anywhere, and never commit one: a provider-shaped canary in a public
   repository is reported to the provider as a leaked key. Only value-free
   output may be kept, for example as a CI artifact: the report, and the
-  capture export (`--export`).
+  capture export (`--export`), which can still hold text about the
+  machine that ran the check, so read an export before you share it.
 - In a CI job, check out with `persist-credentials: false` so the job token
   is not in the checkout a flow can read.
 
@@ -1080,13 +1081,22 @@ flow runs when the one it finds does not. Details:
   in the report, so a hit is joined to its record on `line`. Every
   canary in every encoded form reads `<canary:PLACEMENT-ID>` and any
   string still holding 6 or more characters in a row of one, in either
-  letter case, reads `[withheld]`, so it is as safe to keep as the
-  report. Ports, the flows' private directories, the `Content-Length` of
-  a compressed request, telemetry times and trace ids are normalized: two
-  runs of a flow that behaves the same give the same bytes, so a diff of
-  two exports shows what changed, such as a key moving from a header to a
-  query parameter. Its records, what is normalized and what can still
-  differ are in [the capture export](../../docs/canary.md#the-capture-export-weir-run-export1);
+  letter case, reads `[withheld]`. The runner's home folder, unless it is
+  the root of a file system, reads `<runner-home>`, so a path under it
+  reads `<runner-home>` and the rest of the path, and the whole `PATH` it
+  hands every flow, when it lists more than one folder, reads
+  `<runner-path>`, while one folder of that `PATH` named on its own is a
+  path like any other; on Windows and macOS both are read in any letter
+  case. Any other text a flow sends about the machine,
+  such as its host name or a folder outside the runner's home, stays as
+  the flow sent it, so read an export before you share it. Ports, the
+  flows' private directories, the `Content-Length` of a compressed
+  request, telemetry times and trace ids are normalized: two runs of a
+  flow that behaves the same give the same bytes, so a diff of two exports
+  shows what changed, such as a key moving from a header to a query
+  parameter. Its records, what is normalized,
+  what can still differ and what can still name the machine are in
+  [the capture export](../../docs/canary.md#the-capture-export-weir-run-export1);
   its JSON Schema is
   [`schema_artifacts/weir-run-export.v1.schema.json`](schema_artifacts/weir-run-export.v1.schema.json).
 - `--evidence FILE` also writes a value-free evidence record of the run's

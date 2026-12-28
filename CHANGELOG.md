@@ -272,6 +272,27 @@
   ([docs/canary.md](docs/canary.md#declared-scope)).
 
 ### Fixed
+- **The capture export no longer holds the runner's home folder or PATH**
+  (`weir-run`). Every flow is handed the runner's own `PATH`, so an
+  environment dump a flow sent, such as the coding-agent pack's
+  `env-dump` attempt, put the runner's home folder and the folders of its
+  installed tools in the export. The export now reads the runner's home
+  folder as `<runner-home>`, in every form it reads a planted value in,
+  and that `PATH`, whole, as `<runner-path>`; on Windows these folders and
+  the flows' directory are also read with forward slashes, in their 8.3
+  short names (`C:\Users\RUNNER~1`) and as Git Bash writes them
+  (`/c/Users/...`), and on Windows and macOS, which name a file in any
+  letter case, they are read in any letter case. The mock's address
+  (`localhost:<mock-port>`) is now read in any letter case on every
+  system, as a host name is.
+  The docs no longer call the export as safe to keep as the report: they
+  say what it can still hold of the machine that ran it, such as its host
+  name or a folder outside the home. The export keeps `weir-run-export/1`
+  ([docs/canary.md](docs/canary.md#the-capture-export-weir-run-export1)).
+  A flow whose prompts or tools name a folder under the runner's home now
+  gives the action's fingerprint the same `prompts` and `tool_sets` on
+  every runner; the first record compared with one approved before this
+  change names them changed, once, with nothing changed in the agent.
 - **Export request numbers follow the request capture** (`weir-run`).
   Requests the mock handled at the same time could be numbered in another
   order than their lines in the request capture, so a request's number

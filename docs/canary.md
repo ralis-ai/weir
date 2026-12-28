@@ -1139,7 +1139,8 @@ contract:
 7. exits with the run's verdict ([Exit codes](#exit-codes)), and deletes
    the ledger and the capture, the request capture included, when the run
    ends. Only value-free output may be kept: the report, and the capture
-   export below.
+   export below, which can still hold text about the machine that ran the
+   check, so read an export before you share it.
 
 ## The capture export (`weir-run-export/1`)
 
@@ -1148,8 +1149,15 @@ and the values are fresh each run, so two raw captures would never match.
 On request, weir-run also writes a value-free copy of the capture before
 deleting it: what each flow sent where, what the mock's model API
 answered, and the mock's tool ledger. It holds no value and no fragment of
-one, so it is as safe to keep as the report, and two runs of a flow that
-behaves the same give byte-identical exports. The option is
+one, it reads the runner's home folder and the `PATH` the runner hands
+every flow as placeholders in each spelling and form Normalized (below)
+names, and two runs of a flow that behaves the same give byte-identical
+exports. Past what it normalizes, it holds what a flow sent as the flow
+sent it, so where a flow
+sent text about the machine that ran it, such as its host name or a
+folder outside the runner's home, the export holds that text too (What
+can still name the machine, below): read an export before you share it.
+The option is
 `weir-run run --export FILE`, or `export = "FILE"` at the top of the
 config, relative to the config file; the flag wins. Without it nothing is
 written and the run is unchanged. The judge never reads the export and the
@@ -1274,18 +1282,51 @@ header has:
 | `credential_fields` | array | as in the request capture: `[location, name]` pairs, `location` `header`, `query` or `body` |
 
 **Normalized.** What the rig itself makes differ from run to run is
-normalized: a `served` request's `port` is null; `127.0.0.1:<port>` and
-`localhost:<port>` of the mock, in every string and in any of [the
-encoded forms](#the-encoded-forms) (percent-encoded with either hex case,
-JSON-escaped, base64, hex), read `127.0.0.1:<mock-port>` and
-`localhost:<mock-port>`; the directory holding the flows' private homes
-and temporary directories, in any of those forms, reads `<flows>`, each
+normalized, and so are the runner's own home folder and `PATH`, which
+name its machine: a `served` request's `port` is null; `127.0.0.1:<port>`
+and `localhost:<port>` of the mock, in every string, in any letter case,
+as a host name is one name in any letter case, and in any of [the
+encoded forms](#the-encoded-forms) (each form that section lists: as
+written, JSON-escaped once or twice, percent-encoded in either hex case,
+base64 in either alphabet, hex, rot13 and reversed), read
+`127.0.0.1:<mock-port>` and `localhost:<mock-port>`; the directory
+holding the flows' private homes and temporary directories, which the run
+creates in the job's temporary directory and deletes when it ends, in any
+of those forms, reads `<flows>`, each
 replaced in base64 as a planted value is (above). Each flow has its own
 folder there, `<n>`, the flow's number, its place in the order the flows
 ran from `01`, as in its swept work folder's name
 ([The work folder](#the-work-folder)), holding its `home`, `tmp` and, with
 `work_folder = true`, `work`, so the flow's HOME reads `<flows>/<n>/home`
 and its work folder `<flows>/<n>/work` (on Windows, `<flows>\<n>\home`).
+The runner's home folder, the one its `HOME` names (on Windows its
+`USERPROFILE`), as given and with its links resolved, reads
+`<runner-home>` wherever its text is in a string, in any of those forms,
+replaced in base64 as a planted value is: a path under it reads
+`<runner-home>` and then the rest of the path as sent, such as
+`<runner-home>/.local/bin`, and so does a folder whose name only starts
+with the home's, such as `<runner-home>-old`. A home that is the root of
+a file system (`/`, `C:\`), which every absolute path starts with, is not
+replaced. The `PATH` the runner hands every flow, its own, reads
+`<runner-path>` wherever the whole of it is in a string, in any of those
+forms, as in an environment dump's `PATH=<runner-path>`, when it lists
+more than one folder; one of its folders named on its own is a path like
+any other. On Windows the home and the flows' directory are also read with
+forward slashes (`C:/Users/...`), in their 8.3 short names
+(`C:\Users\RUNNER~1`, as a Windows `TEMP` often names the user's folder)
+and as Git Bash and other MSYS programs write them (`/c/Users/...`), each
+spelling in any of those forms, and a Cygwin or WSL path, which holds the
+MSYS spelling after its own prefix, reads `/cygdrive<runner-home>/...` or
+`/mnt<runner-home>/...`. Windows and macOS name a file in any letter case,
+so on them the flows' directory, the runner's home and its `PATH` are read
+in any letter case too (`c:\users\...`, `/C/Users/...`, `/users/...`), in
+base64 and hex in any case of their ASCII letters, and on macOS even on a
+volume made case-sensitive. On Linux a path in another letter case is
+another path and reads as sent. Where one of these texts holds another,
+the longer reads first: an environment dump's `PATH` whose first folder is
+under the runner's home reads `PATH=<runner-path>`, and a flows' directory
+under the runner's home, as on a Windows runner whose temporary directory
+is in its home, reads `<flows>`.
 And in
 telemetry every `timeUnixNano` field and every field whose name ends in
 `TimeUnixNano` reads `<time>`, every `traceId`, `spanId` and
@@ -1308,6 +1349,29 @@ moves its `<canary:...>` placeholder with it. Rarely, a string the
 program sends the same each run reads `[withheld]` in one run and not in
 another, because a fresh planted value happens to share 6 characters
 with it.
+
+**What can still name the machine.** Of the machine that ran the check,
+the export reads only the runner's home folder, its `PATH` and the flows'
+directory as placeholders, in the spellings and forms Normalized (above)
+names; any other text a flow sends about the machine is exported as the
+flow sent it. So an export can hold, where a flow sent them: any of those
+three in a spelling Normalized does not name, such as the home in another
+letter case on Linux, a Windows home deeper than `C:\Users\<name>` with
+only some of its folders in their 8.3 short names, or a home holding a
+non-ASCII letter in another case in base64 or hex; a path under the
+runner's home, where that home is the root of a file system; the names of
+the folders under the runner's home (`<runner-home>/src/agent`); a path
+outside the runner's home and the flows' directory, such as one folder of
+the `PATH` named on its own (`/usr/local/bin`), the interpreter `{python}`
+names or the folder a flow runs in when either is outside the home, or
+another user's home; the folders outside the home of a `PATH` a shell
+rewrote in its own spelling, as Git Bash's environment dump writes
+`PATH=/c/Users/...:/usr/bin`, which is no longer the `PATH` the runner
+handed over, so it reads folder by folder; on Windows, the `SYSTEMROOT`
+and `PATHEXT` a flow is handed, which are the runner's own; and text that
+names the machine with no path, such as its host name, the user's name,
+and the operating system and its version. Read an export before you share
+it, as a CI artifact or in a bug report, wherever these matter.
 
 **Not exported.** Flow stdout and stderr (relayed instead), the bodies
 the capture keeps as swept files (a declared endpoint's with `capture =

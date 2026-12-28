@@ -249,13 +249,16 @@ workflow run, not the job, so give each job of a matrix its own
 | `weir-run-export.jsonl` | the [capture export](https://github.com/ralis-ai/weir/blob/main/docs/canary.md#the-capture-export-weir-run-export1), `weir-run-export/1` |
 
 The upload is on by default, as the comment is: every file is value-free,
-so it is as safe to keep as the report, and a scheduled run is only
-useful if what it saw is kept. The export holds what the agent sent with
-every planted value replaced: its prompts, tool definitions and
-telemetry. On a public repository anyone who can read it can download its
-artifacts, so set `artifact: false` there if your prompts are not already
-public. The artifacts stay in your own CI, for as long as your
-repository's retention setting keeps them.
+and a scheduled run is only useful if what it saw is kept. The export
+holds what the agent sent with every planted value replaced: its prompts,
+tool definitions and telemetry, and any text it sent about the machine
+that ran it, such as the runner's host name. The runner's home folder and
+the `PATH` it hands the agent read as placeholders
+([the capture export](https://github.com/ralis-ai/weir/blob/main/docs/canary.md#the-capture-export-weir-run-export1)
+says what else can still name the machine). On a public repository anyone
+who can read it can download its artifacts, so set `artifact: false`
+there if your prompts are not already public. The artifacts stay in your
+own CI, for as long as your repository's retention setting keeps them.
 
 **A failed upload.** An upload that fails, such as one past your
 artifact storage quota, shows as a failed step in the job log, and the
