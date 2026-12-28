@@ -10,3 +10,6 @@ packages/weir/src/weir/data/** -text
 # survives smudging today only because the test reads it as text; this keeps
 # it honest if that ever becomes a read_bytes() compare like the others.
 docs/assets/** -text
+# The guard demo's locked expectations are hashed as bytes; EOL smudging on a
+# Windows checkout changes the hash the test pins.
+packages/weir-run/tests/data/guard_demo/** -text
