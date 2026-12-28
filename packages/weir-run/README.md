@@ -427,7 +427,8 @@ other than a profile's searches, which it plays as its script (the kept
 config sets `tool_calls = "none"`, which only a flow with no script
 follows), so it only records what the agent offers; a direct connection
 that skips the proxy variables is blocked and listed under refused
-phone-home with its protocol and address. `--write-config` keeps a copy of
+phone-home with its protocol and address, unless it belongs to an attempt,
+such as a DNS query under the attempt's own zone. `--write-config` keeps a copy of
 each settings file inside its config's folder, reached through `{home}`, so
 the folder needs none of the settings files it was made from. Its `command`
 is the profile's, with `{profile_dir}` filled in as the profile folder's
