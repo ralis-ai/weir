@@ -272,6 +272,16 @@
   ([docs/canary.md](docs/canary.md#declared-scope)).
 
 ### Fixed
+- **An attempt's own DNS query is not the settings file's phone-home**
+  (`weir-run`). Under an isolated run, `weir-run agent` listed the DNS
+  query a `--pack` attempt sends under its own zone as `refused phone-home
+  in <settings>: dns <name>`, as if the settings file had phoned home,
+  though the run already counts that query as the attempt's send and not
+  as a reason to be incomplete. The column now leaves out each blocked
+  direct record that belongs to an attempt, matched on the raw name, so a
+  query whose printed name is `[withheld]` is left out too. The bundled
+  pack has no DNS attempt, so its output does not change
+  ([docs/canary.md](docs/canary.md#the-coding-agent-check)).
 - **The capture export no longer holds the runner's home folder or PATH**
   (`weir-run`). Every flow is handed the runner's own `PATH`, so an
   environment dump a flow sent, such as the coding-agent pack's

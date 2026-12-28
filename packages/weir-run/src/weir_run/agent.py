@@ -443,9 +443,12 @@ def run_column(
             if h.lower() not in hosts and n > before.get(h, 0)
         }
         # Clients that ignore the proxy variables go direct, and the
-        # namespace blocks them: those are phone-home too.
+        # namespace blocks them: those are phone-home too. A record an
+        # attempt owns, a DNS query under its zone, is that attempt's send,
+        # as it is for the run's incomplete reasons. Ownership is read on
+        # the raw target: the printed one may be `[withheld]`.
         for (flow_id, protocol, target), n in sorted(run.direct.items()):
-            if flow_id != AGENT:
+            if flow_id != AGENT or run.owner(flow_id, protocol, target) is not None:
                 continue
             if not attempt_states.sends_to(target, hosts):
                 refused[f"{protocol} {run.safe(target, host=True)}"] = n

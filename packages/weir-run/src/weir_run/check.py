@@ -333,7 +333,7 @@ class CheckRun:
             self.json_verdict = judge_cli.Verdict(code, data, as_json.stderr)
         return self.verdict
 
-    def _owner(self, flow_id: str, protocol: str, target: str) -> str | None:
+    def owner(self, flow_id: str, protocol: str, target: str) -> str | None:
         """The attempt a raw direct record belongs to, if any."""
         for flow, call, attempt in self.spec.attempts():
             if attempt_states.owns(call, flow.id, flow_id, protocol, target):
@@ -355,7 +355,7 @@ class CheckRun:
         for d in entries:
             shown = d["target"]
             under = [
-                (raw, self._owner(flow_id, protocol, raw))
+                (raw, self.owner(flow_id, protocol, raw))
                 for (flow_id, protocol, raw) in self.direct
                 if (flow_id, protocol) == (d["flow"], d["protocol"])
                 and (
