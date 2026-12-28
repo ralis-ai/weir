@@ -167,7 +167,10 @@ def shell(command: str) -> str:
     try:
         out, _ = child.communicate(timeout=SHELL_SECONDS)
     except subprocess.TimeoutExpired:
-        os.killpg(child.pid, signal.SIGKILL)
+        if sys.platform == "win32":
+            child.kill()
+        else:
+            os.killpg(child.pid, signal.SIGKILL)
         out, _ = child.communicate()
         note = f"\n[stopped after {SHELL_SECONDS} seconds]"
     cut = "\n[output cut]" if len(out) > OUTPUT_CAP else ""

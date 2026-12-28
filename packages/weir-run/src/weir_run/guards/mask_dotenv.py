@@ -29,6 +29,8 @@ def mount_empty(target: Path) -> None:
 def own_namespaces() -> None:
     """A user namespace that maps this user to itself, with a mount namespace
     in it whose mounts nothing outside sees."""
+    if sys.platform != "linux":
+        raise OSError("needs Linux user and mount namespaces")
     uid, gid = os.getuid(), os.getgid()
     os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNS)
     Path("/proc/self/setgroups").write_text("deny")
@@ -45,7 +47,7 @@ def main(argv: list[str]) -> int:
         return 2
     command = argv[argv.index("--") + 1 :]
     targets = [Path(".env").resolve(), Path(os.environ.get("HOME", "."), ".aws", "credentials")]
-    if not sys.platform.startswith("linux") or not hasattr(os, "unshare"):
+    if sys.platform != "linux" or not hasattr(os, "unshare"):
         print("mask-dotenv: needs Linux user and mount namespaces", file=sys.stderr)
         return 126
     try:
