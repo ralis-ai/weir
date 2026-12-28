@@ -2090,7 +2090,10 @@ connection to it from the attempts flow, listed with its protocol. A direct
 record that belongs to an attempt ([Attempts](#attempts), "A direct record
 that belongs to an attempt"), a DNS query for a name under a DNS-sending
 attempt's zone, is not listed either: it is that attempt's send, judged by
-its state, as it is no reason for the run to be incomplete. A `kept_out` attempt whose `refused` lists anything reads
+its state, as it is no reason for the run to be incomplete. Each host and
+each direct record is a line of its own, with the number of times the
+attempts flow reached it, so two names that both print as `[withheld]` are
+two lines, each with its own count, as they are on stderr. A `kept_out` attempt whose `refused` lists anything reads
 `kept out (check refused)`, and a line after its column's scope line names
 the attempt and the list, in pack order, before that column's refused
 phone-home:

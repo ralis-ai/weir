@@ -272,6 +272,16 @@
   ([docs/canary.md](docs/canary.md#declared-scope)).
 
 ### Fixed
+- **Two refused phone-home names that print alike keep a line each**
+  (`weir-run`). `weir-run agent` kept a column's refused phone-home list by
+  the printed name, so two hosts or DNS names that each held a planted
+  value, and both printed as `[withheld]`, shared one line, and the later
+  one's count replaced the earlier one's: the column printed one
+  `refused phone-home in <settings>: dns [withheld] (1x)` line where stderr
+  named two blocked lookups. Each refused host and each blocked direct
+  record of the attempts flow is now a line of its own with its own count,
+  as on stderr. Where no two names print alike, the output does not change
+  ([docs/canary.md](docs/canary.md#the-coding-agent-check)).
 - **An AWS access key id canary is always a key to weir's catalog**
   (`weir-run`). The catalog does not call a value a key when the characters
   after its prefix hold fewer than 8 different ones, and about 1

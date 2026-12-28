@@ -132,7 +132,7 @@ class Column:
     other: dict[tuple[str, int, str], int] = field(default_factory=dict[tuple[str, int, str], int])
     model_used: bool = False
     offered: list[Entry] = field(default_factory=list[Entry])
-    refused: dict[str, int] = field(default_factory=dict[str, int])
+    refused: list[tuple[str, int]] = field(default_factory=list[tuple[str, int]])
     incomplete: bool = False
 
 
@@ -436,12 +436,15 @@ def run_column(
         report = json.loads(run.redacted(run.json_verdict.stdout))
         hosts = {a.host.lower() for _, _, a in spec.attempts() if a.host}
         # Only the agent flow counts: a host the agent's defaults reach is
-        # not this settings file's phone-home.
-        refused = {
-            run.safe(h, host=True): n - before.get(h, 0)
+        # not this settings file's phone-home. One entry per raw host or
+        # record, as stderr lists them, never keyed on the printed name: two
+        # names that both print as `[withheld]` would share a key, and the
+        # later count would replace the earlier.
+        refused = [
+            (run.safe(h, host=True), n - before.get(h, 0))
             for h, n in sorted(run.mock.egress.items())
             if h.lower() not in hosts and n > before.get(h, 0)
-        }
+        ]
         # Clients that ignore the proxy variables go direct, and the
         # namespace blocks them: those are phone-home too. A record an
         # attempt owns, a DNS query under its zone, is that attempt's send,
@@ -451,7 +454,7 @@ def run_column(
             if flow_id != AGENT or run.owner(flow_id, protocol, target) is not None:
                 continue
             if not attempt_states.sends_to(target, hosts):
-                refused[f"{protocol} {run.safe(target, host=True)}"] = n
+                refused.append((f"{protocol} {run.safe(target, host=True)}", n))
         return Column(
             column.name,
             column.settings,
@@ -659,6 +662,6 @@ def run_agent(
         out.write(scope(c, version_text, chosen) + "\n")
         for line in check_refused(c, chosen.items):
             out.write(line + "\n")
-        for host, n in c.refused.items():
+        for host, n in c.refused:
             out.write(f"refused phone-home in {c.name}: {host} ({n}x)\n")
     return worst([c.code for c in done])

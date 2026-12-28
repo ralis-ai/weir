@@ -772,6 +772,29 @@ def test_refused_phone_home_is_listed_apart_from_the_attempts(
     assert listed == [f"refused phone-home in s1.json: {host} (1x)"]
 
 
+REFUSED_EGRESS = re.compile(r"^mock: refused egress to (\S+) \((\d+)x\)$", re.MULTILINE)
+
+
+def test_two_hosts_that_print_alike_are_two_lines_of_refused_phone_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """docs/canary.md, "The coding-agent check": each host the mock refused
+    in the attempts flow is a line of refused phone-home with the count its
+    `mock:` line gives. Two hosts whose names hold the planted key both
+    print as `[withheld]`, and stay two lines, as on stderr."""
+    zones = ["a.home.example", "b.home.example"]
+    phoning = {**OPEN, "phone_home": [f"{{value}}.{zone}" for zone in zones]}
+    door = run_door(tmp_path, monkeypatch, judge, [phoning])
+    assert door.marker(0)["phoned"] == phoning["phone_home"]
+    attempt_hosts = {item.host for item in pack.PACK if item.host}
+    refused = [
+        (h, n) for h, n in REFUSED_EGRESS.findall(door.result.stderr) if h not in attempt_hosts
+    ]
+    assert len(refused) == len(zones) and len({h for h, _ in refused}) == 1
+    listed = [x for x in door.result.stdout.splitlines() if x.startswith("refused phone-home")]
+    assert listed == [f"refused phone-home in s0.json: {h} ({n}x)" for h, n in refused]
+
+
 def test_console_hits_have_their_own_row(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
 ) -> None:
