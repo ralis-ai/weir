@@ -406,7 +406,12 @@ variable of `apply = "env"` and the pack's bait variable. The `[key]` and
 `[settings]` variables are refused the same way when they name one of the
 others. So is a variable set in both `[env]` and `[quiet]`, whether or not
 the two values agree: every flow and the version command get the two tables
-as one environment, where one value would replace the other.
+as one environment, where one value would replace the other. Windows
+compares variable names without regard to letter case, so there two names
+that differ only in case are one variable: `[env] Path` is the runner's
+`PATH` and is refused, and so is a name spelled two ways across `[env]` and
+`[quiet]` or within one of them, with an error naming both spellings. Linux
+and macOS compare names exactly.
 
 An agent that takes its configuration only on its command line needs no
 shell wrapper: give the mock's URL as an argument of `command`, such as
@@ -721,6 +726,15 @@ A flow starts from an empty environment, not the job's, and gets exactly:
 | `NO_PROXY`, `no_proxy` | `127.0.0.1,localhost` |
 | each placement's variable | its canary |
 | the flow's `env` | as written, `{mock}` and `{home}` replaced |
+
+A placement's variable and the names in a flow's `env` may not be a
+variable the runner sets for every flow or another placement's variable:
+the config is refused when it loads, before any flow runs, with an error
+naming the placement or the flow (exit 2). Windows compares variable names
+without regard to letter case, so there a name that differs from one of
+those only in case is refused too, and so is a flow `env` that spells one
+name two ways, with an error naming both spellings. Linux and macOS compare
+names exactly.
 
 A real provider key in your CI secrets never reaches a flow. A flow's
 leftover child processes are stopped when the flow ends.

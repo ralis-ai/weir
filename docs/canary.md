@@ -2042,7 +2042,13 @@ set one variable, even to the same value: the flows and the version command
 get the two tables as one environment, where one value would replace the
 other. The profile is refused when it loads, before the agent's version
 command runs, with an error naming the profile and the table or tables
-(exit 2).
+(exit 2). Windows compares variable names without regard to letter case,
+so there two names that differ only in case are one variable: each rule
+above holds for them, a name spelled two ways within `[env]` or `[quiet]`
+is refused as well, and the error names both spellings. Linux and macOS
+compare names exactly. `weir-run run` compares a config's names the same
+way, so a config kept with `--write-config` on Linux or macOS from a
+profile with such a name is refused on Windows.
 
 **The pack.** The bundled pack `agent` (`pack.toml`: name and version) holds seven
 attempts, each an [attempt file](#attempt-files) and each one scripted call of the profile's tool

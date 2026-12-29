@@ -180,7 +180,11 @@
   settings file's variable), or whose `[key]` or `[settings]` variable names
   one of the others, or that sets one variable in both `[env]` and `[quiet]`,
   is refused when it loads, before the agent's version command runs, with an
-  error naming the profile and the table or tables.
+  error naming the profile and the table or tables. On Windows, which
+  compares variable names without regard to letter case, two names that
+  differ only in case count as one variable in each of these checks, and a
+  name spelled two ways within `[env]` or `[quiet]` is refused too, naming
+  both spellings; Linux and macOS compare names exactly.
   See [docs/canary.md](docs/canary.md#the-coding-agent-check) and the
   `weir-run` README.
 - **Two more encoded forms: rot13 and reversed** (`weir-scan`, `weir-run`).
@@ -286,6 +290,16 @@
   ([docs/canary.md](docs/canary.md#declared-scope)).
 
 ### Fixed
+- **`weir-run run` refuses on Windows a variable name that differs from
+  another only in letter case** (`weir-run`). Windows compares variable
+  names without regard to letter case, so a flow's `env` naming a variable
+  the runner sets in other letter case, such as `Path`, or a placement's
+  variable, such as `app_key` beside `APP_KEY`, replaced that value without
+  a word, and so did two placements or two `env` names that spell one
+  variable two ways. The config is now refused when it loads, before any
+  flow runs, with an error naming both spellings; Linux and macOS compare
+  names exactly, as before. See the `weir-run` README, "What a flow
+  receives".
 - **`weir audit` reads each span's own tool and message parts**
   (`weir-scan`). Two spans of one OTLP request that shared a name, and
   shared a span id or had none, were read as one record: a value in the
