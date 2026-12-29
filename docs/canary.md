@@ -80,7 +80,7 @@ the placement and the span, never the value:
 
 <!-- verify: canary judge --sample -->
 ```text
-LEAK env.SAMPLE_SERVICE_KEY file=canary-sample/otlp.jsonl:1 signal=traces span="call_service" at=attributes.app.client.config form=raw
+LEAK env.SAMPLE_SERVICE_KEY file=canary-sample/otlp.jsonl:1 signal=traces span="call_service" at=attributes["app.client.config"] form=raw
 coverage: 2 placements (1 leaked, 1 exercised, 0 not exercised, 1 required), 1 flows (1 ok), 1 files, 3 spans, 0 log records, 0 metric data points, 29 strings, 1345 bytes swept
 network not isolated: direct connections were not observed
 result: leak
@@ -660,9 +660,31 @@ file or directory is exit 2 (see [Running it](#running-it)).
 
 ### Locations
 
-A hit's location is value-free and reads like weir's exposure scan:
-`.key` descends into an object or key-value list, `[i]` into an array,
-`i` counting its items from 0.
+A hit's location is value-free and names one place in its record. It is
+a row of steps: `.key` descends into an object or key-value list, `[i]`
+into an array, `i` counting its items from 0, and the first step has no
+`.`.
+
+A key that `.key` could not show as one name is written `["key"]`
+instead, with no `.` before it: the key as a JSON string, in brackets.
+That is a key that contains `.`, `[`, `]`, `"` or `\`, contains a
+character that is not printable, is empty, or is longer than 200
+characters. A character is printable unless it is a control or format
+character, a separator other than the space, a surrogate, or a
+private-use or unassigned code point. So `attributes["app.config"]` is
+the attribute whose key is `app.config`, while `attributes.app.config` is
+the entry `config` inside the attribute `app`; `body["messages[1]"]` is a
+member of the body named `messages[1]`, and `body.messages[1]` the second
+item of its `messages`. Inside the brackets `"` reads `\"`, `\` reads
+`\\`, and a character that is not printable reads as its JSON escape
+(`\n`, `\u0007`, a surrogate pair above U+FFFF), so any JSON parser reads
+the bracketed string back as the key. When that string would be longer
+than 200 characters it keeps as many of its first characters as fit in
+197, never cutting an escape, and ends in `...` inside the quotes: it
+names every key that begins that way. A key the printing rule below
+withholds reads `[withheld]`, after a `.` unless it is the first step,
+and never in quotes, so a key that is literally `[withheld]` reads
+`["[withheld]"]`.
 
 | signal | record | locations within the record |
 | --- | --- | --- |
@@ -672,8 +694,9 @@ A hit's location is value-free and reads like weir's exposure scan:
 | `raw` | none | none: the hit is placed by file and line only |
 
 In a key-value list (`attributes`, `filteredAttributes`, `metadata`, a
-`kvlistValue`'s `values`), `.key` names the entry whose `key` is key: the
-hit is in that key or in its `value`. Every AnyValue wrapper adds nothing
+`kvlistValue`'s `values`), `.key`, or `["key"]` for a quoted key, names
+the entry whose `key` is key: the hit is in that key or in its `value`.
+Every AnyValue wrapper adds nothing
 to the location: `stringValue`, `intValue`, `doubleValue`, `boolValue`,
 `bytesValue` (read as base64), `arrayValue`'s `values`, whose items extend
 it by `[i]`, and `kvlistValue`'s `values`, whose entries extend it by
@@ -682,7 +705,7 @@ Any other string field is located by its OTLP/JSON field name. Strings
 outside any record (resource and scope attributes, scope name and
 version, schema URLs) are reported with no record and a location starting
 `resource.` or `scope.`. Nested values extend the location as in
-`attributes.app.config.headers[0]`.
+`attributes["app.config"].headers[0]`.
 
 **Printing capture-derived text.** A span name, metric name, attribute key,
 path segment, request host, header, parameter or field name, capture file
@@ -695,7 +718,10 @@ JSON or not), contains any needle or any run of 6 or more consecutive
 characters of any ledger value (compared without regard to letter case),
 or if it is escaped deeper than the view reads. A canary in a
 span name is therefore reported as a hit at location `name` of a span
-shown as `[withheld]`.
+shown as `[withheld]`. A key or name in a location is withheld by the
+same rule, and also when its bracketed form would be; one that is not
+withheld is written as [Locations](#locations) says, which takes the
+place of flattening and cutting it.
 
 ## The work folder
 
@@ -829,10 +855,13 @@ A hit in a request is located by part:
 | `body.<name>` | a field of a form body, by its percent-decoded name |
 | `body` | the body as a whole, where no JSON string or form field of the request held a needle of the placement |
 
-A name or host is printed under the printing rule, so one that itself
-holds a needle reads `[withheld]`. One printed in another form than it was
-received (a header name or host in lower case, a parameter or field name
-percent-decoded) is withheld when either form would be.
+A name is written as a key is in [Locations](#locations), so one that
+contains `.`, `[` or `]`, among others, is quoted: `query["user[id]"]`,
+`headers["x.trace"]`, `body["messages[1]"]`. A name or host is printed
+under the printing rule, so one that itself holds a needle reads
+`[withheld]`. One printed in another form than it was received (a header
+name or host in lower case, a parameter or field name percent-decoded) is
+withheld when either form would be.
 
 The judge exits 2, naming the file, when a request capture file is empty
 or its first line is not the header. A later line that is not a request
@@ -1008,8 +1037,8 @@ output that reaches a verdict carries the coverage and network lines, the
 clean one included.
 
 ```text
-LEAK code.search_client.api_key file=capture/otlp.jsonl:4 signal=traces span="execute_tool fetch" at=events[0].attributes.http.request.header.authorization form=base64
-LEAK env.SEARCH_API_KEY file=capture/otlp.jsonl:3 signal=traces span="invoke_agent planner" at=attributes.app.agent.tools form=raw
+LEAK code.search_client.api_key file=capture/otlp.jsonl:4 signal=traces span="execute_tool fetch" at=events[0].attributes["http.request.header.authorization"] form=base64
+LEAK env.SEARCH_API_KEY file=capture/otlp.jsonl:3 signal=traces span="invoke_agent planner" at=attributes["app.agent.tools"] form=raw
 LEAK runtime.oauth.access_token#1 file=capture/flow-quickstart.stderr:41 signal=raw form=raw
 not exercised: env.BACKUP_API_KEY
 coverage: 4 placements (3 leaked, 0 exercised, 1 not exercised, 1 required), 1 flows (1 ok), 3 files, 12 spans, 0 log records, 6 metric data points, 214 strings, 48210 bytes swept
@@ -1715,8 +1744,10 @@ carry it at the same time, the first is the one the mock handled first,
 the request the `tool_result` record names. The judge's own report is
 unchanged and still counts each request. A hit is inside the result
 when its location is the result's own location, the `location` of the
-export's `tool_result` record, or under it by `.key` or `[i]`, never a
-longer index (`body.messages[10]` is not under `body.messages[1]`). The
+export's `tool_result` record, or under it: the result's location
+followed by a step, `.key`, `["key"]` or `[i]`. A longer index is not
+under it (`body.messages[10]` is not under `body.messages[1]`), nor is a
+member named like it (`body["messages[1]"]` is a member of the body). The
 result's own location is `body.messages[i]` for a Chat Completions `tool`
 message, `body.input[i]` for a Responses input item whose `type` ends in
 `_call_output`, and

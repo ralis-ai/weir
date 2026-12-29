@@ -1,4 +1,5 @@
-"""Printing for the canary judge: the capture-text rule and the text report.
+"""Printing for the canary judge: the capture-text rule, the names of a
+location and the text report.
 
 A span name, metric name, attribute key, path segment, capture file name or
 direct connection target comes from the program under test and may itself
@@ -8,19 +9,28 @@ and replaced entirely by `[withheld]` if it, or any text of its decoded
 view, holds any needle or any run of 6 consecutive characters of any ledger
 value (compared without regard to letter case when `casefold` is set), or
 if it is escaped past the view's bound (docs/canary.md, "Printing
-capture-derived text").
+capture-derived text"). A name in a location is withheld by the same rule,
+and is otherwise written so that every location names one place
+(`extend`).
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 
 from weir.canary._types import RUN, Hit, Report
 from weir.json_escapes import decoded_view
 
 WITHHELD = "[withheld]"
 MAX_CHARS = 200
+
+# The characters a location reads as the edge of a name: a name holding one
+# is quoted, so that `["a.b"]` and `.a.b` name two places (docs/canary.md,
+# "Locations").
+_EDGES = frozenset('.[]"\\')
+# JSON's short escapes, the ones json.dumps writes.
+_SHORT = {'"': '\\"', "\\": "\\\\", "\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
 
 
 def _escape(ch: str) -> str:
@@ -80,6 +90,65 @@ class Display:
             flat = flat[: MAX_CHARS - 3] + "..."
         # Flattening writes new characters; check what is actually printed.
         return WITHHELD if self.holds_value(flat) else flat
+
+
+def _json_unit(ch: str) -> str:
+    """One character of a quoted name, as JSON text: itself when printable,
+    else its escape, a surrogate pair above U+FFFF."""
+    if ch in _SHORT:
+        return _SHORT[ch]
+    if ch.isprintable():
+        return ch
+    code = ord(ch)
+    if code < 0x10000:
+        return f"\\u{code:04x}"
+    code -= 0x10000
+    return f"\\u{0xD800 + (code >> 10):04x}\\u{0xDC00 + (code & 0x3FF):04x}"
+
+
+def _quoted(name: str) -> str:
+    units = [_json_unit(ch) for ch in name]
+    if sum(map(len, units)) > MAX_CHARS:
+        # Cut between escapes, never inside one, so what the brackets hold
+        # stays a JSON string.
+        kept: list[str] = []
+        size = 0
+        for unit in units:
+            if size + len(unit) > MAX_CHARS - 3:
+                break
+            kept.append(unit)
+            size += len(unit)
+        units = [*kept, "..."]
+    return '["' + "".join(units) + '"]'
+
+
+def extend(location: str, name: str, holds: Callable[[str], bool], *received: str) -> str:
+    """`location` followed by one name: a member, key-value entry, header,
+    parameter or field (docs/canary.md, "Locations"). `.name`; `["name"]`,
+    the name as a JSON string, for one that holds a character the location
+    reads as an edge, one that is not printable, no character or more than
+    the printing rule prints; `.[withheld]` when the name, a form it was
+    `received` in, or the text printed for it `holds` a value. A first name
+    takes no `.`.
+
+    `holds` is asked rather than the printing rule's display, which returns
+    a name that is the word `[withheld]` unchanged."""
+    dot = "." if location else ""
+    if any(holds(form) for form in (name, *received)):
+        return f"{location}{dot}{WITHHELD}"
+    if 0 < len(name) <= MAX_CHARS and name.isprintable() and _EDGES.isdisjoint(name):
+        return f"{location}{dot}{name}"
+    quoted = _quoted(name)
+    # Quoting writes new characters; check what is actually printed.
+    return location + (f"{dot}{WITHHELD}" if holds(quoted) else quoted)
+
+
+def format_location(segments: Iterable[str | int], holds: Callable[[str], bool]) -> str:
+    """A location from its names and array indexes, `[i]` for an index."""
+    out = ""
+    for segment in segments:
+        out = f"{out}[{segment}]" if isinstance(segment, int) else extend(out, segment, holds)
+    return out
 
 
 def _quote(name: str) -> str:

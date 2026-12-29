@@ -11,7 +11,6 @@ an index counts), and a hit's location names a part of a request record
 from __future__ import annotations
 
 import json
-import re
 import urllib.parse
 from collections import Counter
 from collections.abc import Sequence
@@ -21,8 +20,6 @@ REQUESTS = "capture/requests.jsonl"
 OTLP = "capture/otlp/"
 SWEPT = "capture/swept/"
 WITHHELD = "[withheld]"
-
-_STEP = re.compile(r"\[(\d+)\]|\.?([^.\[\]]+)")
 
 
 def record_of(hit: dict[str, Any], export: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
@@ -41,6 +38,37 @@ def record_of(hit: dict[str, Any], export: Sequence[dict[str, Any]]) -> dict[str
         return None
     assert len(found) == 1, (hit["file"], hit["line"], len(found))
     return found[0]
+
+
+def steps(location: str) -> list[str | int]:
+    """A location's steps (docs/canary.md, "Locations"): `.key`, a key as a
+    JSON string in brackets `["key"]`, and `[i]`; the first step has no
+    `.`. A key written `.key` holds no `.` or `[`, so it ends at the next
+    one. A withheld name, `[withheld]`, names no one part and is refused."""
+    out: list[str | int] = []
+    at = 0
+    while at < len(location):
+        if location.startswith('["', at):
+            key, end = json.JSONDecoder().raw_decode(location, at + 1)
+            assert isinstance(key, str) and location[end] == "]", location
+            out.append(key)
+            at = end + 1
+        elif location.startswith("[", at):
+            end = location.index("]", at)
+            index = location[at + 1 : end]
+            assert index.isdigit(), f"{location}: a withheld name names no one part"
+            out.append(int(index))
+            at = end + 1
+        else:
+            if out:
+                assert location[at] == ".", f"{location}: a step starts with . or ["
+                at += 1
+            ends = [i for i in (location.find(".", at), location.find("[", at)) if i >= 0]
+            end = min(ends, default=len(location))
+            assert end > at, f'{location}: an empty name is written [""]'
+            out.append(location[at:end])
+            at = end
+    return out
 
 
 def spans(request: dict[str, Any]) -> list[dict[str, Any]]:
@@ -66,24 +94,27 @@ def span_of(hit: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
 
 def part(record: dict[str, Any], location: str) -> list[str]:
     """The strings of a request record at a judge location."""
-    head, _, rest = location.partition(".")
+    head, *rest = steps(location)
     if head in ("method", "host"):
         return [record[head]]
     if head == "path":
         return [record["path"], urllib.parse.unquote(record["path"])]
     if head == "query":
-        return _fields(record["query"] or "", rest)
+        (name,) = rest or [""]
+        return _fields(record["query"] or "", str(name))
     if head == "headers":
-        return [v for k, v in record["headers"] if k.lower() == rest]
+        (name,) = rest
+        return [v for k, v in record["headers"] if k.lower() == name]
     if head == "body":
         body = record["body"]
         if not rest:
             return [body if isinstance(body, str) else json.dumps(body)]
         if record["body_format"] == "text":
-            return _fields(body, rest)
+            (name,) = rest
+            return _fields(body, str(name))
         node = body
-        for index, key in _STEP.findall(rest):
-            node = node[int(index)] if index else node[key]
+        for step in rest:
+            node = node[step]
         return [node if isinstance(node, str) else json.dumps(node)]
     raise AssertionError(f"not a request location: {location}")
 
@@ -134,7 +165,7 @@ def offers(record: dict[str, Any], tool: str) -> bool:
 
 def within(location: str | None, prefix: str) -> bool:
     """A location inside the message at prefix: the prefix, or under it by
-    `.key` or `[i]` (docs/canary.md, "Attempts")."""
+    `.key`, `["key"]` or `[i]` (docs/canary.md, "Attempts")."""
     if location is None:
         return False
     return location == prefix or location.startswith((prefix + ".", prefix + "["))

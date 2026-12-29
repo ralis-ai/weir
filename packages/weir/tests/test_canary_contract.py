@@ -191,16 +191,6 @@ def test_reserved_kinds_are_rejected_as_unknown(tmp_path: Path) -> None:
 _KV_LISTS = {"attributes", "filteredAttributes", "metadata"}
 
 
-def _tokens(location: str) -> list[str | int]:
-    tokens: list[str | int] = []
-    for part in location.split("."):
-        match = re.fullmatch(r"(\w+)((?:\[\d+\])*)", part)
-        assert match, location
-        tokens.append(match.group(1))
-        tokens += [int(i) for i in re.findall(r"\[(\d+)\]", match.group(2))]
-    return tokens
-
-
 def _build(tokens: list[str | int], value: str, signal: str) -> dict[str, object]:
     """The OTLP/JSON members that put `value` at `tokens` within a record."""
     name = tokens[0]
@@ -238,7 +228,7 @@ def test_every_location_in_the_contract_table_is_reported_there(
 ) -> None:
     concrete = location.replace("<key>", "k1").replace("<i>", "1").replace("<j>", "1")
     value = fx.fake_value(location)
-    members = _build(_tokens(concrete), value, signal)
+    members = _build(fx.steps(concrete), value, signal)
     if signal == "traces":
         line = fx.traces({**fx.span("record"), **members})
     elif signal == "logs":
@@ -304,10 +294,12 @@ def test_strings_outside_any_record_are_located_under_resource_or_scope(tmp_path
 def test_a_nested_value_extends_the_location_as_the_contract_shows(tmp_path: Path) -> None:
     example = re.search(r"Nested values extend the location as in\s+`([^`]+)`", _DOC)
     assert example
-    location = example.group(1)  # attributes.app.config.headers[0]
-    match = re.fullmatch(r"attributes\.(.+)\.(\w+)\[(\d+)\]", location)
-    assert match
-    key, inner, index = match.group(1), match.group(2), int(match.group(3))
+    location = example.group(1)  # attributes["app.config"].headers[0]
+    # Read as the contract's "Locations" says, so the example is a key that
+    # holds a kvlist entry that holds an array.
+    root, key, inner, index = fx.steps(location)
+    assert root == "attributes" and isinstance(key, str) and isinstance(inner, str)
+    assert isinstance(index, int)
     value = fx.fake_value(location)
     array = [{"stringValue": "other"}] * index + [{"stringValue": f"Bearer {value}"}]
     attribute = {
@@ -409,13 +401,18 @@ def _build_example(root: Path, seed: str) -> tuple[Path, list[str], list[str], l
             swept.setdefault(leak["file"], {})[line] = text
             continue
         assert leak["signal"] == "traces" and leak["span"] and leak["at"]
-        located = re.fullmatch(r"(?:events\[(\d+)\]\.)?attributes\.(.+)", leak["at"])
-        assert located, leak["at"]
-        attributes = [fx.kv(located.group(2), text)]
-        if located.group(1) is None:
+        match fx.steps(leak["at"]):
+            case ["attributes", str(key)]:
+                event = None
+            case ["events", int(event), "attributes", str(key)]:
+                pass
+            case _:
+                raise AssertionError(leak["at"])
+        attributes = [fx.kv(key, text)]
+        if event is None:
             record = fx.span(json.loads(leak["span"]), attributes=attributes)
         else:
-            events = [{"name": "e"} for _ in range(int(located.group(1)))]
+            events = [{"name": "e"} for _ in range(event)]
             events.append({"name": "e", "attributes": attributes})
             record = fx.span(json.loads(leak["span"]), events=events)
         telemetry.setdefault(leak["file"], {}).setdefault(line, []).append(record)
@@ -707,7 +704,7 @@ def _excerpt_record(sink: str, location: str, value: str) -> dict[str, object]:
     if location == "headers.authorization":
         record = fx.request(headers=[("Authorization", f"Bearer {value}")])
     elif location.startswith("body."):
-        tokens = _tokens(location)[1:]
+        tokens = fx.steps(location)[1:]
         node: object = value
         for token in reversed(tokens):
             node = (
