@@ -12,17 +12,22 @@ from __future__ import annotations
 
 import base64
 import codecs
+import importlib.metadata
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
+from _user_site import install_weir, runner_home, this_venv_weir, user_site
 from click.testing import CliRunner, Result
 
 from weir_run import cli
@@ -560,11 +565,109 @@ def test_a_weir_without_the_judge_exits_2_before_any_flow(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config, side = _setup(tmp_path)
-    no_judge = [sys.executable, "-c", "import sys; sys.exit(2)"]
+    # A weir-scan release from before the canary judge: `weir --help`
+    # answers, `weir canary judge` is a usage error.
+    answer = "import sys; sys.exit(0 if sys.argv[1:] == ['--help'] else 2)"
+    no_judge = [sys.executable, "-c", answer]
     result = _run(monkeypatch, no_judge, config)
     assert result.exit_code == 2
     assert "no `weir canary judge` command" in result.stderr
+    assert "install a weir-scan release that ships it" in result.stderr
     assert not side.exists()
+
+
+def test_a_judge_in_a_user_site_judges_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`pip install --user weir-run` puts weir-scan in the same user site,
+    and its `weir` imports weir only through the variables that place a
+    user site. Here the judge's Python reaches weir only through a user site
+    in a scratch home, which the runner's own HOME (APPDATA on Windows)
+    names, as the shell of the person who installed it does."""
+    base, env = user_site(tmp_path)
+    runner_home(monkeypatch, env["HOME"])
+    config, _ = _setup(tmp_path, "leak")
+    record = tmp_path / "evidence.json"
+    result = _run(monkeypatch, [base, "-m", "weir"], config, "--evidence", str(record))
+    assert result.exit_code == 1, result.output
+    assert "LEAK env.APP_KEY file=capture/otlp/traces.jsonl:1" in result.stdout
+    tools = {t["name"]: t["version"] for t in json.loads(record.read_text("utf-8"))["tools"]}
+    assert tools.get("weir-scan") == importlib.metadata.version("weir-scan")
+
+
+def test_a_judge_that_cannot_start_exits_2_saying_why(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `weir` whose Python cannot import weir, here because the runner's
+    HOME (APPDATA on Windows) names a home without the user site it was
+    installed in, fails `weir --help` as well: the run says the judge cannot
+    run and why, not that its weir-scan release is too old."""
+    base, _ = user_site(tmp_path)
+    runner_home(monkeypatch, str(tmp_path))
+    config, side = _setup(tmp_path)
+    result = _run(monkeypatch, [base, "-m", "weir"], config)
+    assert result.exit_code == 2
+    assert "cannot run the judge" in result.stderr
+    assert "--help` failed (exit 1): " in result.stderr
+    assert "No module named weir" in result.stderr
+    assert "install a weir-scan release" not in result.stderr
+    assert not side.exists()
+
+
+def _resolved(python: str, env: Mapping[str, str], cwd: Path) -> Path:
+    """The judge a runner on `python` takes under env when no --weir names one."""
+    done = subprocess.run(
+        [python, "-c", "from weir_run import judge; print(judge.resolve()[0])"],
+        env=env,
+        cwd=cwd,
+        capture_output=True,
+        encoding="utf-8",
+    )
+    assert done.returncode == 0, done.stderr
+    return Path(done.stdout.strip())
+
+
+def test_a_user_site_runner_takes_the_judge_in_its_user_scripts_folder_first(
+    tmp_path: Path,
+) -> None:
+    """`pip install --user weir-run` writes weir-scan's `weir` to the user
+    scripts folder, which can be off PATH, as it is by default on Windows.
+    The runner takes the judge installed for its own Python there, before
+    any `weir` on PATH."""
+    base, env = user_site(tmp_path)
+    weir = install_weir(base, env)
+    assert shutil.which("weir", path=str(Path(base).parent)) is None
+    on_path = this_venv_weir()
+    env["PATH"] = os.pathsep.join([str(on_path.parent), env["PATH"]])
+    assert _resolved(base, env, tmp_path) == weir
+
+
+def test_a_venv_runner_takes_no_judge_from_the_user_scripts_folder(tmp_path: Path) -> None:
+    """A virtual environment made without --system-site-packages, as
+    `python -m venv` makes one by default, turns its Python's user site off,
+    so a runner in one takes the `weir` on PATH, not the one in the user
+    scripts folder of the home it runs under."""
+    base, env = user_site(tmp_path)
+    assert install_weir(base, env).exists()
+    venv = tmp_path / "venv"
+    subprocess.run([base, "-m", "venv", "--without-pip", str(venv)], env=env, check=True)
+    bin_folder = venv / ("Scripts" if sys.platform == "win32" else "bin")
+    python = shutil.which("python", path=str(bin_folder))
+    assert python is not None
+    site_packages = subprocess.run(
+        [python, "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        check=True,
+    ).stdout.strip()
+    # The new venv reaches weir_run through this test run's packages.
+    purelib = sysconfig.get_paths()["purelib"]
+    pth = Path(site_packages, "weir-run-test.pth")
+    pth.write_text(f"import site; site.addsitedir({purelib!r})\n", encoding="utf-8")
+    on_path = this_venv_weir()
+    env["PATH"] = os.pathsep.join([str(on_path.parent), env["PATH"]])
+    assert _resolved(python, env, tmp_path) == on_path
 
 
 # A fake judge's answer to the runner's `--help` probe: one that can judge

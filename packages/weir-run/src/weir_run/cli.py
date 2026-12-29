@@ -69,7 +69,10 @@ def main() -> None:
 @click.option(
     "--weir",
     "weir_path",
-    help="The weir executable to judge with. Default: the one beside this Python, else PATH.",
+    help=(
+        "The weir executable to judge with. Default: the one beside this Python,"
+        " else in its user scripts folder, else PATH."
+    ),
 )
 @click.option(
     "--require-isolation",
@@ -149,7 +152,7 @@ def _run_record(
 ) -> Callable[[str, int], None]:
     """What writes a run's evidence record from its JSON report."""
     tools = [{"name": "weir-run", "version": importlib.metadata.version("weir-run")}]
-    found = verify.tool_version([*judge, "--version"])
+    found = verify.tool_version([*judge, "--version"], judge_cli.environment())
     tools += [{"name": "weir-scan", "version": found}] if found else []
     config_sha256 = hashlib.sha256(config_path.read_bytes()).hexdigest()
 
@@ -232,7 +235,10 @@ def _guarded(work: Callable[[], int]) -> NoReturn:
 @click.option(
     "--weir",
     "weir_path",
-    help="The weir executable to judge with. Default: the one beside this Python, else PATH.",
+    help=(
+        "The weir executable to judge with. Default: the one beside this Python,"
+        " else in its user scripts folder, else PATH."
+    ),
 )
 @click.option(
     "--require-isolation",
@@ -311,7 +317,10 @@ def agent_command(
 @click.option(
     "--weir",
     "weir_path",
-    help="The weir executable to judge with. Default: the one beside this Python, else PATH.",
+    help=(
+        "The weir executable to judge with. Default: the one beside this Python,"
+        " else in its user scripts folder, else PATH."
+    ),
 )
 def verify_command(
     target: str,

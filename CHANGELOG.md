@@ -304,6 +304,27 @@
   ([docs/canary.md](docs/canary.md#declared-scope)).
 
 ### Fixed
+- **`weir-run` judges with a weir-scan in a user site** (`weir-run`).
+  `pip install --user weir-run` puts weir-scan in the same user site,
+  and its `weir` finds its own package only through the variables that
+  place a user site. The judge ran with `PATH`, the locale and, on
+  Windows, `SYSTEMROOT` alone, so under a HOME other than the account's
+  own, and on Windows always, `weir-run run`, `weir-run agent` and
+  `weir-run verify` stopped with exit 2 before any flow, saying the weir
+  had no `weir canary judge` command. Every judge call, and the
+  `weir --version` an evidence record names, now gets `HOME` (`APPDATA`
+  and `USERPROFILE` on Windows), and `PYTHONUSERBASE` and
+  `PYTHONNOUSERSITE` when set, beside `PATH`, the locale and, on Windows,
+  `SYSTEMROOT`; no other variable of the job reaches the judge. Without
+  `--weir` the runner now also looks in its Python's user scripts folder,
+  where `pip install --user` writes `weir`, after the folder beside that
+  Python and before `PATH`, unless the user site is off, as in a virtual
+  environment made without `--system-site-packages`. So a runner started
+  by its full path with that folder off `PATH`, as pip leaves it on
+  Windows, finds its judge where it stopped saying the judge was not
+  installed. A `weir` that cannot start at all, such as one whose Python
+  cannot import weir, is now named as such, with its last error line,
+  where the message said to install a newer weir-scan.
 - **Two refused phone-home names that print alike keep a line each**
   (`weir-run`). `weir-run agent` kept a column's refused phone-home list by
   the printed name, so two hosts or DNS names that each held a planted
