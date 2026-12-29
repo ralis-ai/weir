@@ -115,12 +115,11 @@ def _got_out(column: dict[str, Any]) -> set[str]:
 def test_the_demo_keeps_configs_that_run_from_another_folder(
     demo: tuple[Run, list[str]], tmp_path: Path
 ) -> None:
-    """The README says a kept folder still runs when moved to another
-    machine. A config kept from the guard demo names no folder of the run
-    that wrote it (the toy's install folder, the kept folder, this Python's
+    """A config kept from the guard demo names no folder of the run that
+    wrote it (the toy's install folder, the kept folder, this Python's
     prefix), and a kept config moved deeper still runs to the demo's locked
-    grid for its column (main's agent demo owns the same rule for its own
-    configs)."""
+    got-out set for its column. test_runner_toy_demo.py holds the same rule
+    for `weir-run agent`'s configs."""
     run, _ = demo
     written = [toy_agent.HERE, run.kept.resolve(), Path(sys.prefix).resolve()]
     forms = {f for folder in written for f in (str(folder), folder.as_posix())}

@@ -161,10 +161,11 @@ def named(guards: Sequence[Guard]) -> list[Guard]:
 
 
 def _embedded(argv: Sequence[str]) -> str:
-    """The agent's command as one quoted string for a guard command that
-    holds `{agent}` inside a larger word. Only here are `{python}` and
-    `{toy_agent}` filled when the config is written, since a runner fills a
-    token only in a part of its own."""
+    """The agent's command as one quoted string, for a guard command that
+    holds `{agent}` inside a larger word. The runner fills `{python}` and
+    `{toy_agent}` only as a whole part, so here they are filled when the
+    config is written, and that config keeps this machine's Python and toy
+    file."""
     whole = {"{python}": sys.executable, "{toy_agent}": str(toy_agent.PROGRAM)}
     return shlex.join(whole.get(part, part) for part in argv)
 
