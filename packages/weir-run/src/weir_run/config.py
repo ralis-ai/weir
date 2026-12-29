@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import cast
 
 from weir_run.spec import (
+    CONFIG_DIR_TOKEN,
     DEFAULT_INI_SECTION,
     AttemptSpec,
     CredentialField,
@@ -207,7 +208,9 @@ def _flow(t: dict[str, object], base: Path) -> FlowSpec:
         raise SpecError(f"{where}: cwd and work_folder = true both say where the flow runs")
     return FlowSpec(
         id=_str(t, "id", where),
-        command=tuple(_str_list(t, "command", where)),
+        command=tuple(
+            part.replace(CONFIG_DIR_TOKEN, str(base)) for part in _str_list(t, "command", where)
+        ),
         cwd=(base / _str(t, "cwd", where, ".")).resolve(),
         timeout_seconds=float(timeout),
         env=cast(dict[str, str], env),

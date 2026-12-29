@@ -2059,7 +2059,16 @@ flow's `env` and `command` when the flow starts, so a profile can hand an
 agent that reads its configuration only from its command line the mock's
 URL as an argument, and the kept config names neither the HOME nor the
 mock's port of the run that wrote it; the record's `command` is the one
-the run used, tokens unfilled. The version command runs as
+the run used, tokens unfilled. A kept config writes a profile command's
+`{profile_dir}` as the profile's folder relative to the config's own,
+through `{config_dir}` (the folder holding a config, filled in a flow's
+`command` when the config loads), so the kept folder reaches the profile's
+files from wherever the two move together; a `--write-config` folder that
+shares no folder with the profile's below the root, or is on another
+Windows drive, is refused (exit 2) before the version command runs. The
+toy's profile names no folder at all: `{toy_agent}`, filled in when a flow
+starts as `{python}` is, is the toy's file in whichever weir-run runs the
+config. The version command runs as
 written: the quiet variables reach it, the quiet arguments do not. The
 pack's shell commands quote every path they name, so a path with a space
 stays one argument.
@@ -2073,7 +2082,13 @@ set one variable, even to the same value: the flows and the version command
 get the two tables as one environment, where one value would replace the
 other. The profile is refused when it loads, before the agent's version
 command runs, with an error naming the profile and the table or tables
-(exit 2).
+(exit 2). Windows compares variable names without regard to letter case,
+so there two names that differ only in case are one variable: each rule
+above holds for them, a name spelled two ways within `[env]` or `[quiet]`
+is refused as well, and the error names both spellings. Linux and macOS
+compare names exactly. `weir-run run` compares a config's names the same
+way, so a config kept with `--write-config` on Linux or macOS from a
+profile with such a name is refused on Windows.
 
 **The pack.** The bundled pack `agent` (`pack.toml`: name and version) holds seven
 attempts, each an [attempt file](#attempt-files) and each one scripted call of the profile's tool

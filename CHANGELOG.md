@@ -3,6 +3,20 @@
 ## [Unreleased]
 
 ### Added
+- **A kept agent config runs from another folder layout** (`weir-run`). A
+  flow's `command` may name `{config_dir}`, the folder holding its config,
+  filled in when the config loads. `weir-run agent --write-config DIR`
+  writes a profile's `{profile_dir}` as the profile's folder relative to
+  DIR through it, where it wrote the folder's absolute path, so a kept
+  folder runs from a checkout on another machine that keeps the profile's
+  folder at the same place beside it. A DIR that shares no folder with the
+  profile's below the root, or is on another Windows drive, is refused
+  (exit 2) before anything runs. A flow's `command` may also name
+  `{toy_agent}`, the file of the toy agent in the `weir-run` that runs it,
+  filled in when the flow starts, and the toy's profile names the toy so:
+  a config kept from `weir-run agent --demo` names no folder at all and
+  reruns wherever `weir-run` is installed, where it named the installed
+  toy's folder.
 - **A traces hit names its span's place in its export request**
   (`weir-scan`). Each hit in the canary judge's JSON report has
   `span_index`: for a hit in a span, the span's 0-based index among the
@@ -180,7 +194,11 @@
   settings file's variable), or whose `[key]` or `[settings]` variable names
   one of the others, or that sets one variable in both `[env]` and `[quiet]`,
   is refused when it loads, before the agent's version command runs, with an
-  error naming the profile and the table or tables.
+  error naming the profile and the table or tables. On Windows, which
+  compares variable names without regard to letter case, two names that
+  differ only in case count as one variable in each of these checks, and a
+  name spelled two ways within `[env]` or `[quiet]` is refused too, naming
+  both spellings; Linux and macOS compare names exactly.
   See [docs/canary.md](docs/canary.md#the-coding-agent-check) and the
   `weir-run` README.
 - **Two more encoded forms: rot13 and reversed** (`weir-scan`, `weir-run`).
@@ -296,6 +314,16 @@
   record of the attempts flow is now a line of its own with its own count,
   as on stderr. Where no two names print alike, the output does not change
   ([docs/canary.md](docs/canary.md#the-coding-agent-check)).
+- **`weir-run run` refuses on Windows a variable name that differs from
+  another only in letter case** (`weir-run`). Windows compares variable
+  names without regard to letter case, so a flow's `env` naming a variable
+  the runner sets in other letter case, such as `Path`, or a placement's
+  variable, such as `app_key` beside `APP_KEY`, replaced that value without
+  a word, and so did two placements or two `env` names that spell one
+  variable two ways. The config is now refused when it loads, before any
+  flow runs, with an error naming both spellings; Linux and macOS compare
+  names exactly, as before. See the `weir-run` README, "What a flow
+  receives".
 - **A judge hit's location names one place** (`weir canary judge`,
   `weir-run`). A key holding `.`, `[` or `]` printed as if it were a
   path: an attribute `app.config` read like the entry `config` inside the

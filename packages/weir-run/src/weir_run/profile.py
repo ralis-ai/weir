@@ -33,6 +33,8 @@ from weir_run.spec import (
     VARIABLE_RE,
     SpecError,
     file_target,
+    spelled_as,
+    variable_key,
 )
 
 APIS = ("messages", "chat", "responses")
@@ -382,9 +384,19 @@ def load(path: Path) -> Profile:
         named += [(table, v, f"[{table}] {v}", f"remove it from [{table}]") for v in variables]
     taken = _runner_set(loaded)
     for table, variable, label, fix in named:
-        for other, why, chosen_by in taken:
-            if other == variable and chosen_by != table:
-                raise SpecError(f"{where}: {label}: {why}; {fix}")
+        clashes = [
+            (other, why)
+            for other, why, chosen_by in taken
+            if chosen_by != table and variable_key(other) == variable_key(variable)
+        ]
+        if not clashes:
+            continue
+        # The runner sets HTTPS_PROXY and https_proxy alike: a name it sets
+        # as the profile spells it is reported as that name, not as a case
+        # variant of the other.
+        other, why = next((c for c in clashes if c[0] == variable), clashes[0])
+        label += spelled_as(variable, other)
+        raise SpecError(f"{where}: {label}: {why}; {fix}")
     # Every flow and the version command get [env] and [quiet] as one
     # environment, where one table's value of a name would replace the
     # other's without a word. Checked after the runner-set names: one of
@@ -394,4 +406,16 @@ def load(path: Path) -> Profile:
         raise SpecError(
             f"{where}: [env] and [quiet] both set {both[0]}; set it in one of them only"
         )
+    # On Windows two spellings of one name are one variable too, in one
+    # table as across the two.
+    spellings: dict[str, list[str]] = {}
+    for table, variables in (("env", loaded.env), ("quiet", loaded.quiet)):
+        for v in variables:
+            spellings.setdefault(variable_key(v), []).append(f"[{table}] {v}")
+    for key in sorted(spellings):
+        if len(spellings[key]) > 1:
+            first, second = spellings[key][:2]
+            raise SpecError(
+                f"{where}: {first} and {second} are the same variable on Windows; keep one of them"
+            )
     return loaded

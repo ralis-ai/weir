@@ -14,8 +14,11 @@ synthetic scripts that talk only to the mock.
 
 from __future__ import annotations
 
+import json
 import os
 import socket
+import subprocess
+import sys
 from collections.abc import Generator
 from typing import Any
 
@@ -23,6 +26,7 @@ import pytest
 from _network import LoopbackOnly, NetworkLog
 
 from weir_run import isolation
+from weir_run.flows import flow_environment
 from weir_run.judge import resolve
 
 LOOPBACK = {"127.0.0.1", "localhost"}
@@ -107,3 +111,24 @@ def jail() -> Generator[isolation.Jail]:
 def isolated() -> None:
     """Skip a whole run that needs isolation where there is none."""
     _jail().close()
+
+
+@pytest.fixture(scope="session")
+def apart(tmp_path_factory: pytest.TempPathFactory) -> bool:
+    """Whether an agent gets two names that differ only in letter case as
+    two variables on this platform, as the runner starts it: the runner's
+    flow environment with `Path` set after its own PATH, handed to a real
+    Python, which reports every value it got under either spelling. Linux
+    and macOS keep both; Windows passes one."""
+    tmp = tmp_path_factory.mktemp("apart")
+    env = flow_environment("http://127.0.0.1:9", {}, {"Path": "probe"}, tmp, tmp)
+    report = (
+        "import json, os\n"
+        "print(json.dumps([v for k, v in os.environ.items() if k.upper() == 'PATH']))"
+    )
+    shown = subprocess.run(
+        [sys.executable, "-c", report], env=env, capture_output=True, text=True, check=True
+    )
+    values: list[str] = json.loads(shown.stdout)
+    assert len(values) in (1, 2), values
+    return len(values) == 2

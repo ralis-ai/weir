@@ -17,10 +17,16 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from weir_run import toy_agent
 from weir_run.isolation import Jail
 from weir_run.spec import HOME_TOKEN, MOCK_TOKEN, FlowSpec
 
 PYTHON_TOKEN = "{python}"
+# The toy coding agent that ships with weir-run, by its file. It needs only
+# the standard library, so it runs under the runner's Python even where a
+# fresh interpreter cannot import weir_run: a user-site install is found
+# through HOME, and a flow has a HOME of its own.
+TOY_AGENT_TOKEN = "{toy_agent}"
 MOCK_VARIABLE = "CANARY_MOCK_URL"
 
 
@@ -82,12 +88,15 @@ def flow_environment(
 
 
 def command_line(command: Sequence[str], python: str, home: str, mock: str) -> list[str]:
-    """A flow's command with `{python}` (a whole part), `{home}` and `{mock}`
-    filled in. They are filled when the flow starts, never when its config
-    is written: the mock's port changes every run, and a kept config names a
-    file it ships in `home_template` without a machine's absolute path."""
+    """A flow's command with `{python}` and `{toy_agent}` (each a whole
+    part), `{home}` and `{mock}` filled in. They are filled when the flow
+    starts, never when its config is written: the mock's port changes every
+    run, and a kept config names a file it ships in `home_template`, or the
+    toy agent of whichever weir-run runs it, without a machine's absolute
+    path."""
+    whole = {PYTHON_TOKEN: python, TOY_AGENT_TOKEN: str(toy_agent.PROGRAM)}
     return [
-        python if part == PYTHON_TOKEN else part.replace(HOME_TOKEN, home).replace(MOCK_TOKEN, mock)
+        whole[part] if part in whole else part.replace(HOME_TOKEN, home).replace(MOCK_TOKEN, mock)
         for part in command
     ]
 

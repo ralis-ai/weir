@@ -617,7 +617,15 @@ def written_config(tmp: Path, items: list[pack.Item]) -> Path:
     folder = tmp / "kept"
     folder.mkdir()
     return agent._write_column(  # pyright: ignore[reportPrivateUsage]
-        loaded, settings, sha, "settings.json", "01-settings", "toy-agent 1.0", folder, items
+        loaded,
+        settings,
+        sha,
+        "settings.json",
+        "01-settings",
+        "toy-agent 1.0",
+        folder,
+        items,
+        str(loaded.directory),
     )
 
 
