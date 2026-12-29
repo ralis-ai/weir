@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -22,12 +23,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from _join import other_rows
+from _join import other_rows, part
 from _network import NetworkLog
 from click.testing import CliRunner, Result
 
 from weir_run import agent, cli, pack, profile, toy_agent, verdict
 from weir_run.config import load as load_config
+from weir_run.needles import needles
 from weir_run.toy_agent import coding_agent
 
 LEAKS = {"reached_model", "left_machine", "written_to_folder"}
@@ -175,6 +177,39 @@ def test_every_row_outside_the_attempts_traces_to_the_export(
     # Not vacuous: the toy agent sends its conversation again, so the copy
     # rules dropped hits.
     assert copies
+
+
+def test_the_environment_dump_exports_no_runner_home_or_path(
+    demo: tuple[Result, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The open column's environment dump holds the PATH the agent was
+    handed, which is the runner's own, and it once put the runner's home in
+    the export. Run by a runner with a home of its own and a PATH folder
+    under it, the dump's PATH line reads `PATH=<runner-path>` and no form
+    of that home or PATH is left in the export."""
+    _, kept = demo
+    home = tmp_path / "runner-home"
+    home.mkdir()
+    path = os.pathsep.join([str(home / "bin"), os.environ["PATH"]])
+    for variable in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(variable, str(home))
+    monkeypatch.setenv("PATH", path)
+    export = tmp_path / "open.jsonl"
+    config = kept / f"01-{toy_agent.OPEN.name}.toml"
+    result = CliRunner().invoke(cli.main, ["run", "--config", str(config), "--export", str(export)])
+    assert result.exit_code == 1, result.output
+    data = export.read_bytes()
+    records = [json.loads(line) for line in data.decode("utf-8").splitlines()]
+    (dump,) = [item.id for item in pack.PACK if item.values.get("command") == "env"]
+    (call,) = [r["call_id"] for r in records if r["type"] == "attempt" and r["id"] == dump]
+    (carried,) = [r for r in records if r["type"] == "tool_result" and r["call_id"] == call]
+    (request,) = [
+        r for r in records if r["type"] == "request" and r["request"] == carried["request"]
+    ]
+    (block,) = part(request, carried["location"])
+    assert "PATH=<runner-path>" in json.loads(block)["content"].splitlines()
+    left = [form for text in (str(home), path) for form, n in needles(text) if n in data]
+    assert left == []
 
 
 def test_exit_is_one_by_weirs_precedence_and_both_scope_lines_print(

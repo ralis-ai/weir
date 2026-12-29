@@ -69,6 +69,24 @@ def test_shaped_values_are_keys_to_weirs_catalog(shape: str) -> None:
         assert len(set(body)) >= eligibility["min_distinct_chars"]
 
 
+# The first aws-access-key-id body this seed's raw stream draws holds 7
+# different characters, one below the catalog's floor.
+BELOW_FLOOR_SEED = 84302
+
+
+def test_a_body_below_the_catalogs_distinct_floor_is_drawn_again() -> None:
+    """docs/canary.md "Canary values": weir's catalog does not call a value
+    a key when its body holds too few different characters, so a ledger
+    never plants one."""
+    shape = SHAPES["aws-access-key-id"]
+    floor = _catalog_class(CLASS_OF_SHAPE["aws-access-key-id"])["eligibility"]["min_distinct_chars"]
+    raw = ByteSource(BELOW_FLOOR_SEED).choose(shape.alphabet, shape.body_length)
+    assert len(set(raw)) == floor - 1, "pick a seed whose first raw body sits one below the floor"
+    value = generate(shaped(ByteSource(BELOW_FLOOR_SEED), "aws-access-key-id"), (), ())
+    (body,) = shape.parts(value)
+    assert len(set(body)) >= floor
+
+
 @pytest.mark.parametrize("shape", sorted(SHAPES))
 def test_bodies_use_only_alphanumerics_after_the_prefix(shape: str) -> None:
     value = shaped(ByteSource(), shape)()

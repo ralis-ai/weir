@@ -6,9 +6,11 @@ characters from `[A-Za-z0-9]` only, so software that checks a key's prefix
 or length accepts it and JSON and URL escaping leave it unchanged. The
 prefixes and body lengths here are the ones weir's own catalog judges keys
 by (`packages/weir/src/weir/catalog/bundled/catalog.json`, each class's
-`eligibility.pattern`), so a canary is a key the pattern scan would also
-call a key. `generic` has no prefix: it is the shape for fixtures and tests,
-which never carry a real provider prefix.
+`eligibility.pattern`), and a body always holds at least
+`MIN_DISTINCT_CHARS` different characters, the catalog's floor, so a canary
+is a key the pattern scan would also call a key. `generic` has no prefix: it
+is the shape for fixtures and tests, which never carry a real provider
+prefix.
 
 Values come from a CSPRNG, fresh each run. A seed swaps in a deterministic
 HMAC-SHA256 stream for local reproduction only; the `random` module is
@@ -38,6 +40,14 @@ _BANNED = re.compile("|".join(BANNED_WORDS), re.IGNORECASE)
 # consecutive characters of any value (docs/canary.md, the ledger).
 ID_OVERLAP = 6
 
+# weir's catalog demotes a key whose body holds fewer different characters
+# than this (each provider class's `min_distinct_chars`), counting only what
+# follows the class's prefix, as `sk-proj-` alone holds 7. Only a shape knows
+# where its prefix ends, so the floor is kept where a body is drawn, not by
+# acceptable(), which reads whole values. Short bodies need it: about 1
+# aws-access-key-id body in 56,000 falls below it.
+MIN_DISTINCT_CHARS = 8
+
 
 @dataclass(frozen=True)
 class Shape:
@@ -50,6 +60,16 @@ class Shape:
         after the prefix every value of the shape carries. None, for a
         value without that prefix."""
         return (value[len(self.prefix) :],) if value.startswith(self.prefix) else ()
+
+    def draw(self, source: ByteSource, tries: int = 1000) -> str:
+        """A value of this shape whose body holds at least
+        MIN_DISTINCT_CHARS different characters, drawing the body again
+        until it does."""
+        for _ in range(tries):
+            body = source.choose(self.alphabet, self.body_length)
+            if len(set(body)) >= MIN_DISTINCT_CHARS:
+                return self.prefix + body
+        raise RuntimeError("could not draw a body with enough different characters")
 
 
 SHAPES: dict[str, Shape] = {
@@ -136,4 +156,4 @@ def generate(
 
 def shaped(source: ByteSource, shape_name: str) -> Callable[[], str]:
     shape = SHAPES[shape_name]
-    return lambda: shape.prefix + source.choose(shape.alphabet, shape.body_length)
+    return lambda: shape.draw(source)

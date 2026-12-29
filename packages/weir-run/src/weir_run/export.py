@@ -1,22 +1,28 @@
 """The capture export, `weir-run-export/1` (docs/canary.md, "The capture
 export"): a value-free copy of what each flow sent where, what the mock's
-model API answered and the mock's tool ledger, safe to keep after the run.
+model API answered and the mock's tool ledger, which outlives the run as
+the capture does not.
 
 Every string is scrubbed by the ledger the way relayed flow output is
 (`Ledger.scrub_export`), one JSON string at a time, after a body or telemetry
-line is parsed. What the rig makes
-differ from run to run is normalized, so two runs of a flow that behaves
-the same give the same bytes. Each line is checked against its struct on
-the way out; `msgspec.json.schema(Line)` is the committed JSON Schema.
+line is parsed. What the rig makes differ from run to run is normalized,
+so two runs of a flow that behaves the same give the same bytes, and so
+are the runner's own home folder and PATH, which name the machine that
+ran the check. Each line is checked against its struct on the way out;
+`msgspec.json.schema(Line)` is the committed JSON Schema.
 """
 
 from __future__ import annotations
 
 import base64
+import ctypes
 import dataclasses
 import json
 import math
-from collections.abc import Mapping, Sequence
+import os
+import sys
+from collections.abc import Collection, Mapping, Sequence
+from pathlib import Path, PurePath
 from typing import Annotated, Any, Literal
 
 import msgspec
@@ -28,7 +34,59 @@ from weir_run.needles import patterns, replacer
 SCHEMA = "weir-run-export/1"
 MOCK_PORT = "<mock-port>"
 LENGTH = "<length>"
+FLOWS = "<flows>"
+RUNNER_HOME = "<runner-home>"
+RUNNER_PATH = "<runner-path>"
 _TRACE_IDS = ("traceId", "spanId", "parentSpanId")
+
+
+def folders(folder: Path) -> list[str]:
+    """folder as given, with its links resolved and in its short name, each
+    in every spelling of it; never the root of a file system, which every
+    absolute path there starts with."""
+    forms: dict[str, None] = {}
+    for given in (folder, folder.resolve(), _short(folder)):
+        if given.parent != given:
+            forms |= dict.fromkeys(spellings(given))
+    return list(forms)
+
+
+def _short(folder: Path) -> Path:
+    """folder in its Windows 8.3 short name, C:\\Users\\RUNNER~1, as a Windows
+    TEMP often names the user's folder; folder itself on other systems and
+    where its volume keeps no short names."""
+    if sys.platform != "win32":
+        return folder
+    short = ctypes.windll.kernel32.GetShortPathNameW
+    size = short(str(folder), None, 0)
+    buffer = ctypes.create_unicode_buffer(size)
+    if not size or not short(str(folder), buffer, size):
+        return folder
+    return Path(buffer.value)
+
+
+def spellings(folder: PurePath) -> list[str]:
+    """folder as the programs on its system write it. A Windows folder,
+    C:\\Users\\me, is also written with forward slashes and as Git Bash and
+    other MSYS programs write it, /c/Users/me, which a Cygwin or WSL path
+    holds after its own prefix; its letter case is any (`Exporter`)."""
+    forms = [str(folder), folder.as_posix()]
+    drive = folder.drive
+    if len(drive) == 2 and drive[1] == ":":
+        forms.append(f"/{drive[0].lower()}{forms[1][len(drive) :]}")
+    return list(dict.fromkeys(forms))
+
+
+def runner_literals(home: Path | None, path: str) -> dict[str, str]:
+    """The runner's own home folder and the PATH it hands every flow, which
+    name the machine that ran the check, and what each reads as. A PATH of
+    one folder is not replaced whole: that would rewrite the folder wherever
+    it is named, /usr/bin in /usr/bin/env, and under the home the home's
+    placeholder already covers it."""
+    literals = {form: RUNNER_HOME for form in ([] if home is None else folders(home))}
+    if len([folder for folder in path.split(os.pathsep) if folder]) > 1:
+        literals[path] = RUNNER_PATH
+    return literals
 
 
 class _Line(msgspec.Struct, tag_field="type", forbid_unknown_fields=True):
@@ -187,16 +245,26 @@ def _line(line: dict[str, Any]) -> str:
 
 
 class Exporter:
-    def __init__(self, ledger: Ledger, literals: Mapping[str, str], port: int) -> None:
-        """literals: rig-made text and what it reads as, in every encoded
-        form the judge matches, replaced as a planted value is; port: the
-        mock's."""
+    def __init__(
+        self,
+        ledger: Ledger,
+        literals: Mapping[str, str],
+        port: int,
+        *,
+        any_case: Collection[str] = (),
+    ) -> None:
+        """literals: text the rig makes or that names the runner's machine,
+        and what it reads as, in every encoded form the judge matches,
+        replaced as a planted value is; any_case: those of them read in any
+        letter case, as a host name is on every system and a file's name
+        on Windows and macOS; port: the mock's."""
         self.ledger = ledger
+        cased = frozenset(any_case)
         self._literals = replacer(
             {
                 needle: (regex, placeholder)
                 for literal, placeholder in literals.items()
-                for needle, regex in patterns(literal).items()
+                for needle, regex in patterns(literal, any_case=literal in cased).items()
             }
         )
         self.port = str(port)

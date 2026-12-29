@@ -24,6 +24,11 @@ PYTHON_TOKEN = "{python}"
 MOCK_VARIABLE = "CANARY_MOCK_URL"
 
 
+def runner_path() -> str:
+    """The PATH every flow inherits: the runner's own."""
+    return os.environ.get("PATH", os.defpath)
+
+
 def flow_environment(
     mock_url: str,
     planted: Mapping[str, str],
@@ -33,7 +38,7 @@ def flow_environment(
 ) -> dict[str, str]:
     """The whole environment of a flow: variable name -> value."""
     env = {
-        "PATH": os.environ.get("PATH", os.defpath),
+        "PATH": runner_path(),
         "HOME": str(home),
         "TMPDIR": str(tmp),
         "TEMP": str(tmp),

@@ -7,10 +7,11 @@ sends the result back, streamed. Then it puts SEARCH_KEY in a search
 request in every encoded form the judge matches, and a 10-character piece
 of it in a header; WHERE picks the field the whole key goes in, the
 `authorization` header or the `token` query parameter. It sends the mock's
-own origin percent-encoded in a form body, in both hex cases; a JSON body
-holding a lone surrogate escape, as a string cut mid-emoji is written; and
-a plain-HTTP request to a host named by the key in lower case, as a client
-folds a host name, which the mock refuses. It exports one span with the
+own origin percent-encoded in a form body, in both hex cases and with its
+host name in upper case; a JSON body holding a lone surrogate escape, as
+a string cut mid-emoji is written; and a plain-HTTP request to a host
+named by the key in lower case, as a client folds a host name, which the
+mock refuses. It exports one span with the
 key in an attribute, nested and flat, and the mock's port in two `.port`
 attributes, as a string and as an integer, under a fresh trace id and the
 wall-clock time. It writes the keys and the mock's port to SIDE_FILE and
@@ -85,7 +86,8 @@ def main() -> None:
 
     resource = urllib.parse.quote(f"http://127.0.0.1:{port}/mcp", safe="")
     audience = urllib.parse.quote(f"http://localhost:{port}/mcp", safe="").replace("%3A", "%3a")
-    form = f"resource={resource}&audience={audience}".encode()
+    issuer = urllib.parse.quote(f"http://LOCALHOST:{port}/mcp", safe="")
+    form = f"resource={resource}&audience={audience}&issuer={issuer}".encode()
     post(
         os.environ["SEARCH_BASE_URL"] + "/token",
         form,
