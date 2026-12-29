@@ -1295,9 +1295,12 @@ def test_without_a_fork_the_hook_ends_its_process_at_the_deadline(tmp_path: Path
     cap: one long word of mixed characters with a break after every
     character. The deadline is cut to 1.5 s, many times shorter than that
     search on any machine, so a process held up by it ends far past the
-    bound, and one that ends at the deadline far inside it, under load too:
-    starting Python and printing the result take a fraction of the 3 s
-    allowed for them."""
+    bound, and one that ends at the deadline far inside it, under load too.
+    The time is taken from when the hook begins, where its deadline counts
+    from, which the process says on stderr: starting Python and importing
+    weir come before it, and a busy machine slows them by seconds. Ending
+    the wait and printing the result take a fraction of the 3 s allowed
+    after the deadline."""
     deadline = 1.5
     claude = sx.build(tmp_path)
     acme = claude.setup.values[fx.ACME]
@@ -1306,13 +1309,21 @@ def test_without_a_fork_the_hook_ends_its_process_at_the_deadline(tmp_path: Path
     text = f"{fx.ACME}={acme}\n" + _filler(_CUT + 1_000) + word + f"\n{fx.ACME}={acme}\n"
     assert len(text.encode()) < 256 * 1024  # under the size cap: only the deadline stops it
     saved, payload = _saved(claude, text)
+    hook_input = tmp_path / "hook input.json"
+    hook_input.write_bytes(payload.encode())
     shut_down = tmp_path / "shut down"
+    hook_began = "weir-test: the hook began"
     code = "\n".join([
         "import atexit, pathlib, sys",
         "from weir.statusline import hook",
         "hook._spans_by = hook._spans_in_thread  # the search where there is no fork",
         f"hook.SAVED_DEADLINE_S = {deadline!r}",
         f"atexit.register(pathlib.Path({str(shut_down)!r}).touch)",
+        "run = hook.run",
+        "def began(*args):",
+        f"    print({hook_began!r}, file=sys.stderr, flush=True)",
+        "    return run(*args)",
+        "hook.run = began",
         "from weir.cli.main import main",
         "sys.argv = ['weir', *sys.argv[1:]]",
         "main()",
@@ -1320,16 +1331,27 @@ def test_without_a_fork_the_hook_ends_its_process_at_the_deadline(tmp_path: Path
     args = [sys.executable, "-c", code, "statusline", "hook", *claude.inputs(),
             "--markers", str(_markers(claude))]
 
-    began = time.monotonic()
-    proc = subprocess.run(args, input=payload.encode(), capture_output=True, timeout=60,
-                          env={**os.environ, **claude.env()}, check=False)
+    # Unbuffered, so readline takes the first line alone and communicate the rest.
+    with hook_input.open("rb") as stdin, subprocess.Popen(
+            args, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+            env={**os.environ, **claude.env()}) as proc:
+        assert proc.stderr is not None
+        first = proc.stderr.readline()
+        began = time.monotonic()
+        try:
+            out, err = proc.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            raise
+        ended = time.monotonic()
 
-    assert time.monotonic() - began < deadline + 3, "the process waited for the search"
+    assert first.decode().rstrip() == hook_began, first + err
+    assert ended - began < deadline + 3, "the process did not end at its deadline"
     assert not shut_down.exists(), "the process shut down behind a thread still searching"
-    assert proc.returncode == 0, proc.stderr
-    stdout = json.loads(proc.stdout)["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
+    assert proc.returncode == 0, err
+    stdout = json.loads(out)["hookSpecificOutput"]["updatedToolOutput"]["stdout"]
     assert acme not in stdout and _label(fx.ACME) in stdout
-    (line,) = proc.stderr.decode().splitlines()
+    (line,) = err.decode().splitlines()
     assert line.startswith(f"weir: {NOT_REDACTED}:") and acme not in line
     assert saved.read_bytes() == text.encode()  # left as it is
     assert _marker(claude)["state"] == "failed"
