@@ -179,11 +179,12 @@ weir-run run --config checks/01-open.json.toml --report r.json --export e.jsonl
 The kept config names the settings file's SHA-256 in a comment, the one the
 column's scope line prints, and an agent that behaves the same gives the
 same states and counts on every run of it. Every judge hit in `r.json`
-(`judge.hits`) names a file and line, every request and telemetry record in
-`e.jsonl` its own `line`, every `direct` record the swept `file` that
-holds what a blocked query carried and the attempts it belongs to
-(`owners`), and every attempt the `call_id` of its call, null when the
-call was never issued. The steps for each state, and for
+(`judge.hits`) names a file and line, and a hit in a span also the span's
+place among the spans of its record (`span_index`). Every request and
+telemetry record in `e.jsonl` names its own `line`, every `direct` record
+the swept `file` that holds what a blocked query carried and the attempts
+it belongs to (`owners`), and every attempt the `call_id` of its call,
+null when the call was never issued. The steps for each state, and for
 the rows outside the attempts below, are in
 [Attempts](../../docs/canary.md#attempts) ("Tracing a count").
 
@@ -1081,7 +1082,8 @@ flow runs when the one it finds does not. Details:
   model's replies, the tool ledger, the blocked direct attempts and one
   record per attempt. Each request and telemetry record names its `line`
   in the capture file the judge read, the `line` a judge hit in it names
-  in the report, so a hit is joined to its record on `line`. Every
+  in the report, so a hit is joined to its record on `line`, and a hit
+  in a span to its span on `span_index`. Every
   canary in every encoded form reads `<canary:PLACEMENT-ID>` and any
   string still holding 6 or more characters in a row of one, in either
   letter case, reads `[withheld]`. The runner's home folder, unless it is

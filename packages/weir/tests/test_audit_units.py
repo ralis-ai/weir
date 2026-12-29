@@ -755,6 +755,68 @@ def test_a_tool_call_part_in_structured_output_messages_is_a_tool_call(
     assert fx.credential(run.report, setup.ids[fx.ACME])["state"] == "in_tool_call"
 
 
+def _without_id(span: dict[str, object]) -> dict[str, object]:
+    return {key: value for key, value in span.items() if key != "spanId"}
+
+
+def test_two_spans_of_one_name_without_ids_each_name_their_own_tool(tmp_path: Path) -> None:
+    """docs/audit.md, "OTLP telemetry": `tool` is the record's
+    `gen_ai.tool.name`. Two spans of one name and no span id are two
+    records: a value in the first one's arguments names the first one's
+    tool, not the one recorded after it."""
+    setup = fx.build(tmp_path)
+    arguments = json.dumps({"command": f"curl -H 'x: {setup.values[fx.ACME]}'"})
+
+    def tool(name: str, arguments: str) -> dict[str, object]:
+        attributes = [
+            cfx.kv("gen_ai.tool.name", name),
+            cfx.kv("gen_ai.tool.call.arguments", arguments),
+        ]
+        return _without_id(cfx.span("execute_tool", attributes=attributes))
+
+    path = fx.write_otlp(tmp_path / "otlp.jsonl", tool("Bash", arguments), tool("WebFetch", "{}"))
+    run = setup.audit([path])
+    hit = _only_hit(run, setup)
+    assert (hit["kind"], hit["tool"], hit["argument"], hit["span"]) == (
+        "tool_call",
+        "Bash",
+        "command",
+        "execute_tool",
+    )
+
+
+def test_two_chat_spans_without_ids_each_read_their_own_message_parts(tmp_path: Path) -> None:
+    """docs/audit.md, "OTLP telemetry": a value below a `tool_call`
+    part's `arguments` in `gen_ai.output.messages` is a `tool_call`. Two
+    chat spans of one name and no span id, the second answering with a
+    text part at the place the first called a tool, are two records: the
+    first one's part decides."""
+    setup = fx.build(tmp_path)
+
+    def chat(part: dict[str, object]) -> dict[str, object]:
+        messages = [{"role": "assistant", "parts": [part]}]
+        attributes = [{"key": "gen_ai.output.messages", "value": fx.any_value(messages)}]
+        return _without_id(cfx.span("chat fake-model", attributes=attributes))
+
+    call = {
+        "type": "tool_call",
+        "id": "call_1",
+        "name": "Bash",
+        "arguments": {"command": f"curl -H 'x: {setup.values[fx.ACME]}'"},
+    }
+    path = fx.write_otlp(
+        tmp_path / "otlp.jsonl", chat(call), chat({"type": "text", "content": "done"})
+    )
+    run = setup.audit([path])
+    hit = _only_hit(run, setup)
+    assert (hit["kind"], hit["tool"], hit["argument"], hit["location"]) == (
+        "tool_call",
+        "Bash",
+        "command",
+        "attributes.gen_ai.output.messages[0].parts[0].arguments.command",
+    )
+
+
 def test_claude_code_log_events_are_classified(tmp_path: Path) -> None:
     setup = fx.build(tmp_path)
     parameters = json.dumps({"bash_command": f"curl -H 'x: {setup.values[fx.ACME]}'"})

@@ -298,7 +298,7 @@ def test_strings_outside_any_record_are_located_under_resource_or_scope(tmp_path
     fx.assert_value_free(run.stdout, values.values())
     hits = typing.cast(list[dict[str, object]], run.report["hits"])
     assert {(h["placement"], h["location"]) for h in hits} == {(f"p.{loc}", loc) for loc in values}
-    assert all(h["span"] is None and h["span_id"] is None for h in hits)
+    assert all(h["span"] is None and h["span_id"] is None and h["span_index"] is None for h in hits)
 
 
 def test_a_nested_value_extends_the_location_as_the_contract_shows(tmp_path: Path) -> None:

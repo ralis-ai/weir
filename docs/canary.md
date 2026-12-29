@@ -666,7 +666,7 @@ A hit's location is value-free and reads like weir's exposure scan:
 
 | signal | record | locations within the record |
 | --- | --- | --- |
-| `traces` | the span: its name and span id | `name`, `traceState`, `attributes.<key>`, `events[<i>].name`, `events[<i>].attributes.<key>`, `links[<i>].traceState`, `links[<i>].attributes.<key>`, `status.message` |
+| `traces` | the span: its name, span id and index | `name`, `traceState`, `attributes.<key>`, `events[<i>].name`, `events[<i>].attributes.<key>`, `links[<i>].traceState`, `links[<i>].attributes.<key>`, `status.message` |
 | `logs` | the log record, by its 0-based index in the export request | `body`, `eventName`, `severityText`, `attributes.<key>` |
 | `metrics` | the metric, by name | `name`, `description`, `unit`, `metadata.<key>`, `dataPoints[<i>].attributes.<key>`, `dataPoints[<i>].exemplars[<j>].filteredAttributes.<key>` |
 | `raw` | none | none: the hit is placed by file and line only |
@@ -1088,11 +1088,22 @@ A hit:
 | `signal` | string | `traces`, `logs`, `metrics`, `requests` or `raw` |
 | `span` | string or null | the span name, printed under the rule above |
 | `span_id` | string or null | the span id as lowercase hex |
-| `log_record` | integer or null | the log record's 0-based index in its export request |
+| `span_index` | integer or null | the span's 0-based index among the spans of its export request (below) |
+| `log_record` | integer or null | the log record's 0-based index among the log records of its export request (below) |
 | `metric` | string or null | the metric name, printed under the rule above |
 | `sink` | string or null | for a hit in a request, its sink (see [Attribution](#attribution)); null otherwise |
 | `location` | string or null | the location within the record or request; null for `raw` |
 | `form` | string | `raw`, `json`, `json2`, `url`, `base64`, `base64url`, `hex`, `rot13` or `reversed` |
+
+A span's index counts the span objects of its export request from 0, in
+the order the request holds them: the spans of
+`resourceSpans[0].scopeSpans[0].spans`, then those of
+`resourceSpans[0].scopeSpans[1].spans`, and so on through every scope of
+every resource. A log record's index counts the objects of every
+`resourceLogs[i].scopeLogs[j].logRecords` the same way. An entry of those
+lists that is not a JSON object is not counted. Two spans of one request
+may share a name, and share an id or have none; their indexes still
+differ.
 
 No field of either report can hold a value, a fragment of one, a masked
 form (`prefix...last4`), a hash or a fingerprint of a canary. The report
@@ -1240,7 +1251,7 @@ carries the line's number as its own `line`:
 | a hit's `file` | its record in the export |
 | --- | --- |
 | `capture/requests.jsonl` | the `request` record whose `line` is the hit's `line`; the hit's `location` names a part of it ([Attribution](#attribution)). A header is named in lower case while the record keeps each name as received, so compare names in lower case; every header of that name is a candidate. A field of a form body is found by splitting `body`, which the record holds as text (`body_format` `text`), as the judge splits a query or form body: at each `&`, an empty piece skipped, each piece a name up to its first `=` (the whole piece, with an empty value, when it has none) and a value after it, both percent-decoded with `+` read as a space. A body is a form body when it is not JSON and the request's first `Content-Type` header, its name in any letter case, reads `application/x-www-form-urlencoded` in any letter case up to any `;`, spaces around it ignored ([Attribution](#attribution)) |
-| `capture/otlp/<signal>.jsonl` | the `telemetry` record whose `signal` is `<signal>` and whose `line` is the hit's `line`; the hit's span, log record or metric is inside its `record`. A line nested too deep for the export to walk has no record (below) |
+| `capture/otlp/<signal>.jsonl` | the `telemetry` record whose `signal` is `<signal>` and whose `line` is the hit's `line`; the hit's span, log record or metric is inside its `record`, the export request: the span at the hit's `span_index` and the log record at its `log_record`, each counted as [The JSON report](#the-json-report-canary-report1) says, or the metric its `metric` names. Find a span by its index, not by its name or id: two spans may share a name, a name may be withheld, and the export renumbers span ids (Normalized, below). A `traces`, `logs` or `metrics` hit with none of the three is outside them, at its `location` ([Locations](#locations)); a `raw` hit has no location and is placed by its line alone. A line nested too deep for the export to walk has no record (below) |
 | any other, under `capture/swept/` | none: a swept file is not exported (below), and the hit is placed by its file and line alone |
 
 Join on `line`, not on `request`. The request capture's first line is its

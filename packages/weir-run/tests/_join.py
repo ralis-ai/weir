@@ -2,9 +2,10 @@
 the judge's hits") tells a reader to do it, written from that text and
 not from the runner: a hit in the request capture is the `request` record
 whose `line` is the hit's line, a hit in a telemetry file the `telemetry`
-record of that file's signal whose `line` is the hit's line, and a hit's
-location names a part of a request record ("The request capture",
-locations by part).
+record of that file's signal whose `line` is the hit's line, a hit in a
+span the span at its `span_index` in that record ("The JSON report", how
+an index counts), and a hit's location names a part of a request record
+("The request capture", locations by part).
 """
 
 from __future__ import annotations
@@ -42,6 +43,27 @@ def record_of(hit: dict[str, Any], export: Sequence[dict[str, Any]]) -> dict[str
     return found[0]
 
 
+def spans(request: dict[str, Any]) -> list[dict[str, Any]]:
+    """The span objects of an OTLP export request in the order its index
+    counts them: every `resourceSpans[i].scopeSpans[j].spans` in turn."""
+    found: list[dict[str, Any]] = []
+    for resource in cast(list[object], request.get("resourceSpans") or []):
+        if not isinstance(resource, dict):
+            continue
+        for scope in cast(list[object], cast(dict[str, Any], resource).get("scopeSpans") or []):
+            if not isinstance(scope, dict):
+                continue
+            listed = cast(list[object], cast(dict[str, Any], scope).get("spans") or [])
+            found += [cast(dict[str, Any], s) for s in listed if isinstance(s, dict)]
+    return found
+
+
+def span_of(hit: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
+    """The span a traces hit names, in the `telemetry` record it joins."""
+    index: int = hit["span_index"]
+    return spans(record["record"])[index]
+
+
 def part(record: dict[str, Any], location: str) -> list[str]:
     """The strings of a request record at a judge location."""
     head, _, rest = location.partition(".")
@@ -77,12 +99,14 @@ def _fields(text: str, name: str) -> list[str]:
 def holds(record: dict[str, Any], hit: dict[str, Any]) -> bool:
     """Whether the record holds the hit's placement where the hit says: its
     placeholder at the hit's location in a request, or a part there the
-    export withholds whole; anywhere in a telemetry record, whose span ids
-    the export renumbers; anywhere in a request line the judge could not
-    read as a record, whose hits have no location."""
+    export withholds whole; anywhere in the span a telemetry hit in a span
+    names, and anywhere in a telemetry record for any other telemetry hit;
+    anywhere in a request line the judge could not read as a record, whose
+    hits have no location."""
     placeholder = f"<canary:{hit['placement']}>"
     if record["type"] == "telemetry":
-        return placeholder in json.dumps(record["record"])
+        where = span_of(hit, record) if hit["span_index"] is not None else record["record"]
+        return placeholder in json.dumps(where)
     if hit["location"] is None:
         return placeholder in json.dumps(record)
     return any(placeholder in s or s == WITHHELD for s in part(record, hit["location"]))

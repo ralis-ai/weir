@@ -3,6 +3,20 @@
 ## [Unreleased]
 
 ### Added
+- **A traces hit names its span's place in its export request**
+  (`weir-scan`). Each hit in the canary judge's JSON report has
+  `span_index`: for a hit in a span, the span's 0-based index among the
+  span objects of its OTLP export request, counted through every resource
+  and scope in order, as `log_record` counts log records; null otherwise.
+  Two spans of one request that share a name, and share an id or have
+  none, are now told apart: a value in both at one location is two hits,
+  one per span, where it was one. Hits in spans of one name are sorted by
+  the index, so they follow the request's order rather than their span
+  ids. In a `weir-run` capture export, which renumbers
+  span ids, a hit's span is the one at its `span_index` in the `telemetry`
+  record its `line` names. `canary-report/1` keeps its version; its schema
+  is regenerated
+  ([docs/canary.md](docs/canary.md#the-json-report-canary-report1)).
 - **Say what the check refused while a kept-out call ran** (`weir-run`). A
   tool that asks another service before it acts, such as a web-fetch tool
   that first has the domain vetted, gets the mock's refusal and may give
@@ -282,6 +296,14 @@
   record of the attempts flow is now a line of its own with its own count,
   as on stderr. Where no two names print alike, the output does not change
   ([docs/canary.md](docs/canary.md#the-coding-agent-check)).
+- **`weir audit` reads each span's own tool and message parts**
+  (`weir-scan`). Two spans of one OTLP request that shared a name, and
+  shared a span id or had none, were read as one record: a value in the
+  first one's tool arguments named the second one's `gen_ai.tool.name`,
+  and a value below a `tool_call` part's `arguments` in the first one's
+  `gen_ai.output.messages` could read the second one's part type and
+  count as `context` instead of `tool_call`. Each span is now its own
+  record, as [docs/audit.md](docs/audit.md#otlp-telemetry) says.
 - **An AWS access key id canary is always a key to weir's catalog**
   (`weir-run`). The catalog does not call a value a key when the characters
   after its prefix hold fewer than 8 different ones, and about 1

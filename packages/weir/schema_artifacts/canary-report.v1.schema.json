@@ -250,6 +250,16 @@
               "type": "null"
             }
           ]
+        },
+        "span_index": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -260,6 +270,7 @@
         "signal",
         "span",
         "span_id",
+        "span_index",
         "log_record",
         "metric",
         "sink",
