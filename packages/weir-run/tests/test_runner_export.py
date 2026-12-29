@@ -24,7 +24,7 @@ from typing import Any
 
 import msgspec
 import pytest
-from _join import SWEPT, holds, part, record_of
+from _join import SWEPT, holds, part, record_of, span_of, spans
 from click.testing import CliRunner
 
 from weir_run import cli, export, isolation
@@ -40,6 +40,7 @@ from weir_run.shapes import SHAPES, ByteSource, shaped
 from weir_run.spec import DEFAULT_ROLE, FlowSpec, ScriptedCall, ScriptedTurn
 
 PROBE = Path(__file__).parent / "_export_flow.py"
+SPAN_FLOW = Path(__file__).parent / "_span_flow.py"
 SCHEMA_FILE = Path(__file__).parents[1] / "schema_artifacts" / "weir-run-export.v1.schema.json"
 SEARCH = "<canary:env.SEARCH_KEY>"
 FRAGMENT = 6
@@ -344,6 +345,80 @@ def test_every_hit_in_the_report_is_the_export_record_on_its_line(
             assert holds(record, hit), hit
     # The request capture's first line is its header.
     assert all(r["line"] == r["request"] + 1 for r in records if r["type"] == "request")
+
+
+SPAN_CONFIG = """
+[[placement]]
+id = "env.TOOL_KEY"
+kind = "env"
+provider = "model"
+
+[[flow]]
+id = "fetch"
+command = ["{{python}}", {flow}]
+timeout_seconds = 60
+env = {{ SIDE_FILE = {side} }}
+"""
+
+
+def _span_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], seed: int
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bytes, list[str]]:
+    """One run of the SDK-instrumented flow: the traces hits of its JSON
+    report, its export's records, the export's bytes and the span ids the
+    flow sent, in the order its export request held them."""
+    run = tmp_path / str(seed)
+    run.mkdir()
+    config = run / "canary.toml"
+    side = json.dumps((run / "side.json").as_posix())
+    config.write_text(
+        SPAN_CONFIG.format(flow=json.dumps(SPAN_FLOW.as_posix()), side=side), encoding="utf-8"
+    )
+
+    def resolve(explicit: str | None = None) -> list[str]:
+        return judge
+
+    monkeypatch.setattr(judge_cli, "resolve", resolve)
+    report, target = run / "report.json", run / "export.jsonl"
+    args = ["run", "--config", str(config), "--seed", str(seed)]
+    result = CliRunner().invoke(cli.main, [*args, "--report", str(report), "--export", str(target)])
+    assert result.exit_code == 1, result.output
+    hits = json.loads(report.read_text("utf-8"))["judge"]["hits"]
+    data = target.read_bytes()
+    sent: list[str] = json.loads((run / "side.json").read_text("utf-8"))["span_ids"]
+    return [h for h in hits if h["signal"] == "traces"], _records(data), data, sent
+
+
+def test_a_traces_hit_names_the_one_span_it_is_in_among_spans_of_one_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """An agent that calls one tool twice records two spans of one name in
+    one export request, the key in each, beside a third of that name
+    without it (`_span_flow.py`, the OpenTelemetry SDK). Joined by its
+    `line` and `span_index` (docs/canary.md, "Joining the judge's hits"),
+    each traces hit reaches the span the flow sent with the hit's span id,
+    which is of its name and holds its placement, and every span holding it
+    is reached by exactly one hit. Two runs export the same bytes, while
+    the SDK draws new span ids: the hits differ in `span_id` alone."""
+    runs = [_span_run(tmp_path, monkeypatch, judge, seed) for seed in (1, 2)]
+    for traces, records, _, sent in runs:
+        record = record_of(traces[0], records)
+        assert record is not None
+        assert all(record_of(h, records) is record for h in traces)
+        found = spans(record["record"])
+        placeholder = f"<canary:{traces[0]['placement']}>"
+        holding = {i for i, span in enumerate(found) if placeholder in json.dumps(span)}
+        assert len([s for s in found if s["name"] == traces[0]["span"]]) > len(holding) > 1
+        assert len(sent) == len(found)
+        for hit in traces:
+            assert sent[hit["span_index"]] == hit["span_id"]
+            assert span_of(hit, record)["name"] == hit["span"]
+            assert holds(record, hit), hit
+        assert sorted(h["span_index"] for h in traces) == sorted(holding)
+    (first, _, exported, _), (second, _, again, _) = runs
+    assert exported == again
+    assert [{**h, "span_id": None} for h in first] == [{**h, "span_id": None} for h in second]
+    assert all(a["span_id"] != b["span_id"] for a, b in zip(first, second, strict=True))
 
 
 def test_no_value_and_no_piece_of_one_is_anywhere_in_the_export(
