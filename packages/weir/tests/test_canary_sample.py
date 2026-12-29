@@ -68,7 +68,7 @@ def _expected_leaks() -> list[_Expected]:
                                         "otlp.jsonl",
                                         line,
                                         span["name"],
-                                        f"attributes.{attribute['key']}",
+                                        "attributes" + fx.member(attribute["key"]),
                                     )
                                 )
     return found

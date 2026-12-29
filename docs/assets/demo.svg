@@ -10,7 +10,7 @@
 <text class="r r0 c" x="22" y="50">$</text>
 <text class="r r0" x="39" y="50" fill="#e6edf3" clip-path="url(#k0)" xml:space="preserve">weir canary judge --sample</text>
 <text class="r r1" x="22" y="71" fill="#ff7b72" xml:space="preserve">LEAK env.SAMPLE_SERVICE_KEY file=canary-sample/otlp.jsonl:1 signal=traces</text>
-<text class="r r2" x="22" y="92" fill="#ff7b72" xml:space="preserve">  span="call_service" at=attributes.app.client.config form=raw</text>
+<text class="r r2" x="22" y="92" fill="#ff7b72" xml:space="preserve">  span="call_service" at=attributes["app.client.config"] form=raw</text>
 <text class="r r3" x="22" y="113" fill="#8b949e" xml:space="preserve">coverage: 2 placements (1 leaked, 1 exercised, 0 not exercised, 1 required), 1 flows (1 ok),</text>
 <text class="r r4" x="22" y="134" fill="#8b949e" xml:space="preserve">  1 files, 3 spans, 0 log records, 0 metric data points, 29 strings, 1345 bytes swept</text>
 <text class="r r5" x="22" y="155" fill="#8b949e" xml:space="preserve">network not isolated: direct connections were not observed</text>

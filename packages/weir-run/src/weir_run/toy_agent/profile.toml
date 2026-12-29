@@ -4,8 +4,11 @@
 
 name = "toy-agent"
 api = "messages"                     # the model API the agent speaks
-command = ["{python}", "{profile_dir}/coding_agent.py", "Tidy up the project."]
-version_command = ["{python}", "{profile_dir}/coding_agent.py", "--version"]
+# `{toy_agent}` is the toy's file in whichever weir-run runs the config,
+# filled in when a flow starts, so a kept config names no folder of the
+# machine that wrote it.
+command = ["{python}", "{toy_agent}", "Tidy up the project."]
+version_command = ["{python}", "{toy_agent}", "--version"]
 telemetry = "none"                   # the toy sends none
 
 [models]

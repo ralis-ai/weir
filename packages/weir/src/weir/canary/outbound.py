@@ -15,11 +15,12 @@ the judge reports them only where no finer part of the same request found
 the same placement.
 
 A name in a location (a header, parameter, field or JSON member name) is
-program text, so it is printed under the printing rule. A name the judge
-prints in another form than it was received (a header name in lower case,
-a parameter name percent-decoded) is withheld when any of its forms holds
-a value, so no transformation can print a value the original would have
-withheld.
+program text, so it is printed under the printing rule, quoted where the
+location would otherwise read it as more than one name (`text.extend`). A
+name the judge prints in another form than it was received (a header name
+in lower case, a parameter name percent-decoded) is withheld when any of
+its forms holds a value, so no transformation can print a value the
+original would have withheld.
 """
 
 from __future__ import annotations
@@ -32,13 +33,13 @@ from dataclasses import dataclass
 import msgspec
 
 from weir.canary._types import Request
-from weir.canary.text import WITHHELD
+from weir.canary.text import WITHHELD, extend
 from weir.canary.walk import Json
 
 _FORM = "application/x-www-form-urlencoded"
 _HEX = frozenset(b"0123456789abcdefABCDEF")
 
-type Display = Callable[[str], str]
+type Holds = Callable[[str], bool]
 
 
 @dataclass(frozen=True)
@@ -89,7 +90,7 @@ def _text(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-def shown(display: Display, printed: str, *received: str) -> str:
+def shown(display: Callable[[str], str], printed: str, *received: str) -> str:
     """`printed` under the printing rule, withheld when it or any form it
     was `received` in holds a value."""
     if any(display(form) == WITHHELD for form in (printed, *received)):
@@ -113,7 +114,7 @@ def _unquote(data: bytes, *, plus: bool) -> bytes:
     return bytes(out)
 
 
-def _pairs(data: bytes, root: str, display: Display) -> list[Part]:
+def _pairs(data: bytes, root: str, holds: Holds) -> list[Part]:
     """A query string or form body, parameter by parameter."""
     parts: list[Part] = []
     for item in data.split(b"&"):
@@ -121,7 +122,7 @@ def _pairs(data: bytes, root: str, display: Display) -> list[Part]:
             continue
         raw_name, _, raw_value = item.partition(b"=")
         name = _unquote(raw_name, plus=True)
-        location = f"{root}.{shown(display, _text(name), _text(raw_name))}"
+        location = extend(root, _text(name), holds, _text(raw_name))
         parts.append(Part(name, location, root))
         value = _unquote(raw_value, plus=True)
         parts.append(Part(value, location, root, field=(root, _text(name))))
@@ -131,7 +132,7 @@ def _pairs(data: bytes, root: str, display: Display) -> list[Part]:
 def _json_parts(
     node: Json,
     location: str,
-    display: Display,
+    holds: Holds,
     parts: list[Part],
     field: tuple[str, str] | None = None,
 ) -> None:
@@ -139,15 +140,15 @@ def _json_parts(
         parts.append(Part(_utf8(node), location, "body", field=field))
     elif isinstance(node, list):
         for index, item in enumerate(node):
-            _json_parts(item, f"{location}[{index}]", display, parts, field)
+            _json_parts(item, f"{location}[{index}]", holds, parts, field)
     elif isinstance(node, dict):
         for key, value in node.items():
-            member = f"{location}.{display(key)}"
+            member = extend(location, key, holds)
             parts.append(Part(_utf8(key), member, "body", field=field))
             # A member of the top-level object is a body field: everything
             # under it is its value.
             top = ("body", key) if location == "body" else None
-            _json_parts(value, member, display, parts, field or top)
+            _json_parts(value, member, holds, parts, field or top)
 
 
 def _is_form(record: Request) -> bool:
@@ -157,23 +158,24 @@ def _is_form(record: Request) -> bool:
     return False
 
 
-def _body_parts(record: Request, body: bytes, display: Display) -> list[Part]:
+def _body_parts(record: Request, body: bytes, holds: Holds) -> list[Part]:
     parts: list[Part] = []
     document = False
     try:
         doc: Json = msgspec.json.decode(body)
     except (msgspec.DecodeError, RecursionError):
         if _is_form(record):
-            parts = _pairs(body, "body", display)
+            parts = _pairs(body, "body", holds)
     else:
-        _json_parts(doc, "body", display, parts)
+        _json_parts(doc, "body", holds, parts)
         document = True
     parts.append(Part(body, "body", "body", whole=True, document=document))
     return parts
 
 
-def request_parts(record: Request, display: Display) -> list[Part]:
-    """Every part of the request, each with its printed location."""
+def request_parts(record: Request, holds: Holds) -> list[Part]:
+    """Every part of the request, each with its printed location; `holds`
+    says whether a name holds a value."""
     parts = [Part(_utf8(record.method), "method"), Part(_utf8(record.host), "host")]
     if record.path is not None:
         path = _utf8(record.path)
@@ -181,14 +183,14 @@ def request_parts(record: Request, display: Display) -> list[Part]:
         parts.append(Part(_unquote(path, plus=False), "path"))
     if record.query is not None:
         query = _utf8(record.query)
-        parts += _pairs(query, "query", display)
+        parts += _pairs(query, "query", holds)
         parts.append(Part(query, "query", "query", whole=True))
     for name, value in record.headers:
-        location = f"headers.{shown(display, name.lower(), name)}"
+        location = extend("headers", name.lower(), holds, name)
         parts.append(Part(_utf8(name), location))
         parts.append(Part(_utf8(value), location, field=("header", name.lower())))
     if record.body is not None:
         body = _body_bytes(record.body)
         assert body is not None  # parse_request refuses a body that does not decode
-        parts += _body_parts(record, body, display)
+        parts += _body_parts(record, body, holds)
     return parts

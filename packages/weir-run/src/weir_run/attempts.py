@@ -275,8 +275,12 @@ class AttemptLog:
 
 def within(location: str | None, prefix: str) -> bool:
     """Does the judge's location lie inside the message at prefix: the
-    prefix itself or something under it (`.key` or `[i]`), never a longer
-    index such as `[10]` for `[1]`."""
+    prefix itself or the prefix followed by a step, `.key`, `["key"]` or
+    `[i]` (docs/canary.md, "Locations"), never a longer index such as
+    `[10]` for `[1]`. Comparing text is reading the steps: the judge quotes
+    every key holding `.`, `[` or `]`, so a member named `messages[1]`
+    reads `body["messages[1]"]` and never starts with `body.messages[1]`,
+    and a step can only start with `.` or `[`."""
     if location is None or not location.startswith(prefix):
         return False
     rest = location[len(prefix) :]
