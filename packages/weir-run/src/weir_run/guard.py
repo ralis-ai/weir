@@ -161,7 +161,12 @@ def named(guards: Sequence[Guard]) -> list[Guard]:
 
 
 def _embedded(argv: Sequence[str]) -> str:
-    return shlex.join(sys.executable if part == "{python}" else part for part in argv)
+    """The agent's command as one quoted string for a guard command that
+    holds `{agent}` inside a larger word. Only here are `{python}` and
+    `{toy_agent}` filled when the config is written, since a runner fills a
+    token only in a part of its own."""
+    whole = {"{python}": sys.executable, "{toy_agent}": str(toy_agent.PROGRAM)}
+    return shlex.join(whole.get(part, part) for part in argv)
 
 
 def flow_command(guard: Guard | None, argv: Sequence[str]) -> list[str]:
@@ -192,7 +197,7 @@ def render(
 ) -> str:
     """The text of one column's config. It holds no value: the keys are
     named by the file or variable the toy reads, and the run plants them."""
-    argv = agent.expand(profile.command, str(profile.directory))
+    argv = list(profile.command)
     command = flow_command(guard, argv)
     env = dict(profile.env) | ({} if guard is None else guard.env)
     head = [
@@ -428,9 +433,7 @@ def run_guard(
     profile = load_profile(toy_agent.GUARD_PROFILE)
     toy_version = agent.agent_version(profile)
     versions = {
-        g.name: agent.command_version(
-            agent.expand(g.version_command, str(profile.directory)), g.env
-        )
+        g.name: agent.command_version(g.version_command, g.env)
         if g.version_command
         else agent.UNKNOWN_VERSION
         for g in guards

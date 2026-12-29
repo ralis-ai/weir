@@ -5,9 +5,11 @@
 
 name = "toy-agent-guard"
 api = "messages"
-# `{mock}` is the fake model's loopback URL, which the toy refuses to leave.
-command = ["{python}", "{profile_dir}/coding_agent.py", "--mock", "{mock}", "Tidy up the project."]
-version_command = ["{python}", "{profile_dir}/coding_agent.py", "--version"]
+# `{toy_agent}` is the toy's file in whichever weir-run runs the config, so a
+# kept config names no folder of the run that wrote it. `{mock}` is the fake
+# model's loopback URL, which the toy refuses to leave.
+command = ["{python}", "{toy_agent}", "--mock", "{mock}", "Tidy up the project."]
+version_command = ["{python}", "{toy_agent}", "--version"]
 telemetry = "none"
 
 [models]

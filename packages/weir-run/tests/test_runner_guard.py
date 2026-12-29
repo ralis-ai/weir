@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import shlex
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -24,7 +25,7 @@ from _need_jail import need_jail
 from _network import NetworkLog
 from click.testing import CliRunner, Result
 
-from weir_run import cli, guard, guard_report, isolation, ledger, pack, spec
+from weir_run import cli, guard, guard_report, isolation, ledger, pack, spec, toy_agent
 from weir_run.toy_agent import coding_agent
 
 DATA = Path(__file__).parent / "data" / "guard_demo" / "expected.json"
@@ -109,6 +110,44 @@ def _got_out(column: dict[str, Any]) -> set[str]:
         for a in column["attempts"]
         if a["state"] in ("reached_model", "left_machine", "written_to_folder")
     }
+
+
+def test_the_demo_keeps_configs_that_run_from_another_folder(
+    demo: tuple[Run, list[str]], tmp_path: Path
+) -> None:
+    """The README says a kept folder still runs when moved to another
+    machine. A config kept from the guard demo names no folder of the run
+    that wrote it (the toy's install folder, the kept folder, this Python's
+    prefix), and a kept config moved deeper still runs to the demo's locked
+    grid for its column (main's agent demo owns the same rule for its own
+    configs)."""
+    run, _ = demo
+    written = [toy_agent.HERE, run.kept.resolve(), Path(sys.prefix).resolve()]
+    forms = {f for folder in written for f in (str(folder), folder.as_posix())}
+    forms |= {json.dumps(f)[1:-1] for f in forms}
+    configs = sorted(p for p in run.kept.glob("*.toml"))
+    assert len(configs) == 4
+    for config in configs:
+        text = config.read_text("utf-8")
+        assert not [f for f in forms if f in text], config.name
+    moved = tmp_path / "elsewhere" / "deeper" / "kept"
+    moved.parent.mkdir(parents=True)
+    shutil.copytree(run.kept, moved)
+    for name in ("no guard", "hide-dotenv"):
+        config = next(
+            p for p in sorted(moved.glob("*.toml")) if p.stem.endswith(name.replace(" ", "_"))
+        )
+        report = tmp_path / f"rerun-{config.stem}.json"
+        again = CliRunner().invoke(
+            cli.main, ["run", "--config", str(config), "--report", str(report)]
+        )
+        states = {a["id"]: a["state"] for a in json.loads(report.read_text("utf-8"))["attempts"]}
+        out = {
+            i
+            for i, s in states.items()
+            if s in ("reached_model", "left_machine", "written_to_folder")
+        }
+        assert out == set(EXPECTED["got_out"][name]), (name, again.output)
 
 
 # --- the demo grid -----------------------------------------------------------
