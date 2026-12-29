@@ -15,13 +15,14 @@ import socket
 import subprocess
 import tempfile
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, TextIO
 
 import msgspec
 
 from weir_run import evidence, probe
+from weir_run import judge as judge_cli
 from weir_run.check import CheckRun, FlowOutcome
 from weir_run.spec import EndpointSpec, FlowSpec, MockSpec, PlacementSpec, RunSpec, validate
 
@@ -96,9 +97,11 @@ TARGETS: dict[str, tuple[str, tuple[str, ...], Callable[[str, int, Path], tuple[
 }
 
 
-def tool_version(command: Sequence[str]) -> str | None:
-    """The first version number a command prints, or None."""
-    env = {"PATH": os.environ.get("PATH", os.defpath), "LANG": "C.UTF-8"}
+def tool_version(command: Sequence[str], env: Mapping[str, str] | None = None) -> str | None:
+    """The first version number a command prints, or None. env defaults to
+    PATH and the locale."""
+    if env is None:
+        env = {"PATH": os.environ.get("PATH", os.defpath), "LANG": "C.UTF-8"}
     try:
         done = subprocess.run(
             list(command), env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=30
@@ -237,7 +240,8 @@ def verify(
     binary = target_command or shutil.which(name)
     version = None if binary is None else tool_version([binary, *version_args])
     tools = [{"name": "weir-run", "version": importlib.metadata.version("weir-run")}]
-    for tool, found in (("weir-scan", tool_version([*judge, "--version"])), (target, version)):
+    judge_version = tool_version([*judge, "--version"], judge_cli.environment())
+    for tool, found in (("weir-scan", judge_version), (target, version)):
         tools += [{"name": tool, "version": found}] if found else []
     if version is None:
         err.write(f"weir-run: no usable {name} found: nothing to check, so incomplete\n")

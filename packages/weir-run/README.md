@@ -42,7 +42,18 @@ exit 0 clean and complete | 1 a finding: a canary leaked, or a tool ran without 
   `weir canary judge` reads the ledger's `network` and `direct` records
   and takes `--requests` (the request sink), and 0.7.0 the first with
   `weir --version`, which a run's evidence record names;
-  without a judge it exits 2 before running anything.
+  without a judge it exits 2 before running anything, and says whether
+  the `weir` it found cannot start at all or has no canary judge. The
+  judge's environment holds `PATH`, the locale, `SYSTEMROOT` on Windows
+  and the variables its Python finds a user-site install by: `HOME`
+  (`APPDATA` and `USERPROFILE` on Windows), and `PYTHONUSERBASE` and
+  `PYTHONNOUSERSITE` when set. So the `weir` that
+  `pip install --user weir-run` writes runs, and no other variable of the
+  job reaches the judge. Without `--weir` the runner takes the `weir`
+  beside its Python, else the one in that Python's user scripts folder
+  (where `pip install --user` writes it, off `PATH` by default on
+  Windows), unless its user site is off, as in a virtual environment
+  made without `--system-site-packages`, else the first on `PATH`.
 - **Local and offline.** The mock binds `127.0.0.1` on a port the OS picks;
   there is no option to bind anything else. Every flow gets the mock as its
   HTTP and HTTPS proxy, and the mock refuses every proxied request: a
@@ -1207,10 +1218,11 @@ capture, and fails the test unless the result is clean. To assert on the
 result yourself, call `result = canary_check.judge()` (`result.code`,
 `result.report`). `endpoint(..., tool="web_search")` names the tool that
 calls an endpoint, as `tool` does in a config. The judge is the `weir`
-beside the interpreter or on
-`PATH`; override the `canary_judge_command` fixture to use another. Flows
-run isolated as under `weir-run run`; `--canary-require-isolation` is the
-pytest option (see [Network isolation](#network-isolation)).
+beside the interpreter, in its user scripts folder or on `PATH`, as for
+`weir-run run`; override the `canary_judge_command` fixture to use
+another. Flows run isolated as under `weir-run run`;
+`--canary-require-isolation` is the pytest option (see
+[Network isolation](#network-isolation)).
 
 ## Limits of this release
 

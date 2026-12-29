@@ -14,8 +14,8 @@ plugin judges, prints the redacted flow output and the value-free report,
 deletes the ledger and the capture, and fails the test unless the result is
 clean. Call `judge()` yourself to assert on the result instead.
 
-The judge is `weir` beside this interpreter or on PATH; override the
-`canary_judge_command` fixture to use another.
+The judge is `weir` beside this interpreter, in its user scripts folder
+or on PATH; override the `canary_judge_command` fixture to use another.
 
 Flows run in a loopback-only network namespace where one can be made, as
 under `weir-run run`. `pytest --canary-require-isolation` makes a check

@@ -13,6 +13,7 @@ the evidence record it wrote.
 from __future__ import annotations
 
 import hashlib
+import importlib.metadata
 import json
 import sys
 from dataclasses import replace
@@ -22,6 +23,7 @@ from typing import Any
 import msgspec
 import pytest
 from _forms import forms
+from _user_site import install_weir, runner_home, user_site
 from click.testing import CliRunner, Result
 
 from weir_run import cli, evidence, evidence_v1, isolation, verify
@@ -248,6 +250,22 @@ def test_a_record_the_judge_does_not_call_clean_is_incomplete(
     assert "judge_not_clean" in _enum("Incomplete", "reason")
     assert [i["reason"] for i in record["incomplete"]] == ["judge_not_clean"]
     assert _result_of(tmp_path, record) == "FAILED"
+
+
+@posix_only
+def test_a_judge_in_a_user_site_is_named_in_the_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated: None
+) -> None:
+    """The record names the weir-scan that judged the run. A `weir` that
+    `pip install --user` wrote answers `weir --version` only where its
+    Python finds the user site, through the runner's HOME, as it judges."""
+    base, env = user_site(tmp_path)
+    runner_home(monkeypatch, env["HOME"])
+    weir = install_weir(base, env)
+    result, record, _ = _verify(tmp_path, [str(weir)], "clean")
+    assert result.exit_code == 0, result.output
+    tools = {t["name"]: t["version"] for t in record["tools"]}
+    assert tools.get("weir-scan") == importlib.metadata.version("weir-scan")
 
 
 UNKNOWN_REASON = "a_reason_this_verify_does_not_know"

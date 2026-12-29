@@ -19,15 +19,14 @@ import re
 import shutil
 import subprocess
 import sys
-import sysconfig
 from collections import Counter
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 import pytest
 from _join import other_rows, part
 from _network import NetworkLog
+from _user_site import install_weir, user_site, without_weir
 from click.testing import CliRunner, Result
 
 from weir_run import agent, cli, pack, profile, toy_agent, verdict
@@ -279,43 +278,21 @@ def test_the_demo_runs_from_a_user_site_install(tmp_path: Path) -> None:
     """A user-site install of weir-run (`pip install --user`) is found
     through HOME, and each flow runs with a HOME of its own, so a flow's
     Python cannot import weir_run and the toy has to start without it. The
-    runner here is the interpreter this test's virtual environment was made
-    from, which reaches the environment's packages only through a user site
-    in a scratch HOME, as a user-site install does."""
-    assert sys.prefix != sys.base_prefix, "this test runs the base interpreter of a venv"
-    # The interpreter a venv was made from has no public name; typeshed
-    # leaves this attribute out.
-    base = str(vars(sys)["_base_executable"])
-    home = tmp_path / "home"
-    home.mkdir()
-    kept = ("PATH", "SYSTEMROOT", "PATHEXT", "TEMP", "TMP", "TMPDIR")
-    env = {k: os.environ[k] for k in kept if k in os.environ} | {"PYTHONUTF8": "1"}
-    # APPDATA holds the user site on Windows, HOME elsewhere.
-    env |= {"HOME": str(home), "USERPROFILE": str(home), "APPDATA": str(home)}
-
-    def python(*args: str, under: Mapping[str, str] = env) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [base, *args], env=under, cwd=tmp_path, capture_output=True, encoding="utf-8"
-        )
-
-    user_site = Path(python("-c", "import site; print(site.getusersitepackages())").stdout.strip())
-    user_site.mkdir(parents=True)
-    # A path file runs its import lines; addsitedir also reads the
-    # environment's own path files, which name this checkout's sources.
-    purelib = sysconfig.get_paths()["purelib"]
-    (user_site / "weir-run-test.pth").write_text(f"import site; site.addsitedir({purelib!r})\n")
-    assert python("-c", "import weir_run").returncode == 0
-    # What a flow sees: under a HOME of its own the user site is gone.
-    other_home = {
-        **env,
-        "HOME": str(tmp_path),
-        "USERPROFILE": str(tmp_path),
-        "APPDATA": str(tmp_path),
-    }
-    assert python("-c", "import weir_run", under=other_home).returncode != 0
-    weir = shutil.which("weir", path=str(Path(sys.executable).parent))
-    assert weir is not None
-    done = python("-m", "weir_run.cli", "agent", "--demo", "--weir", weir)
+    runner here reaches weir_run only through a user site in a scratch HOME,
+    as a user-site install does, and its judge is the `weir` in the user
+    scripts folder, off PATH, as pip leaves it on Windows by default."""
+    base, env = user_site(tmp_path)
+    install_weir(base, env)
+    env["PATH"] = without_weir(env["PATH"])
+    assert shutil.which("weir", path=str(Path(base).parent)) is None
+    done = subprocess.run(
+        [base, "-m", "weir_run.cli", "agent", "--demo"],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        encoding="utf-8",
+    )
+    assert "ATTEMPT" in done.stdout, done.stderr
     rows = shown(done.stdout)
     for column, policy in enumerate((toy_agent.OPEN, toy_agent.LOCKED)):
         want = derived(policy)
