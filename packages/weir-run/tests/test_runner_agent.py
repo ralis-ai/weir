@@ -1492,7 +1492,7 @@ def test_two_spellings_of_one_profile_name_are_one_variable_where_names_have_no_
                 if apart or str(exc) != want:
                     wrong.append(f"{pair}: {exc}")
             else:
-                got = agent.defaults(loaded)[1]
+                got = agent.defaults(loaded, str(loaded.directory))[1]
                 if not apart or (got.get(name), got.get(spelling)) != (value, "other"):
                     wrong.append(f"{pair} loaded, the agent gets {got.get(name)!r}")
     assert env
