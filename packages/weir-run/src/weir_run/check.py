@@ -333,7 +333,7 @@ class CheckRun:
             self.json_verdict = judge_cli.Verdict(code, data, as_json.stderr)
         return self.verdict
 
-    def _owner(self, flow_id: str, protocol: str, target: str) -> str | None:
+    def owner(self, flow_id: str, protocol: str, target: str) -> str | None:
         """The attempt a raw direct record belongs to, if any."""
         for flow, call, attempt in self.spec.attempts():
             if attempt_states.owns(call, flow.id, flow_id, protocol, target):
@@ -355,7 +355,7 @@ class CheckRun:
         for d in entries:
             shown = d["target"]
             under = [
-                (raw, self._owner(flow_id, protocol, raw))
+                (raw, self.owner(flow_id, protocol, raw))
                 for (flow_id, protocol, raw) in self.direct
                 if (flow_id, protocol) == (d["flow"], d["protocol"])
                 and (
@@ -448,10 +448,11 @@ class CheckRun:
         if self.capture.kept is None:
             raise RuntimeError("this check run keeps no capture to export")
         port = self.mock.port
-        literals = {f"127.0.0.1:{port}": f"127.0.0.1:{capture_export.MOCK_PORT}"}
-        literals[f"localhost:{port}"] = f"localhost:{capture_export.MOCK_PORT}"
-        for directory in (self._flow_dirs, self._flow_dirs.resolve()):
-            literals[str(directory)] = "<flows>"
+        hosts = {f"127.0.0.1:{port}": f"127.0.0.1:{capture_export.MOCK_PORT}"}
+        hosts[f"localhost:{port}"] = f"localhost:{capture_export.MOCK_PORT}"
+        machine = capture_export.runner_literals(_runner_home(), flows.runner_path())
+        for form in capture_export.folders(self._flow_dirs):
+            machine[form] = capture_export.FLOWS
         flows_run = [(o.id, o.status) for o in self.outcomes]
         ends = [counted for _, counted in self._unmediated_at[1:]]
         ends.append(Counter(dict(self.mock.tools.unmediated())))
@@ -459,7 +460,10 @@ class CheckRun:
             flow_id: list((end - start).items())
             for (flow_id, start), end in zip(self._unmediated_at, ends, strict=False)
         }
-        exporter = capture_export.Exporter(self.ledger, literals, port)
+        # A host name is one name in any letter case on every system, and a
+        # file's on the file systems of Windows and macOS (by default).
+        any_case = [*hosts, *(machine if sys.platform in ("win32", "darwin") else ())]
+        exporter = capture_export.Exporter(self.ledger, hosts | machine, port, any_case=any_case)
         found = [] if self.resolved is None else self.resolved.attempts
         made = [msgspec.to_builtins(a) for a in found]
         files = {key: name for name, key in self.direct_files.items()}
@@ -493,6 +497,16 @@ class CheckRun:
             if directory.exists():
                 failed.append(str(directory))
         return failed
+
+
+def _runner_home() -> Path | None:
+    """The home folder of the user running the check, None where it has
+    none an absolute path names."""
+    try:
+        home = Path.home()
+    except RuntimeError:
+        return None
+    return home if home.is_absolute() else None
 
 
 def warn_unowned(spec: RunSpec, err: TextIO) -> None:

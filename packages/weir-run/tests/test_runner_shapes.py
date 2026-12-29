@@ -1,8 +1,9 @@
 """Canary values against docs/canary.md "Canary values".
 
-Provider shapes are judged by weir's own catalog: each shaped value must
-pass its class's eligibility pattern and none of its reject patterns, read
-from the committed catalog file (the runner never imports weir).
+Provider shapes are judged by weir's own catalog: each value a ledger would
+plant must pass its class's eligibility pattern, none of its reject patterns
+and its distinct-character floor, read from the committed catalog file (the
+runner never imports weir).
 """
 
 from __future__ import annotations
@@ -35,6 +36,11 @@ CLASS_OF_SHAPE = {
     "google-aq": "google_api_key",
     "aws-access-key-id": "aws_access_key_id",
 }
+# Seeded, so a test reads the same draws on every run and fails only when the
+# code or the catalog changes. The 24th raw value this seed draws for the
+# github, google, google-aq and openai shapes has a body opening "FAke",
+# which the catalog rejects and generate() refuses.
+SEED = 22541
 
 
 def _catalog_class(name: str) -> dict[str, Any]:
@@ -49,12 +55,36 @@ def test_every_provider_shape_maps_to_a_catalog_class() -> None:
 @pytest.mark.parametrize("shape", sorted(CLASS_OF_SHAPE))
 def test_shaped_values_are_keys_to_weirs_catalog(shape: str) -> None:
     eligibility = _catalog_class(CLASS_OF_SHAPE[shape])["eligibility"]
-    make = shaped(ByteSource(), shape)
+    make = shaped(ByteSource(SEED), shape)
     for _ in range(50):
-        value = make()
+        # Ledger.plant draws through generate(); the other values and ids it
+        # passes can only refuse more.
+        value = generate(make, (), ())
         assert re.fullmatch(eligibility["pattern"], value)
         assert not any(re.fullmatch(r, value) for r in eligibility["reject_patterns"])
-        assert len(set(value)) >= eligibility["min_distinct_chars"]
+        # weir counts distinct characters after the class's prefix, which is
+        # the shape's prefix here: over the whole value, sk-proj- alone
+        # supplies 7 of the 8.
+        (body,) = SHAPES[shape].parts(value)
+        assert len(set(body)) >= eligibility["min_distinct_chars"]
+
+
+# The first aws-access-key-id body this seed's raw stream draws holds 7
+# different characters, one below the catalog's floor.
+BELOW_FLOOR_SEED = 84302
+
+
+def test_a_body_below_the_catalogs_distinct_floor_is_drawn_again() -> None:
+    """docs/canary.md "Canary values": weir's catalog does not call a value
+    a key when its body holds too few different characters, so a ledger
+    never plants one."""
+    shape = SHAPES["aws-access-key-id"]
+    floor = _catalog_class(CLASS_OF_SHAPE["aws-access-key-id"])["eligibility"]["min_distinct_chars"]
+    raw = ByteSource(BELOW_FLOOR_SEED).choose(shape.alphabet, shape.body_length)
+    assert len(set(raw)) == floor - 1, "pick a seed whose first raw body sits one below the floor"
+    value = generate(shaped(ByteSource(BELOW_FLOOR_SEED), "aws-access-key-id"), (), ())
+    (body,) = shape.parts(value)
+    assert len(set(body)) >= floor
 
 
 @pytest.mark.parametrize("shape", sorted(SHAPES))
@@ -69,7 +99,7 @@ def test_bodies_use_only_alphanumerics_after_the_prefix(shape: str) -> None:
 
 def test_generic_values_carry_no_provider_prefix() -> None:
     prefixes = [s.prefix for s in SHAPES.values() if s.prefix]
-    value = shaped(ByteSource(), "generic")()
+    value = shaped(ByteSource(SEED), "generic")()
     assert not any(value.startswith(p) for p in prefixes)
 
 

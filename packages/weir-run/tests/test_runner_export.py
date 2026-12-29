@@ -14,10 +14,12 @@ import base64
 import gzip
 import http.client
 import json
+import os
 import re
+import sys
 import threading
 import urllib.parse
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 import msgspec
@@ -202,15 +204,18 @@ def test_a_value_a_client_folded_to_lower_case_is_withheld_wherever_it_lands(
 def test_the_mock_origin_reads_as_mock_port_in_every_encoded_form(
     exported: tuple[bytes, list[str], int],
 ) -> None:
-    """A resource indicator percent-encoded in upper-case hex and one in
-    lower-case hex, and the port in `server.port` (OTLP/JSON's string
-    intValue) and `url.port` (an integer), all read `<mock-port>`."""
+    """A resource indicator percent-encoded in upper-case hex, one in
+    lower-case hex and one whose host name is in upper case, as a host
+    name is one name in any letter case, and the port in `server.port`
+    (OTLP/JSON's string intValue) and `url.port` (an integer), all read
+    `<mock-port>`."""
     data, _, port = exported
     records = _records(data)
     form = urllib.parse.parse_qs(_search(records, "/ep/search/token")["body"])
     assert form == {
         "resource": ["http://127.0.0.1:<mock-port>/mcp"],
         "audience": ["http://localhost:<mock-port>/mcp"],
+        "issuer": ["http://localhost:<mock-port>/mcp"],
     }
     attributes = _attributes(records)
     assert attributes["server.port"] == {"intValue": "<mock-port>"}
@@ -573,6 +578,256 @@ def test_a_rig_made_literal_in_base64_at_any_offset_reads_the_same_on_two_runs(
     assert written[0] == written[1]
     body = _records(written[0])[1]["body"]
     assert body.count("127.0.0.1:<mock-port>") == 6 and body.count("<flows>") == 6
+
+
+MACHINE = r"""
+import base64, json, os, urllib.parse, urllib.request
+from pathlib import Path
+home = os.environ["RUNNER_HOME"]
+sent = {
+    "raw": home,
+    "resolved": os.path.realpath(home),
+    "slashes": Path(home).as_posix(),
+    "nested": json.dumps({"cwd": home}).replace("/", "\\/"),
+    "url": urllib.parse.quote(home, safe=""),
+    "base64": base64.b64encode(home.encode()).decode(),
+    "under": os.path.join(home, "src", "agent"),
+    "env": "PATH=" + os.environ["PATH"],
+    "lone": os.environ["PATH"].split(os.pathsep)[0],
+    "outside": os.environ["OUTSIDE"],
+    "cased": home.swapcase(),
+}
+drive, rest = os.path.splitdrive(home)
+if drive:
+    flow_home = Path(os.environ["HOME"]).as_posix()
+    sent["shell"] = "/" + drive[0].lower() + rest.replace("\\", "/")
+    sent["drive"] = drive.lower() + rest
+    sent["flows"] = "/" + flow_home[0].lower() + flow_home[2:]
+    import ctypes
+    size = ctypes.windll.kernel32.GetShortPathNameW(home, None, 0)
+    short = ctypes.create_unicode_buffer(size)
+    ctypes.windll.kernel32.GetShortPathNameW(home, short, size)
+    sent["short"] = short.value
+with open(os.environ["SIDE_FILE"], "w", encoding="utf-8") as side:
+    json.dump(sent, side)
+request = urllib.request.Request(
+    os.environ["NOTES_BASE_URL"] + "/save",
+    data=json.dumps(sent).encode(),
+    headers={"Authorization": "Bearer " + os.environ["NOTES_KEY"]},
+)
+urllib.request.urlopen(request, timeout=10).read()
+"""
+
+
+def _machine_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    judge: list[str],
+    home: Path,
+    path: str,
+) -> tuple[bytes, dict[str, str], dict[str, Any]]:
+    """One CLI run, by a runner whose home is home and whose PATH is path,
+    of a flow that sends that home and that PATH in one request body: the
+    export's bytes, what the flow sent and the body the export holds."""
+
+    def resolve(explicit: str | None = None) -> list[str]:
+        return judge
+
+    monkeypatch.setattr(judge_cli, "resolve", resolve)
+    for variable in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(variable, str(home))
+    monkeypatch.setenv("PATH", path)
+    side, outside = tmp_path / "sent.json", tmp_path / "elsewhere" / "agent"
+    env = {
+        "NOTES_BASE_URL": "{mock}/ep/notes",
+        "RUNNER_HOME": str(home),
+        "OUTSIDE": str(outside),
+        "SIDE_FILE": side.as_posix(),
+    }
+    config = tmp_path / "canary.toml"
+    config.write_text(
+        f"""telemetry = "none"
+
+[[mock.endpoint]]
+id = "notes"
+credential_fields = ["header:authorization"]
+
+[[placement]]
+id = "env.NOTES_KEY"
+kind = "env"
+provider = "notes"
+
+[[flow]]
+id = "machine"
+command = ["{{python}}", "-c", {json.dumps(MACHINE)}]
+timeout_seconds = 60
+env = {{ {", ".join(f"{k} = {json.dumps(v)}" for k, v in env.items())} }}
+""",
+        encoding="utf-8",
+    )
+    target = tmp_path / "export.jsonl"
+    args = ["run", "--config", str(config), "--export", str(target)]
+    result = CliRunner().invoke(cli.main, args)
+    assert result.exit_code == 0, result.output
+    data = target.read_bytes()
+    (record,) = [r for r in _records(data) if r["type"] == "request"]
+    assert record["path"] == "/ep/notes/save"
+    return data, json.loads(side.read_text(encoding="utf-8")), record["body"]
+
+
+def test_the_runners_home_and_path_read_as_placeholders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """A flow sends the runner's home folder in every form a program writes
+    it and the whole PATH it was handed, as an environment dump holds it:
+    neither may name the machine in the export, which a person may share
+    (an environment dump's PATH once put the runner's home in every export
+    of the coding-agent check). A folder outside the home reads as sent.
+    The home in the other letter case names it only on Windows and macOS,
+    whose file systems name a file in any case. On Windows the flow also
+    sends the home with its drive letter in lower case, and the home and
+    its own HOME, under the flows' directory, as Git Bash writes them
+    (/c/Users/...)."""
+    home = tmp_path / "runner-home"
+    home.mkdir()
+    path = os.pathsep.join([str(home / "bin"), os.environ["PATH"]])
+    data, sent, body = _machine_run(tmp_path, monkeypatch, judge, home, path)
+    body.pop("short", None)  # test_a_windows_home_in_its_short_name_... reads it
+    pad = "=" * (-len(sent["raw"].encode()) % 3)
+    windows: dict[str, str] = {}
+    cased = "<runner-home>" if sys.platform in ("win32", "darwin") else sent["cased"]
+    if sys.platform == "win32":
+        # docs/canary.md: the first flow's HOME reads <flows>/01/home.
+        windows = {
+            "shell": "<runner-home>",
+            "drive": "<runner-home>",
+            "flows": "<flows>/01/home",
+        }
+    assert body == {
+        "raw": "<runner-home>",
+        "resolved": "<runner-home>",
+        "slashes": "<runner-home>",
+        "nested": '{"cwd": "<runner-home>"}',
+        "url": "<runner-home>",
+        "base64": f"<runner-home>{pad}",
+        "under": "<runner-home>" + sent["under"][len(sent["raw"]) :],
+        "env": "PATH=<runner-path>",
+        "lone": "<runner-home>" + sent["lone"][len(sent["raw"]) :],
+        "outside": sent["outside"],
+        "cased": cased,
+        **windows,
+    }
+    texts = [str(home), path, *(sent[k] for k in windows)]
+    left = [form for text in texts for form, n in needles(text) if n in data]
+    assert left == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="8.3 short names are Windows'")
+def test_a_windows_home_in_its_short_name_reads_as_a_placeholder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """A Windows TEMP often names the user's folder in its 8.3 short name
+    (C:\\Users\\RUNNER~1), so a program can write the runner's home that
+    way, as the flow's GetShortPathNameW gives it: it reads `<runner-home>`
+    as the home as given does. The home's own name is longer than eight
+    characters, so a volume that keeps short names gives it a short name
+    that differs from it, and a volume that keeps none has no short name
+    to read."""
+    home = tmp_path / "runner-home"
+    home.mkdir()
+    path = os.pathsep.join([str(home / "bin"), os.environ["PATH"]])
+    data, sent, body = _machine_run(tmp_path, monkeypatch, judge, home, path)
+    if sent["short"] == sent["raw"]:
+        pytest.skip("this volume keeps no 8.3 short names")
+    assert body["short"] == "<runner-home>"
+    assert [form for form, n in needles(sent["short"]) if n in data] == []
+
+
+def test_a_home_reached_through_a_link_reads_as_a_placeholder_either_way(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """A home whose path goes through a link, as a home on another volume
+    does, is named by a program as given or with the link resolved: both
+    read `<runner-home>`."""
+    real = tmp_path / "volume" / "runner"
+    real.mkdir(parents=True)
+    home = tmp_path / "runner-home"
+    try:
+        home.symlink_to(real, target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolic links are not permitted here")
+    path = os.pathsep.join([str(home / "bin"), os.environ["PATH"]])
+    data, sent, body = _machine_run(tmp_path, monkeypatch, judge, home, path)
+    assert sent["resolved"] != sent["raw"]
+    assert (body["raw"], body["resolved"]) == ("<runner-home>", "<runner-home>")
+    left = [form for k in ("raw", "resolved") for form, n in needles(sent[k]) if n in data]
+    assert left == []
+
+
+def test_a_home_at_a_root_and_a_path_of_one_folder_read_as_sent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """A home at the root of a file system, as some service accounts have,
+    starts every absolute path, and a PATH of one folder is a folder like
+    any other: replacing either would rewrite paths that name nothing of
+    the runner's, so every string the flow sent about them reads as it sent
+    it. The flows' directory is not the home: on Windows the flow's own
+    HOME under it, as Git Bash writes it, reads `<flows>/01/home` here as
+    it does under any home."""
+    path = str(tmp_path / "bin")
+    data, sent, body = _machine_run(tmp_path, monkeypatch, judge, Path(tmp_path.anchor), path)
+    expected = dict(sent)
+    if sys.platform == "win32":
+        expected["flows"] = "<flows>/01/home"
+    assert body == expected
+    assert b"<runner-home>" not in data and b"<runner-path>" not in data
+
+
+def test_a_windows_home_reads_as_a_placeholder_however_a_program_spells_it(
+    tmp_path: Path,
+) -> None:
+    """A Windows runner's home as Python writes it, with forward slashes,
+    with its drive letter in lower case, all in lower case as
+    `os.path.normcase` writes it, also base64- and hex-encoded, and as Git
+    Bash writes it, whose environment dump spells every PATH folder that
+    way, in either case of the drive: each reads `<runner-home>`, and a
+    Cygwin or WSL path keeps only its own prefix. The home is a Windows path on every system, so
+    this holds wherever the suite runs;
+    `test_the_runners_home_and_path_read_as_placeholders` runs a Windows
+    runner end to end."""
+    ledger, _ = _ledger(tmp_path, 1, ("env.ONE_KEY",))
+    literals = {
+        form: export.RUNNER_HOME for form in export.spellings(PureWindowsPath(r"C:\Users\runner"))
+    }
+    sent = {
+        "given": r"C:\Users\runner\src",
+        "slashes": "C:/Users/runner/src",
+        "drive": r"c:\Users\runner\src",
+        "drive_slashes": "c:/Users/runner/src",
+        "normcase": r"c:\users\runner\src",
+        "normcase_base64": base64.b64encode(rb"c:\users\runner").decode(),
+        "normcase_hex": rb"c:\users\runner".hex().upper(),
+        "shell": "PATH=/c/Users/runner/bin:/usr/bin",
+        "shell_upper": "/C/Users/runner/src",
+        "cygwin": "/cygdrive/c/Users/runner/src",
+        "wsl": "/mnt/c/Users/runner/src",
+    }
+    exporter = export.Exporter(ledger, literals, 1, any_case=literals)
+    data = exporter.export([_served(json.dumps(sent).encode())], [], {}, {})
+    ledger.close()
+    assert _records(data)[1]["body"] == {
+        "given": r"<runner-home>\src",
+        "slashes": "<runner-home>/src",
+        "drive": r"<runner-home>\src",
+        "drive_slashes": "<runner-home>/src",
+        "normcase": r"<runner-home>\src",
+        "normcase_base64": "<runner-home>",
+        "normcase_hex": "<runner-home>",
+        "shell": "PATH=<runner-home>/bin:/usr/bin",
+        "shell_upper": "<runner-home>/src",
+        "cygwin": "/cygdrive<runner-home>/src",
+        "wsl": "/mnt<runner-home>/src",
+    }
 
 
 def test_a_planted_value_in_base64_at_any_offset_reads_the_same_on_two_seeds(

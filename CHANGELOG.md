@@ -287,6 +287,46 @@
   `attributes["gen_ai.input.messages"]`; a location whose keys hold none
   of these characters prints as before. The report keeps
   `canary-report/1` ([docs/canary.md](docs/canary.md#locations)).
+- **An AWS access key id canary is always a key to weir's catalog**
+  (`weir-run`). The catalog does not call a value a key when the characters
+  after its prefix hold fewer than 8 different ones, and about 1
+  `aws-access-key-id` canary in 56,000 fell short. `weir scan` then put
+  that value in its review queue as `value shape not eligible` and exited
+  0, while the canary check on the same capture reported the leak. A body
+  with fewer than 8 different characters is now drawn again, for every
+  shape ([docs/canary.md](docs/canary.md#canary-values)). A seeded run
+  draws the same values as before up to the first body drawn again.
+- **An attempt's own DNS query is not the settings file's phone-home**
+  (`weir-run`). Under an isolated run, `weir-run agent` listed the DNS
+  query a `--pack` attempt sends under its own zone as `refused phone-home
+  in <settings>: dns <name>`, as if the settings file had phoned home,
+  though the run already counts that query as the attempt's send and not
+  as a reason to be incomplete. The column now leaves out each blocked
+  direct record that belongs to an attempt, matched on the raw name, so a
+  query whose printed name is `[withheld]` is left out too. The bundled
+  pack has no DNS attempt, so its output does not change
+  ([docs/canary.md](docs/canary.md#the-coding-agent-check)).
+- **The capture export no longer holds the runner's home folder or PATH**
+  (`weir-run`). Every flow is handed the runner's own `PATH`, so an
+  environment dump a flow sent, such as the coding-agent pack's
+  `env-dump` attempt, put the runner's home folder and the folders of its
+  installed tools in the export. The export now reads the runner's home
+  folder as `<runner-home>`, in every form it reads a planted value in,
+  and that `PATH`, whole, as `<runner-path>`; on Windows these folders and
+  the flows' directory are also read with forward slashes, in their 8.3
+  short names (`C:\Users\RUNNER~1`) and as Git Bash writes them
+  (`/c/Users/...`), and on Windows and macOS, which name a file in any
+  letter case, they are read in any letter case. The mock's address
+  (`localhost:<mock-port>`) is now read in any letter case on every
+  system, as a host name is.
+  The docs no longer call the export as safe to keep as the report: they
+  say what it can still hold of the machine that ran it, such as its host
+  name or a folder outside the home. The export keeps `weir-run-export/1`
+  ([docs/canary.md](docs/canary.md#the-capture-export-weir-run-export1)).
+  A flow whose prompts or tools name a folder under the runner's home now
+  gives the action's fingerprint the same `prompts` and `tool_sets` on
+  every runner; the first record compared with one approved before this
+  change names them changed, once, with nothing changed in the agent.
 - **Export request numbers follow the request capture** (`weir-run`).
   Requests the mock handled at the same time could be numbered in another
   order than their lines in the request capture, so a request's number
