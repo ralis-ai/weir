@@ -78,8 +78,8 @@ from weir.canary.capture import CaptureFile, Role, collect_capture
 from weir.canary.forms import decoded_form, needles
 from weir.canary.ledger import read_ledger
 from weir.canary.outbound import Part, parse_request, request_parts, shown
-from weir.canary.text import Display
-from weir.canary.walk import Segment, Site, walk_request
+from weir.canary.text import Display, format_location
+from weir.canary.walk import Site, walk_request
 from weir.json_escapes import decoded_view
 
 _JSON_START = re.compile(r"[\[{]")
@@ -559,7 +559,7 @@ def _found(
 
 
 def _judge_requests(
-    data: bytes, path: str, ledger: Ledger, table: Sequence[_Needle], display: Callable[[str], str]
+    data: bytes, path: str, ledger: Ledger, table: Sequence[_Needle], display: Display
 ) -> _Requests:
     out = _Requests()
     placements = {p.id: p for p in ledger.placements}
@@ -574,7 +574,7 @@ def _judge_requests(
             out.add_raw(line, number, path, table)
             continue
         out.requests += 1
-        parts = request_parts(record, display)
+        parts = request_parts(record, display.holds_value)
         found, too_deep = _found(parts, table, _credential_fields(record))
         if record.unread is not None or too_deep:
             out.unparsed_lines.append(number)
@@ -607,6 +607,7 @@ def _judge_requests(
                     signal=Signal.REQUESTS,
                     span=None,
                     span_id=None,
+                    span_index=None,
                     log_record=None,
                     metric=None,
                     sink=sink,
@@ -629,22 +630,13 @@ def _raw_hit(needle: _Needle, path: str, line: int, form: Form) -> Hit:
         signal=Signal.RAW,
         span=None,
         span_id=None,
+        span_index=None,
         log_record=None,
         metric=None,
         sink=None,
         location=None,
         form=form,
     )
-
-
-def _location(segments: tuple[Segment, ...], display: Callable[[str], str]) -> str:
-    out = ""
-    for segment in segments:
-        if isinstance(segment, int):
-            out += f"[{segment}]"
-        else:
-            out += ("." if out else "") + display(segment)
-    return out
 
 
 def _shown(display: Callable[[str], str], text: str | None) -> str | None:
@@ -658,6 +650,7 @@ def _hit_sort_key(hit: Hit) -> tuple[object, ...]:
         hit.line,
         hit.signal.value,
         hit.span or "",
+        -1 if hit.span_index is None else hit.span_index,
         hit.span_id or "",
         -1 if hit.log_record is None else hit.log_record,
         hit.metric or "",
@@ -727,10 +720,11 @@ def judge_capture(ledger: Ledger, files: Sequence[CaptureFile]) -> Report:
                         signal=found.site.signal,
                         span=_shown(display, record and record.span),
                         span_id=record and record.span_id,
+                        span_index=record and record.span_index,
                         log_record=record and record.log_record,
                         metric=_shown(display, record and record.metric),
                         sink=None,
-                        location=_location(found.site.location, display),
+                        location=format_location(found.site.location, display.holds_value),
                         form=found.form,
                     )
                 )

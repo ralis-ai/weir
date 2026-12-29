@@ -192,7 +192,7 @@ def render(
 ) -> str:
     """The text of one column's config. It holds no value: the keys are
     named by the file or variable the toy reads, and the run plants them."""
-    argv = agent.expand(profile.command, profile)
+    argv = agent.expand(profile.command, str(profile.directory))
     command = flow_command(guard, argv)
     env = dict(profile.env) | ({} if guard is None else guard.env)
     head = [
@@ -428,7 +428,9 @@ def run_guard(
     profile = load_profile(toy_agent.GUARD_PROFILE)
     toy_version = agent.agent_version(profile)
     versions = {
-        g.name: agent.command_version(agent.expand(g.version_command, profile), g.env)
+        g.name: agent.command_version(
+            agent.expand(g.version_command, str(profile.directory)), g.env
+        )
         if g.version_command
         else agent.UNKNOWN_VERSION
         for g in guards
@@ -513,7 +515,7 @@ def _finish(
         if r.cut_off:
             who = "the run itself" if r.guard is None else f"guard {r.name}"
             out.write(f"weir-run guard: {who} {CUT_OFF}\n")
-        for host, n in r.column.refused.items():
+        for host, n in r.column.refused:
             out.write(f"refused phone-home in {r.name}: {host} ({n}x)\n")
     if unproven:
         out.write(

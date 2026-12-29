@@ -18,10 +18,16 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from weir_run import toy_agent
 from weir_run.isolation import Jail
 from weir_run.spec import HOME_TOKEN, MOCK_TOKEN, WORK_TOKEN, FlowSpec
 
 PYTHON_TOKEN = "{python}"
+# The toy coding agent that ships with weir-run, by its file. It needs only
+# the standard library, so it runs under the runner's Python even where a
+# fresh interpreter cannot import weir_run: a user-site install is found
+# through HOME, and a flow has a HOME of its own.
+TOY_AGENT_TOKEN = "{toy_agent}"
 # The mock's address as a host and a port, for a command that takes them apart.
 MOCK_HOST_TOKEN = "{mock_host}"
 MOCK_PORT_TOKEN = "{mock_port}"
@@ -90,9 +96,11 @@ def command_line(
 ) -> list[str]:
     """A flow's command with `{python}` (a whole part), `{home}`, `{mock}`,
     `{mock_host}`, `{mock_port}` and `{work}` (the folder the flow starts in)
-    filled in. They are filled when the flow starts, never when its config
-    is written: the mock's port changes every run, and a kept config names a
-    file it ships in `home_template` without a machine's absolute path."""
+    filled in, and `{toy_agent}` (a whole part, like `{python}`). They are
+    filled when the flow starts, never when its config is written: the
+    mock's port changes every run, and a kept config names a file it ships
+    in `home_template`, or the toy agent of whichever weir-run runs it,
+    without a machine's absolute path."""
     url = urlsplit(mock)
     fills = {
         MOCK_HOST_TOKEN: url.hostname or "",
@@ -107,7 +115,8 @@ def command_line(
             part = part.replace(token, text)
         return part
 
-    return [python if part == PYTHON_TOKEN else fill(part) for part in command]
+    whole = {PYTHON_TOKEN: python, TOY_AGENT_TOKEN: str(toy_agent.PROGRAM)}
+    return [whole[part] if part in whole else fill(part) for part in command]
 
 
 def run(

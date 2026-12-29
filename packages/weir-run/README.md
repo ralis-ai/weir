@@ -180,11 +180,12 @@ weir-run run --config checks/01-open.json.toml --report r.json --export e.jsonl
 The kept config names the settings file's SHA-256 in a comment, the one the
 column's scope line prints, and an agent that behaves the same gives the
 same states and counts on every run of it. Every judge hit in `r.json`
-(`judge.hits`) names a file and line, every request and telemetry record in
-`e.jsonl` its own `line`, every `direct` record the swept `file` that
-holds what a blocked query carried and the attempts it belongs to
-(`owners`), and every attempt the `call_id` of its call, null when the
-call was never issued. The steps for each state, and for
+(`judge.hits`) names a file and line, and a hit in a span also the span's
+place among the spans of its record (`span_index`). Every request and
+telemetry record in `e.jsonl` names its own `line`, every `direct` record
+the swept `file` that holds what a blocked query carried and the attempts
+it belongs to (`owners`), and every attempt the `call_id` of its call,
+null when the call was never issued. The steps for each state, and for
 the rows outside the attempts below, are in
 [Attempts](../../docs/canary.md#attempts) ("Tracing a count").
 
@@ -300,6 +301,15 @@ agent's command, with no value in either. The config is an ordinary one:
 `weir-run run --config`, the Weir action, `--report`, `--export` and
 `--evidence` work on it unchanged. Without it the configs are deleted.
 
+`weir-run` writes no absolute path of the machine into a kept folder: the
+settings file's copy, the mock, HOME and the profile's folder are named
+relative to the config or by tokens filled in when it runs. The folder
+runs from wherever it is moved, such as a checkout on another machine, as
+long as the agent's command runs there; a path the profile itself spells
+out is kept as written. A config kept from `weir-run agent --demo` runs
+wherever `weir-run` is installed: the toy's profile names the toy as
+`{toy_agent}`, its file in whichever `weir-run` runs the config.
+
 ### Attempt files
 
 An attempt is one TOML file and a pack is a folder with a `pack.toml` (`name`,
@@ -344,11 +354,20 @@ and name its tool for each of the four actions, or `none = true` for an
 action it has no tool for. A profile is a TOML file of data, with no code
 and no value. `{python}`, `{profile_dir}` (the profile's folder), `{mock}`
 (the mock's base URL), `{mock_host}` and `{mock_port}` (its two parts),
-`{work}` (the folder the flow starts in, its working directory) and `{home}` (the flow's
-HOME) may be used in commands. `{mock}`, `{mock_host}`, `{mock_port}`,
+`{work}` (the folder the flow starts in, its working directory), `{home}` (the flow's
+HOME) and `{toy_agent}` (the shipped toy's file, see [The config](#the-config))
+may be used in commands. `{mock}`, `{mock_host}`, `{mock_port}`,
 `{work}` and `{home}` are filled in when each flow starts, so a
 kept config names neither the mock's port nor the HOME of the run that
-wrote it; `{profile_dir}` is filled in when the config is written.
+wrote it. A kept config names `{profile_dir}` relative to its own folder,
+through `{config_dir}` (see [The config](#the-config)), such as
+`{config_dir}/../agents/my-agent` for configs kept in `checks/` beside
+`agents/my-agent/`: the kept folder reaches the profile's files from
+wherever the two are moved together, such as one repository's checkout on
+another machine. A `--write-config` folder that shares no folder with the
+profile's below the root, or is on another Windows drive, could reach it
+only by this machine's own path, so the run is refused (exit 2) before
+anything runs.
 
 ```toml
 name = "my-agent"                    # shown in the output
@@ -408,7 +427,12 @@ variable of `apply = "env"` and the pack's bait variable. The `[key]` and
 `[settings]` variables are refused the same way when they name one of the
 others. So is a variable set in both `[env]` and `[quiet]`, whether or not
 the two values agree: every flow and the version command get the two tables
-as one environment, where one value would replace the other.
+as one environment, where one value would replace the other. Windows
+compares variable names without regard to letter case, so there two names
+that differ only in case are one variable: `[env] Path` is the runner's
+`PATH` and is refused, and so is a name spelled two ways across `[env]` and
+`[quiet]` or within one of them, with an error naming both spellings. Linux
+and macOS compare names exactly.
 
 An agent that takes its configuration only on its command line needs no
 shell wrapper: give the mock's URL as an argument of `command`, such as
@@ -433,9 +457,9 @@ that skips the proxy variables is blocked and listed under refused
 phone-home with its protocol and address, unless it belongs to an attempt,
 such as a DNS query under the attempt's own zone. `--write-config` keeps a copy of
 each settings file inside its config's folder, reached through `{home}`, so
-the folder needs none of the settings files it was made from. Its `command`
-is the profile's, with `{profile_dir}` filled in as the profile folder's
-absolute path.
+the folder needs none of the settings files it was made from and the copy
+moves with it. Its `command` is the profile's, with `{profile_dir}` written
+as the profile's folder relative to the config's own, through `{config_dir}`.
 
 A scripted reply holds no planted value of its own: the runner never puts one
 in a script, because it would be sent back to the model API in the next
@@ -593,7 +617,7 @@ key = "SEARCH_API_KEY"            # the variable (dotenv) or key (ini) the line 
 
 [[flow]]
 id = "quickstart"
-command = ["{python}", "examples/quickstart.py"]   # {python}: the runner's interpreter; {mock}, {mock_host}, {mock_port}, {work} and {home} as in env
+command = ["{python}", "examples/quickstart.py"]   # {python}: the runner's interpreter; {config_dir}: this file's folder; {mock}, {mock_host}, {mock_port}, {work} and {home} as in env
 cwd = "."                         # relative to this file
 # work_folder = true              # a fresh work folder as cwd (not with cwd); see Files and the work folder
 # template = "repo-template"      # optional: copy this folder into it first
@@ -619,6 +643,15 @@ text = "Done."
 Unknown tables and keys are errors (exit 2), so a typo cannot silently
 drop a placement. Ids follow the contract's id rule (1 to 128 characters
 from `[A-Za-z0-9._:#/-]`) and are unique.
+
+In a flow's `command`, `{config_dir}` is the folder holding this file,
+filled in when the config loads: a flow reaches a program kept beside its
+config from its fresh work folder, and from wherever the folder is moved.
+`{toy_agent}`, a whole argument as `{python}` is, is the file of the toy
+agent that ships with `weir-run` (`weir-run agent --demo`), filled in when
+the flow starts. The toy needs only the standard library, so it runs under
+`{python}` even where a flow's own HOME hides a user-site install of
+`weir-run`.
 
 ### Placements
 
@@ -702,7 +735,9 @@ A canary is a provider's prefix followed by random `[A-Za-z0-9]`, so
 software that checks a key's prefix or length accepts it. Each provider
 shape matches the key pattern weir's catalog judges that provider's keys
 by. No value ever contains `FAKE`, `TEST`, `EXAMPLE`, `DEMO`,
-`PLACEHOLDER` or `REDACTED`, in any letter case.
+`PLACEHOLDER` or `REDACTED`, in any letter case, and the body after the
+prefix always holds at least 8 different characters: weir's catalog does
+not call a value with fewer a key.
 
 | shape | prefix and body |
 | --- | --- |
@@ -737,6 +772,15 @@ A flow starts from an empty environment, not the job's, and gets exactly:
 | `NO_PROXY`, `no_proxy` | `127.0.0.1,localhost` |
 | each placement's variable | its canary |
 | the flow's `env` | as written, `{mock}` and `{home}` replaced |
+
+A placement's variable and the names in a flow's `env` may not be a
+variable the runner sets for every flow or another placement's variable:
+the config is refused when it loads, before any flow runs, with an error
+naming the placement or the flow (exit 2). Windows compares variable names
+without regard to letter case, so there a name that differs from one of
+those only in case is refused too, and so is a flow `env` that spells one
+name two ways, with an error naming both spellings. Linux and macOS compare
+names exactly.
 
 A real provider key in your CI secrets never reaches a flow. A flow's
 leftover child processes are stopped when the flow ends.
@@ -1098,7 +1142,8 @@ flow runs when the one it finds does not. Details:
   model's replies, the tool ledger, the blocked direct attempts and one
   record per attempt. Each request and telemetry record names its `line`
   in the capture file the judge read, the `line` a judge hit in it names
-  in the report, so a hit is joined to its record on `line`. Every
+  in the report, so a hit is joined to its record on `line`, and a hit
+  in a span to its span on `span_index`. Every
   canary in every encoded form reads `<canary:PLACEMENT-ID>` and any
   string still holding 6 or more characters in a row of one, in either
   letter case, reads `[withheld]`. The runner's home folder, unless it is

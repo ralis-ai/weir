@@ -14,6 +14,7 @@ import base64
 import codecs
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -25,9 +26,12 @@ import pytest
 from click.testing import CliRunner, Result
 
 from weir_run import cli
+from weir_run import config as run_config
 from weir_run import judge as judge_cli
 from weir_run.check import WITHHELD
+from weir_run.flows import flow_environment
 from weir_run.shapes import ID_OVERLAP, SHAPES
+from weir_run.spec import RUNNER_VARIABLES, SpecError
 
 CONFIG = """
 [[placement]]
@@ -434,6 +438,122 @@ def test_configuration_errors_exit_2(
     result = _run(monkeypatch, judge, config)
     assert result.exit_code == 2
     assert message in result.stderr
+
+
+EXTRA_PLACEMENT = """
+[[placement]]
+id = "{id}"
+kind = "env"
+{variable}required = false
+provider = "model"
+"""
+
+
+def test_every_spelling_of_a_variable_the_runner_sets_is_refused_where_a_flow_gets_one_variable(
+    tmp_path: Path, apart: bool
+) -> None:
+    """A flow's env or an env placement naming a variable the runner sets
+    (weir-run's README, "What a flow receives"), read from a flow's
+    environment as the runner builds it. The name itself is refused on
+    every platform, as itself. A spelling that differs from one only in
+    letter case and is no runner-set name itself is refused where a flow
+    gets the two as one variable (`apart` is false), naming the runner's
+    spelling, and loads where they stay apart (`apart`)."""
+    runner_set = set(RUNNER_VARIABLES) | set(
+        flow_environment("http://127.0.0.1:9", {}, {}, tmp_path, tmp_path)
+    )
+    tried = 0
+    wrong: list[str] = []
+    for name in sorted(runner_set):
+        for spelling in sorted({name, name.lower(), name.capitalize()}):
+            exact = spelling in runner_set
+            for where, why in (
+                ("flow main", "is set by the runner"),
+                ("placement env.EXTRA_KEY", "is already taken"),
+            ):
+                if where == "flow main":
+                    config, _ = _setup(tmp_path, env={spelling: "x"})
+                else:
+                    variable = f"variable = {json.dumps(spelling)}\n"
+                    extra = EXTRA_PLACEMENT.format(id="env.EXTRA_KEY", variable=variable)
+                    config, _ = _setup(tmp_path, extra=extra)
+                tried += 1
+                try:
+                    run_config.load(config)
+                except SpecError as exc:
+                    found = re.fullmatch(
+                        rf"{re.escape(where)}: variable {re.escape(spelling)} {why}"
+                        r"(?: \(on Windows, the same variable as (?P<other>\w+)\))?",
+                        str(exc),
+                    )
+                    other = None if found is None else found["other"]
+                    if exact:
+                        right = found is not None and other is None
+                    else:
+                        right = (
+                            not apart and other in runner_set and other.upper() == spelling.upper()
+                        )
+                    if not right:
+                        wrong.append(f"{where}, {spelling}: {exc}")
+                else:
+                    if exact or not apart:
+                        wrong.append(f"{where}, {spelling}: loaded")
+    assert tried > 2 * len(runner_set), tried
+    assert wrong == [], wrong
+
+
+@pytest.mark.parametrize(
+    ("env", "extra", "message"),
+    [
+        (
+            {"Path": "x"},
+            "",
+            "flow main: variable Path is set by the runner (on Windows, the same variable as PATH)",
+        ),
+        (
+            {"app_key": "x"},
+            "",
+            "flow main: variable app_key is set by the runner"
+            " (on Windows, the same variable as APP_KEY)",
+        ),
+        (
+            {"Mode": "x"},
+            "",
+            "flow main: env MODE and Mode are the same variable on Windows; keep one of them",
+        ),
+        (
+            {},
+            EXTRA_PLACEMENT.format(id="env.app_key", variable=""),
+            "placement env.app_key: variable app_key is already taken"
+            " (on Windows, the same variable as APP_KEY)",
+        ),
+    ],
+    ids=["runner-variable", "placement-variable", "two-spellings", "two-placements"],
+)
+def test_a_name_that_is_another_s_variable_only_without_case_stops_the_run_where_names_have_no_case(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    judge: list[str],
+    apart: bool,
+    env: dict[str, str],
+    extra: str,
+    message: str,
+) -> None:
+    """A config whose flow env or second placement spells a name the flow
+    already gets - the runner's PATH, placement env.APP_KEY's APP_KEY, or
+    the flow's own MODE - with other letter case (weir-run's README, "What
+    a flow receives"). Where a flow gets the two as one variable (`apart`
+    is false), one value would silently replace the other, so `weir-run
+    run` exits 2 naming both spellings before any flow starts; where they
+    stay apart (`apart`), as on Linux and macOS, the run goes ahead."""
+    config, side = _setup(tmp_path, env=env, extra=extra)
+    result = _run(monkeypatch, judge, config)
+    if apart:
+        assert result.exit_code == 0, result.output
+        assert side.exists()
+    else:
+        assert (result.exit_code, result.stderr) == (2, f"weir-run: {message}\n")
+        assert not side.exists()
 
 
 def test_a_weir_without_the_judge_exits_2_before_any_flow(

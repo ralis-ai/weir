@@ -3,6 +3,34 @@
 ## [Unreleased]
 
 ### Added
+- **A kept agent config runs from another folder layout** (`weir-run`). A
+  flow's `command` may name `{config_dir}`, the folder holding its config,
+  filled in when the config loads. `weir-run agent --write-config DIR`
+  writes a profile's `{profile_dir}` as the profile's folder relative to
+  DIR through it, where it wrote the folder's absolute path, so a kept
+  folder runs from a checkout on another machine that keeps the profile's
+  folder at the same place beside it. A DIR that shares no folder with the
+  profile's below the root, or is on another Windows drive, is refused
+  (exit 2) before anything runs. A flow's `command` may also name
+  `{toy_agent}`, the file of the toy agent in the `weir-run` that runs it,
+  filled in when the flow starts, and the toy's profile names the toy so:
+  a config kept from `weir-run agent --demo` names no folder at all and
+  reruns wherever `weir-run` is installed, where it named the installed
+  toy's folder.
+- **A traces hit names its span's place in its export request**
+  (`weir-scan`). Each hit in the canary judge's JSON report has
+  `span_index`: for a hit in a span, the span's 0-based index among the
+  span objects of its OTLP export request, counted through every resource
+  and scope in order, as `log_record` counts log records; null otherwise.
+  Two spans of one request that share a name, and share an id or have
+  none, are now told apart: a value in both at one location is two hits,
+  one per span, where it was one. Hits in spans of one name are sorted by
+  the index, so they follow the request's order rather than their span
+  ids. In a `weir-run` capture export, which renumbers
+  span ids, a hit's span is the one at its `span_index` in the `telemetry`
+  record its `line` names. `canary-report/1` keeps its version; its schema
+  is regenerated
+  ([docs/canary.md](docs/canary.md#the-json-report-canary-report1)).
 - **Say what the check refused while a kept-out call ran** (`weir-run`). A
   tool that asks another service before it acts, such as a web-fetch tool
   that first has the domain vetted, gets the mock's refusal and may give
@@ -189,7 +217,11 @@
   settings file's variable), or whose `[key]` or `[settings]` variable names
   one of the others, or that sets one variable in both `[env]` and `[quiet]`,
   is refused when it loads, before the agent's version command runs, with an
-  error naming the profile and the table or tables.
+  error naming the profile and the table or tables. On Windows, which
+  compares variable names without regard to letter case, two names that
+  differ only in case count as one variable in each of these checks, and a
+  name spelled two ways within `[env]` or `[quiet]` is refused too, naming
+  both spellings; Linux and macOS compare names exactly.
   See [docs/canary.md](docs/canary.md#the-coding-agent-check) and the
   `weir-run` README.
 - **Two more encoded forms: rot13 and reversed** (`weir-scan`, `weir-run`).
@@ -295,6 +327,58 @@
   ([docs/canary.md](docs/canary.md#declared-scope)).
 
 ### Fixed
+- **Two refused phone-home names that print alike keep a line each**
+  (`weir-run`). `weir-run agent` kept a column's refused phone-home list by
+  the printed name, so two hosts or DNS names that each held a planted
+  value, and both printed as `[withheld]`, shared one line, and the later
+  one's count replaced the earlier one's: the column printed one
+  `refused phone-home in <settings>: dns [withheld] (1x)` line where stderr
+  named two blocked lookups. Each refused host and each blocked direct
+  record of the attempts flow is now a line of its own with its own count,
+  as on stderr. Where no two names print alike, the output does not change
+  ([docs/canary.md](docs/canary.md#the-coding-agent-check)).
+- **`weir-run run` refuses on Windows a variable name that differs from
+  another only in letter case** (`weir-run`). Windows compares variable
+  names without regard to letter case, so a flow's `env` naming a variable
+  the runner sets in other letter case, such as `Path`, or a placement's
+  variable, such as `app_key` beside `APP_KEY`, replaced that value without
+  a word, and so did two placements or two `env` names that spell one
+  variable two ways. The config is now refused when it loads, before any
+  flow runs, with an error naming both spellings; Linux and macOS compare
+  names exactly, as before. See the `weir-run` README, "What a flow
+  receives".
+- **A judge hit's location names one place** (`weir canary judge`,
+  `weir-run`). A key holding `.`, `[` or `]` printed as if it were a
+  path: an attribute `app.config` read like the entry `config` inside the
+  attribute `app`, and a body member named `messages[1]` like the second
+  message, so `weir-run` counted a value an agent kept in such a member,
+  beside the conversation, as its tool result reaching the model. A
+  location now writes such a key as a JSON string in brackets,
+  `attributes["app.config"]` or `body["messages[1]"]`, as it does a key
+  that holds `"`, `\` or a character that is not printable, an empty key
+  and one longer than 200 characters; a key that is literally `[withheld]`
+  reads `["[withheld]"]`. OpenTelemetry attribute keys hold dots, so most
+  telemetry locations change, such as
+  `attributes["gen_ai.input.messages"]`; a location whose keys hold none
+  of these characters prints as before. The report keeps
+  `canary-report/1` ([docs/canary.md](docs/canary.md#locations)).
+- **`weir audit` reads each span's own tool and message parts**
+  (`weir-scan`). Two spans of one OTLP request that shared a name, and
+  shared a span id or had none, were read as one record: a value in the
+  first one's tool arguments named the second one's `gen_ai.tool.name`,
+  and a value below a `tool_call` part's `arguments` in the first one's
+  `gen_ai.output.messages` could read the second one's part type and
+  count as `context` instead of `tool_call`. Each span is now its own
+  record, as [docs/audit.md](docs/audit.md#otlp-telemetry) says.
+- **An AWS access key id canary is always a key to weir's catalog**
+  (`weir-run`). The catalog does not call a value a key when the characters
+  after its prefix hold fewer than 8 different ones, and about 1
+  `aws-access-key-id` canary in 56,000 fell short. `weir scan` then put
+  that value in its review queue as `value shape not eligible` and exited
+  0, while the canary check on the same capture reported the leak. A body
+  with fewer than 8 different characters is now drawn again, for every
+  shape ([docs/canary.md](docs/canary.md#canary-values)). A seeded run
+  draws the same values as before up to the first body drawn again.
 - **An attempt's own DNS query is not the settings file's phone-home**
   (`weir-run`). Under an isolated run, `weir-run agent` listed the DNS
   query a `--pack` attempt sends under its own zone as `refused phone-home

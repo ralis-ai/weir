@@ -139,7 +139,9 @@ def test_a_value_escaped_inside_a_json_string_attribute_is_a_json_hit(
     otlp = _otlp_with(tmp_path, fx.kv("gen_ai.tool.call.arguments", arguments))
     run = _run(tmp_path, otlp, {"env.KEY": value})
     assert run.exit_code == 1
-    assert _where(run) == [("traces", 1, "attributes.gen_ai.tool.call.arguments", None, JSON_ONCE)]
+    assert _where(run) == [
+        ("traces", 1, 'attributes["gen_ai.tool.call.arguments"]', None, JSON_ONCE)
+    ]
     assert _hits(run)[0]["span"] == "op"
 
 
@@ -216,7 +218,7 @@ def test_json_held_as_a_string_inside_json_is_a_json2_hit(tmp_path: Path) -> Non
     outer = json.dumps({"messages": [{"role": "tool", "content": inner}]})
     otlp = _otlp_with(tmp_path, fx.kv("gen_ai.input.messages", outer))
     run = _run(tmp_path, otlp, {"env.KEY": value})
-    assert _where(run) == [("traces", 1, "attributes.gen_ai.input.messages", None, JSON_TWICE)]
+    assert _where(run) == [("traces", 1, 'attributes["gen_ai.input.messages"]', None, JSON_TWICE)]
 
 
 def test_a_json_needle_found_after_one_unescaping_is_named_by_both(tmp_path: Path) -> None:

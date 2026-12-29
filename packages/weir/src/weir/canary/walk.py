@@ -7,10 +7,12 @@ that record. All three signals are read. Strings outside any record
 (resource and scope attributes, scope name and version, schema URLs) carry
 no record and a location starting `resource.` or `scope.`.
 
-Locations read like weir's exposure scan: a key-value list or an object
-member extends the location with `.key`, an array with `[i]`, and the
-AnyValue wrappers (`stringValue`, `arrayValue.values` and the like) add
-nothing, so a nested value reads `attributes.app.config.headers[0]`.
+A location is kept as its names and indexes, never a joined string: a
+key-value list or an object member extends it by a key, an array by an
+index, and the AnyValue wrappers (`stringValue`, `arrayValue.values` and
+the like) add nothing. A key may hold `.` or `[`, so only the judge's
+printing (`text.format_location`) can tell `app.config` from `app` then
+`config`: a nested value reads `attributes["app.config"].headers[0]`.
 """
 
 from __future__ import annotations
@@ -43,11 +45,16 @@ _SPAN_ID = re.compile(r"[0-9a-fA-F]{16}", re.ASCII)
 
 @dataclass(frozen=True)
 class Record:
-    """A span (name and id), a log record (index) or a metric (name)."""
+    """A span (name, id and index), a log record (index) or a metric (name).
+    An index counts the export request's span or log record objects from 0
+    in the order the request holds them, across its resources and scopes.
+    Only the index tells apart two spans that share a name and an id, or
+    have none."""
 
     signal: Signal
     span: str | None = None
     span_id: str | None = None
+    span_index: int | None = None
     log_record: int | None = None
     metric: str | None = None
 
@@ -148,13 +155,14 @@ def _text(value: Json) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _span_record(span: dict[str, Json]) -> Record:
+def _span_record(span: dict[str, Json], index: int) -> Record:
     span_id = span.get("spanId")
     valid = isinstance(span_id, str) and _SPAN_ID.fullmatch(span_id)
     return Record(
         Signal.TRACES,
         span=_text(span.get("name")),
         span_id=span_id.lower() if isinstance(span_id, str) and valid else None,
+        span_index=index,
     )
 
 
@@ -218,8 +226,8 @@ class _Walker:
 
     def record(self, signal: Signal, item: dict[str, Json]) -> None:
         if signal is Signal.TRACES:
+            _walk(item, (), self.emitter(signal, _span_record(item, self.walk.spans)))
             self.walk.spans += 1
-            _walk(item, (), self.emitter(signal, _span_record(item)))
         elif signal is Signal.LOGS:
             self.walk.log_records += 1
             _walk(item, (), self.emitter(signal, Record(signal, log_record=self._log_index)))

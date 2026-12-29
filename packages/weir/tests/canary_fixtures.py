@@ -220,6 +220,64 @@ def json_unescaped(text: str) -> list[str]:
     return texts
 
 
+# --- locations, read and written as docs/canary.md "Locations" says ---------
+
+# The step a withheld name takes, in what `steps` returns.
+WITHHELD_STEP = "<withheld>"
+_EDGES = '.[]"\\'
+
+
+def member(name: str, *, first: bool = False) -> str:
+    """The step a key takes: `.key`, or the key as a JSON string in brackets
+    when it holds `.`, `[`, `]`, `"` or `\\`, a character that is not
+    printable, no character or more than 200. Written with stdlib json, never
+    the judge's printer; a key whose JSON string passes 200 characters is cut,
+    which this does not write."""
+    if 0 < len(name) <= 200 and name.isprintable() and not any(c in _EDGES for c in name):
+        return name if first else f".{name}"
+    # json.dumps leaves a character that is not printable but is not a
+    # control character as it is; the contract writes its JSON escape.
+    content = "".join(
+        c if c.isprintable() else json.dumps(c)[1:-1]
+        for c in json.dumps(name, ensure_ascii=False)[1:-1]
+    )
+    assert len(content) <= 200, "a key this long is cut"
+    return f'["{content}"]'
+
+
+def steps(location: str) -> list[str | int]:
+    """A location's steps, read as the contract says: `.key`, `["key"]` (a
+    JSON string, read back with stdlib json), `[i]`, and `[withheld]` read as
+    WITHHELD_STEP. The first step has no `.`."""
+    out: list[str | int] = []
+    at = 0
+    while at < len(location):
+        dotted = location[at] == "."
+        at += dotted
+        if (dotted or at == 0) and location.startswith("[withheld]", at):
+            out.append(WITHHELD_STEP)
+            at += len("[withheld]")
+        elif not dotted and location.startswith('["', at):
+            name, end = json.JSONDecoder().raw_decode(location, at + 1)
+            assert isinstance(name, str) and location[end] == "]", location
+            out.append(name)
+            at = end + 1
+        elif not dotted and location[at] == "[":
+            end = location.index("]", at)
+            out.append(int(location[at + 1 : end]))
+            at = end + 1
+        else:
+            assert dotted or at == 0, f"a step must start with . or [: {location}"
+            end = min(
+                (i for i in (location.find(".", at), location.find("[", at)) if i >= 0),
+                default=len(location),
+            )
+            assert end > at, f"an empty name: {location}"
+            out.append(location[at:end])
+            at = end
+    return out
+
+
 def base64_embedded(value: str, offset: int, *, urlsafe: bool = False) -> str:
     """The value inside a larger plaintext at byte `offset` mod 3, encoded
     whole: what an HTTP Basic value or a JWT segment carries."""

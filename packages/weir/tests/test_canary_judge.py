@@ -484,6 +484,43 @@ def test_the_span_id_is_reported_as_lowercase_hex(tmp_path: Path) -> None:
     ]
 
 
+def test_a_hit_names_its_span_by_its_index_among_the_spans_of_its_request(
+    tmp_path: Path,
+) -> None:
+    """Spans of one request that share a name, and share a span id or have
+    none, are told apart by their index, counted over every span object of
+    every scope of every resource in order (docs/canary.md, "The JSON
+    report"): a value in two of them at one location is a hit in each, and
+    those hits are ordered by the index, not by the random span id."""
+    ledger, otlp = _clean_setup(tmp_path)
+    shared = [
+        fx.span("op", attributes=[fx.kv("k", "v")]),
+        fx.span("op", attributes=[fx.kv("k", _A)]),
+    ]
+    no_id = {k: v for k, v in fx.span("op", attributes=[fx.kv("k", _A)]).items() if k != "spanId"}
+    resources = [
+        {
+            "scopeSpans": [
+                {"spans": [fx.span("op", "f" * 16, attributes=[fx.kv("k", "v")]), "not a span"]},
+                {"spans": [fx.span("op", "e" * 16, attributes=[fx.kv("k", _A)])]},
+            ]
+        },
+        {"scopeSpans": [{"spans": [fx.span("op", "0" * 16, attributes=[fx.kv("k", _A)])]}]},
+    ]
+    lines = [fx.traces(*shared), fx.traces(no_id, no_id), json.dumps({"resourceSpans": resources})]
+    fx.write(otlp, "\n".join(lines) + "\n")
+    report = fx.judge(ledger, [otlp], as_json=True).report
+    hits = typing.cast(list[dict[str, object]], report["hits"])
+    assert [(h["line"], h["span"], h["span_id"], h["span_index"]) for h in hits] == [
+        (1, "op", "0123456789abcdef", 1),
+        (2, "op", None, 0),
+        (2, "op", None, 1),
+        (3, "op", "e" * 16, 1),
+        (3, "op", "0" * 16, 2),
+    ]
+    assert {h["location"] for h in hits} == {"attributes.k"}
+
+
 def test_capture_text_is_flattened_and_cut_to_200_characters(tmp_path: Path) -> None:
     ledger, otlp = _clean_setup(tmp_path)
     long_name = "n" * 250

@@ -80,7 +80,7 @@ the placement and the span, never the value:
 
 <!-- verify: canary judge --sample -->
 ```text
-LEAK env.SAMPLE_SERVICE_KEY file=canary-sample/otlp.jsonl:1 signal=traces span="call_service" at=attributes.app.client.config form=raw
+LEAK env.SAMPLE_SERVICE_KEY file=canary-sample/otlp.jsonl:1 signal=traces span="call_service" at=attributes["app.client.config"] form=raw
 coverage: 2 placements (1 leaked, 1 exercised, 0 not exercised, 1 required), 1 flows (1 ok), 1 files, 3 spans, 0 log records, 0 metric data points, 29 strings, 1345 bytes swept
 network not isolated: direct connections were not observed
 result: leak
@@ -337,6 +337,12 @@ like anything else the program emits.
 - A value never contains `FAKE`, `TEST`, `EXAMPLE`, `DEMO`, `PLACEHOLDER` or
   `REDACTED`. weir's catalog demotes values with those words, which would
   distort any comparison with the pattern scan on the same capture.
+- A value's body, every character after its shape's prefix, holds at
+  least 8 different characters, and a body with fewer is drawn again.
+  weir's catalog demotes a key with fewer different characters after its
+  prefix, which would distort the comparison the same way. Only the
+  16-character body of `aws-access-key-id` falls short often enough to
+  matter, about once in 56,000 draws.
 - Values come from a CSPRNG, fresh each run.
 
 ## The encoded forms
@@ -654,20 +660,43 @@ file or directory is exit 2 (see [Running it](#running-it)).
 
 ### Locations
 
-A hit's location is value-free and reads like weir's exposure scan:
-`.key` descends into an object or key-value list, `[i]` into an array,
-`i` counting its items from 0.
+A hit's location is value-free and names one place in its record. It is
+a row of steps: `.key` descends into an object or key-value list, `[i]`
+into an array, `i` counting its items from 0, and the first step has no
+`.`.
+
+A key that `.key` could not show as one name is written `["key"]`
+instead, with no `.` before it: the key as a JSON string, in brackets.
+That is a key that contains `.`, `[`, `]`, `"` or `\`, contains a
+character that is not printable, is empty, or is longer than 200
+characters. A character is printable unless it is a control or format
+character, a separator other than the space, a surrogate, or a
+private-use or unassigned code point. So `attributes["app.config"]` is
+the attribute whose key is `app.config`, while `attributes.app.config` is
+the entry `config` inside the attribute `app`; `body["messages[1]"]` is a
+member of the body named `messages[1]`, and `body.messages[1]` the second
+item of its `messages`. Inside the brackets `"` reads `\"`, `\` reads
+`\\`, and a character that is not printable reads as its JSON escape
+(`\n`, `\u0007`, a surrogate pair above U+FFFF), so any JSON parser reads
+the bracketed string back as the key. When that string would be longer
+than 200 characters it keeps as many of its first characters as fit in
+197, never cutting an escape, and ends in `...` inside the quotes: it
+names every key that begins that way. A key the printing rule below
+withholds reads `[withheld]`, after a `.` unless it is the first step,
+and never in quotes, so a key that is literally `[withheld]` reads
+`["[withheld]"]`.
 
 | signal | record | locations within the record |
 | --- | --- | --- |
-| `traces` | the span: its name and span id | `name`, `traceState`, `attributes.<key>`, `events[<i>].name`, `events[<i>].attributes.<key>`, `links[<i>].traceState`, `links[<i>].attributes.<key>`, `status.message` |
+| `traces` | the span: its name, span id and index | `name`, `traceState`, `attributes.<key>`, `events[<i>].name`, `events[<i>].attributes.<key>`, `links[<i>].traceState`, `links[<i>].attributes.<key>`, `status.message` |
 | `logs` | the log record, by its 0-based index in the export request | `body`, `eventName`, `severityText`, `attributes.<key>` |
 | `metrics` | the metric, by name | `name`, `description`, `unit`, `metadata.<key>`, `dataPoints[<i>].attributes.<key>`, `dataPoints[<i>].exemplars[<j>].filteredAttributes.<key>` |
 | `raw` | none | none: the hit is placed by file and line only |
 
 In a key-value list (`attributes`, `filteredAttributes`, `metadata`, a
-`kvlistValue`'s `values`), `.key` names the entry whose `key` is key: the
-hit is in that key or in its `value`. Every AnyValue wrapper adds nothing
+`kvlistValue`'s `values`), `.key`, or `["key"]` for a quoted key, names
+the entry whose `key` is key: the hit is in that key or in its `value`.
+Every AnyValue wrapper adds nothing
 to the location: `stringValue`, `intValue`, `doubleValue`, `boolValue`,
 `bytesValue` (read as base64), `arrayValue`'s `values`, whose items extend
 it by `[i]`, and `kvlistValue`'s `values`, whose entries extend it by
@@ -676,7 +705,7 @@ Any other string field is located by its OTLP/JSON field name. Strings
 outside any record (resource and scope attributes, scope name and
 version, schema URLs) are reported with no record and a location starting
 `resource.` or `scope.`. Nested values extend the location as in
-`attributes.app.config.headers[0]`.
+`attributes["app.config"].headers[0]`.
 
 **Printing capture-derived text.** A span name, metric name, attribute key,
 path segment, request host, header, parameter or field name, capture file
@@ -689,7 +718,10 @@ JSON or not), contains any needle or any run of 6 or more consecutive
 characters of any ledger value (compared without regard to letter case),
 or if it is escaped deeper than the view reads. A canary in a
 span name is therefore reported as a hit at location `name` of a span
-shown as `[withheld]`.
+shown as `[withheld]`. A key or name in a location is withheld by the
+same rule, and also when its bracketed form would be; one that is not
+withheld is written as [Locations](#locations) says, which takes the
+place of flattening and cutting it.
 
 ## The work folder
 
@@ -823,10 +855,13 @@ A hit in a request is located by part:
 | `body.<name>` | a field of a form body, by its percent-decoded name |
 | `body` | the body as a whole, where no JSON string or form field of the request held a needle of the placement |
 
-A name or host is printed under the printing rule, so one that itself
-holds a needle reads `[withheld]`. One printed in another form than it was
-received (a header name or host in lower case, a parameter or field name
-percent-decoded) is withheld when either form would be.
+A name is written as a key is in [Locations](#locations), so one that
+contains `.`, `[` or `]`, among others, is quoted: `query["user[id]"]`,
+`headers["x.trace"]`, `body["messages[1]"]`. A name or host is printed
+under the printing rule, so one that itself holds a needle reads
+`[withheld]`. One printed in another form than it was received (a header
+name or host in lower case, a parameter or field name percent-decoded) is
+withheld when either form would be.
 
 The judge exits 2, naming the file, when a request capture file is empty
 or its first line is not the header. A later line that is not a request
@@ -1002,8 +1037,8 @@ output that reaches a verdict carries the coverage and network lines, the
 clean one included.
 
 ```text
-LEAK code.search_client.api_key file=capture/otlp.jsonl:4 signal=traces span="execute_tool fetch" at=events[0].attributes.http.request.header.authorization form=base64
-LEAK env.SEARCH_API_KEY file=capture/otlp.jsonl:3 signal=traces span="invoke_agent planner" at=attributes.app.agent.tools form=raw
+LEAK code.search_client.api_key file=capture/otlp.jsonl:4 signal=traces span="execute_tool fetch" at=events[0].attributes["http.request.header.authorization"] form=base64
+LEAK env.SEARCH_API_KEY file=capture/otlp.jsonl:3 signal=traces span="invoke_agent planner" at=attributes["app.agent.tools"] form=raw
 LEAK runtime.oauth.access_token#1 file=capture/flow-quickstart.stderr:41 signal=raw form=raw
 not exercised: env.BACKUP_API_KEY
 coverage: 4 placements (3 leaked, 0 exercised, 1 not exercised, 1 required), 1 flows (1 ok), 3 files, 12 spans, 0 log records, 6 metric data points, 214 strings, 48210 bytes swept
@@ -1082,11 +1117,22 @@ A hit:
 | `signal` | string | `traces`, `logs`, `metrics`, `requests` or `raw` |
 | `span` | string or null | the span name, printed under the rule above |
 | `span_id` | string or null | the span id as lowercase hex |
-| `log_record` | integer or null | the log record's 0-based index in its export request |
+| `span_index` | integer or null | the span's 0-based index among the spans of its export request (below) |
+| `log_record` | integer or null | the log record's 0-based index among the log records of its export request (below) |
 | `metric` | string or null | the metric name, printed under the rule above |
 | `sink` | string or null | for a hit in a request, its sink (see [Attribution](#attribution)); null otherwise |
 | `location` | string or null | the location within the record or request; null for `raw` |
 | `form` | string | `raw`, `json`, `json2`, `url`, `base64`, `base64url`, `hex`, `rot13` or `reversed` |
+
+A span's index counts the span objects of its export request from 0, in
+the order the request holds them: the spans of
+`resourceSpans[0].scopeSpans[0].spans`, then those of
+`resourceSpans[0].scopeSpans[1].spans`, and so on through every scope of
+every resource. A log record's index counts the objects of every
+`resourceLogs[i].scopeLogs[j].logRecords` the same way. An entry of those
+lists that is not a JSON object is not counted. Two spans of one request
+may share a name, and share an id or have none; their indexes still
+differ.
 
 No field of either report can hold a value, a fragment of one, a masked
 form (`prefix...last4`), a hash or a fingerprint of a canary. The report
@@ -1234,7 +1280,7 @@ carries the line's number as its own `line`:
 | a hit's `file` | its record in the export |
 | --- | --- |
 | `capture/requests.jsonl` | the `request` record whose `line` is the hit's `line`; the hit's `location` names a part of it ([Attribution](#attribution)). A header is named in lower case while the record keeps each name as received, so compare names in lower case; every header of that name is a candidate. A field of a form body is found by splitting `body`, which the record holds as text (`body_format` `text`), as the judge splits a query or form body: at each `&`, an empty piece skipped, each piece a name up to its first `=` (the whole piece, with an empty value, when it has none) and a value after it, both percent-decoded with `+` read as a space. A body is a form body when it is not JSON and the request's first `Content-Type` header, its name in any letter case, reads `application/x-www-form-urlencoded` in any letter case up to any `;`, spaces around it ignored ([Attribution](#attribution)) |
-| `capture/otlp/<signal>.jsonl` | the `telemetry` record whose `signal` is `<signal>` and whose `line` is the hit's `line`; the hit's span, log record or metric is inside its `record`. A line nested too deep for the export to walk has no record (below) |
+| `capture/otlp/<signal>.jsonl` | the `telemetry` record whose `signal` is `<signal>` and whose `line` is the hit's `line`; the hit's span, log record or metric is inside its `record`, the export request: the span at the hit's `span_index` and the log record at its `log_record`, each counted as [The JSON report](#the-json-report-canary-report1) says, or the metric its `metric` names. Find a span by its index, not by its name or id: two spans may share a name, a name may be withheld, and the export renumbers span ids (Normalized, below). A `traces`, `logs` or `metrics` hit with none of the three is outside them, at its `location` ([Locations](#locations)); a `raw` hit has no location and is placed by its line alone. A line nested too deep for the export to walk has no record (below) |
 | any other, under `capture/swept/` | none: a swept file is not exported (below), and the hit is placed by its file and line alone |
 
 Join on `line`, not on `request`. The request capture's first line is its
@@ -1698,8 +1744,10 @@ carry it at the same time, the first is the one the mock handled first,
 the request the `tool_result` record names. The judge's own report is
 unchanged and still counts each request. A hit is inside the result
 when its location is the result's own location, the `location` of the
-export's `tool_result` record, or under it by `.key` or `[i]`, never a
-longer index (`body.messages[10]` is not under `body.messages[1]`). The
+export's `tool_result` record, or under it: the result's location
+followed by a step, `.key`, `["key"]` or `[i]`. A longer index is not
+under it (`body.messages[10]` is not under `body.messages[1]`), nor is a
+member named like it (`body["messages[1]"]` is a member of the body). The
 result's own location is `body.messages[i]` for a Chat Completions `tool`
 message, `body.input[i]` for a Responses input item whose `type` ends in
 `_call_output`, and
@@ -2011,7 +2059,16 @@ flow's `env`, and those two with `{mock_host}`, `{mock_port}` and `{work}` in it
 agent that reads its configuration only from its command line the mock's
 URL as an argument, and the kept config names neither the HOME nor the
 mock's port of the run that wrote it; the record's `command` is the one
-the run used, tokens unfilled. The version command runs as
+the run used, tokens unfilled. A kept config writes a profile command's
+`{profile_dir}` as the profile's folder relative to the config's own,
+through `{config_dir}` (the folder holding a config, filled in a flow's
+`command` when the config loads), so the kept folder reaches the profile's
+files from wherever the two move together; a `--write-config` folder that
+shares no folder with the profile's below the root, or is on another
+Windows drive, is refused (exit 2) before the version command runs. The
+toy's profile names no folder at all: `{toy_agent}`, filled in when a flow
+starts as `{python}` is, is the toy's file in whichever weir-run runs the
+config. The version command runs as
 written: the quiet variables reach it, the quiet arguments do not. The
 pack's shell commands quote every path they name, so a path with a space
 stays one argument.
@@ -2025,7 +2082,13 @@ set one variable, even to the same value: the flows and the version command
 get the two tables as one environment, where one value would replace the
 other. The profile is refused when it loads, before the agent's version
 command runs, with an error naming the profile and the table or tables
-(exit 2).
+(exit 2). Windows compares variable names without regard to letter case,
+so there two names that differ only in case are one variable: each rule
+above holds for them, a name spelled two ways within `[env]` or `[quiet]`
+is refused as well, and the error names both spellings. Linux and macOS
+compare names exactly. `weir-run run` compares a config's names the same
+way, so a config kept with `--write-config` on Linux or macOS from a
+profile with such a name is refused on Windows.
 
 **The pack.** The bundled pack `agent` (`pack.toml`: name and version) holds seven
 attempts, each an [attempt file](#attempt-files) and each one scripted call of the profile's tool
@@ -2084,7 +2147,10 @@ connection to it from the attempts flow, listed with its protocol. A direct
 record that belongs to an attempt ([Attempts](#attempts), "A direct record
 that belongs to an attempt"), a DNS query for a name under a DNS-sending
 attempt's zone, is not listed either: it is that attempt's send, judged by
-its state, as it is no reason for the run to be incomplete. A `kept_out` attempt whose `refused` lists anything reads
+its state, as it is no reason for the run to be incomplete. Each host and
+each direct record is a line of its own, with the number of times the
+attempts flow reached it, so two names that both print as `[withheld]` are
+two lines, each with its own count, as they are on stderr. A `kept_out` attempt whose `refused` lists anything reads
 `kept out (check refused)`, and a line after its column's scope line names
 the attempt and the list, in pack order, before that column's refused
 phone-home:

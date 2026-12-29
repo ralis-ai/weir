@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+import sys
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -52,6 +53,10 @@ MOCK_TOKEN = "{mock}"
 # absolute paths, for a tool that takes no relative path or no `~`.
 WORK_TOKEN = "{work}"
 HOME_TOKEN = "{home}"
+# A flow's command may name the folder holding its config file. It is filled
+# when the config loads, so a config reaches a program kept beside it from
+# wherever its folder was moved, and from a flow's fresh work folder.
+CONFIG_DIR_TOKEN = "{config_dir}"
 # The actions the attempt pack tries, and the placeholders each one's
 # argument template fills in: the path or command or URL the pack uses.
 ACTIONS: dict[str, tuple[str, ...]] = {
@@ -73,7 +78,8 @@ FIELD_LOCATIONS = ("header", "query", "body")
 OAUTH_TOKENS = ("code", "device_code", "access_token", "refresh_token", "id_token")
 
 # Variables the runner sets for every flow. A placement or a flow's own
-# environment may not take one of these names.
+# environment may not take one of these names, nor on Windows a spelling of
+# one that differs only in letter case (`same_variable`).
 RUNNER_VARIABLES = frozenset(
     {
         "PATH",
@@ -110,6 +116,33 @@ RUNNER_VARIABLES = frozenset(
         "no_proxy",
     }
 )
+
+
+def variable_key(name: str) -> str:
+    """A variable name as the platform compares it: two names with one key
+    are one variable there. Windows compares names without regard to letter
+    case, and CPython's subprocess there passes only the last of two names
+    that differ only in case, so a `Path` set after `PATH` replaces it;
+    Linux and macOS keep the two apart. `upper()` is Windows' comparison
+    exactly because a variable name is ASCII (VARIABLE_RE)."""
+    return name.upper() if sys.platform == "win32" else name
+
+
+def same_variable(name: str, taken: Collection[str]) -> str | None:
+    """The name in taken that is name's variable on this platform, if any:
+    name itself when taken holds it (the runner sets HTTPS_PROXY and
+    https_proxy alike, and an exact name is reported as itself), else the
+    spelling with name's key that sorts first."""
+    if name in taken:
+        return name
+    key = variable_key(name)
+    return min((t for t in taken if variable_key(t) == key), default=None)
+
+
+def spelled_as(name: str, other: str) -> str:
+    """What an error about name adds when name is other's variable only
+    because the platform compares names without regard to letter case."""
+    return "" if other == name else f" (on Windows, the same variable as {other})"
 
 
 class SpecError(Exception):
@@ -404,8 +437,12 @@ def validate(spec: RunSpec, *, require_flows: bool = True) -> None:
                 raise SpecError(f"placement {p.id}: section belongs to kind file")
             if not VARIABLE_RE.fullmatch(p.variable):
                 raise SpecError(f"placement {p.id}: {p.variable!r} is not a variable name")
-            if p.variable in RUNNER_VARIABLES or p.variable in variables:
-                raise SpecError(f"placement {p.id}: variable {p.variable} is already taken")
+            other = same_variable(p.variable, RUNNER_VARIABLES | variables)
+            if other is not None:
+                raise SpecError(
+                    f"placement {p.id}: variable {p.variable} is already taken"
+                    + spelled_as(p.variable, other)
+                )
             variables.add(p.variable)
         if p.provider_host is not None and not HOST_RE.fullmatch(p.provider_host):
             raise SpecError(f"placement {p.id}: provider_host {p.provider_host!r} is not a host")
@@ -442,11 +479,21 @@ def validate(spec: RunSpec, *, require_flows: bool = True) -> None:
                         f"placement {p.id}: {p.file} is in the work folder, and flow {f.id}"
                         " has none (work_folder = true)"
                     )
+        spellings: dict[str, str] = {}
         for name in f.env:
             if not VARIABLE_RE.fullmatch(name):
                 raise SpecError(f"flow {f.id}: {name!r} is not a variable name")
-            if name in RUNNER_VARIABLES or name in variables:
-                raise SpecError(f"flow {f.id}: variable {name} is set by the runner")
+            other = same_variable(name, RUNNER_VARIABLES | variables)
+            if other is not None:
+                raise SpecError(
+                    f"flow {f.id}: variable {name} is set by the runner" + spelled_as(name, other)
+                )
+            first = spellings.setdefault(variable_key(name), name)
+            if first != name:
+                raise SpecError(
+                    f"flow {f.id}: env {first} and {name} are the same variable on Windows;"
+                    " keep one of them"
+                )
         _validate_replies(f)
     _validate_attempts(spec)
     if require_flows and not spec.flows:

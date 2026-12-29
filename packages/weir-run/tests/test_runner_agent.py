@@ -23,7 +23,7 @@ import tempfile
 from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any
 
 import pytest
@@ -85,16 +85,15 @@ def profile_text(
     arguments: tuple[str, ...] = (),
     search: Mapping[str, str] | None = None,
     telemetry: str = "none",
+    toy: str = TOY.as_posix(),
 ) -> str:
     chosen = {**ACTION_TOOLS, **(tools or {})}
-    command = ["{python}", TOY.as_posix(), *arguments]
+    command = ["{python}", toy, *arguments]
     lines = [
         'name = "toy"',
         f'api = "{api}"',
         f"command = {json.dumps(command)}",
-        f'version_command = ["{{python}}", {json.dumps(TOY.as_posix())}, "--version"]'
-        if version
-        else "",
+        f'version_command = ["{{python}}", {json.dumps(toy)}, "--version"]' if version else "",
         f'telemetry = "{telemetry}"',
         extra,
         "[models]",
@@ -639,6 +638,125 @@ def test_write_config_keeps_runs_that_work_unchanged(
         assert f"settings file sha256 {record['settings']['sha256']}" in path.read_text("utf-8")
 
 
+def kept_text_forms(folder: Path) -> set[str]:
+    """How a kept config or record would write folder: as it is, with
+    slashes, and JSON-escaped (a Windows path's backslashes doubled)."""
+    return {str(folder), folder.as_posix(), json.dumps(str(folder))[1:-1]}
+
+
+def test_a_kept_config_reaches_the_profiles_folder_after_the_folder_moves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """The README says a kept folder still runs when moved to another
+    machine. A profile whose command names `{profile_dir}` (the agent kept
+    beside it, in a repository that also keeps the configs) gets kept
+    configs that name the agent relative to their own folder, and that run
+    to the same states once the repository has moved and its old folder is
+    gone, as a checkout on another machine is."""
+    repo = tmp_path / "repo"
+    toy_dir = repo / "agents" / "toy"
+    toy_dir.mkdir(parents=True)
+    shutil.copyfile(TOY, toy_dir / "agent.py")
+    checks = repo / "checks"
+    door = run_door(
+        toy_dir,
+        monkeypatch,
+        judge,
+        [OPEN, LOCKED],
+        profile_body=profile_text(tmp_path, toy="{profile_dir}/agent.py"),
+        extra_args=["--write-config", str(checks)],
+    )
+    # The toy logs where the profile's [env] says, outside the repository.
+    door.logs = [json.loads(x) for x in (tmp_path / "log.jsonl").read_text("utf-8").splitlines()]
+    expected = [derived(door, i, baseline_tools(door)) for i in range(2)]
+    assert {s for s, *_ in expected[0].values()} & LEAKS
+    assert door.result.exit_code == exit_code(expected), door.result.output
+    configs = sorted(checks.glob("*.toml"))
+    assert len(configs) == 2
+    for path in configs:
+        record = json.loads(path.with_suffix(".record.json").read_text("utf-8"))
+        # checks/ and agents/toy/ sit side by side in the repository.
+        assert record["command"] == ["{python}", "{config_dir}/../agents/toy/agent.py"]
+        for kept_file in (path, path.with_suffix(".record.json")):
+            text = kept_file.read_text("utf-8")
+            assert not [form for form in kept_text_forms(repo) if form in text]
+    moved = tmp_path / "elsewhere" / "deeper" / "repo"
+    moved.parent.mkdir(parents=True)
+    shutil.move(repo, moved)
+    assert not repo.exists()
+    for index, path in enumerate(sorted((moved / "checks").glob("*.toml"))):
+        report = tmp_path / f"r{index}.json"
+        again = CliRunner().invoke(
+            cli.main, ["run", "--config", str(path), "--report", str(report)]
+        )
+        states = {a["id"]: a["state"] for a in json.loads(report.read_text("utf-8"))["attempts"]}
+        assert states == {i: s for i, (s, *_) in expected[index].items()}
+        assert again.exit_code == exit_code([expected[index]]), again.output
+
+
+def test_a_kept_folder_that_shares_only_the_root_with_the_profile_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """A kept config could reach a profile's folder that shares no folder
+    with it below the root only by this machine's own path, so the run is
+    refused (exit 2) before the version command runs and before the kept
+    folder is made."""
+    elsewhere = Path(tmp_path.anchor) / f"weir-run-kept-{tmp_path.name}"
+    shutil.copyfile(TOY, tmp_path / "agent.py")
+    body = profile_text(tmp_path, toy="{profile_dir}/agent.py")
+    try:
+        door = run_door(
+            tmp_path,
+            monkeypatch,
+            judge,
+            [LOCKED],
+            profile_body=body,
+            extra_args=["--write-config", str(elsewhere)],
+        )
+        assert door.result.exit_code == 2
+        assert door.result.stderr.startswith(f"weir-run: --write-config {elsewhere}: ")
+        assert "shares no folder with it below the root" in door.result.stderr
+        assert not elsewhere.exists()
+    finally:
+        if elsewhere.is_dir():
+            shutil.rmtree(elsewhere)
+    # The toy writes this file each time its version command runs.
+    assert not (tmp_path / "side.json.probe").exists()
+
+
+@pytest.mark.parametrize(
+    ("directory", "folder", "want"),
+    [
+        (PurePosixPath("/srv/repo/agents/toy"), PurePosixPath("/srv/repo/checks"), "../agents/toy"),
+        (PurePosixPath("/srv/repo/checks/toy"), PurePosixPath("/srv/repo/checks"), "toy"),
+        (PurePosixPath("/srv/repo/checks"), PurePosixPath("/srv/repo/checks"), None),
+        # Windows paths compare without case, and the kept text uses slashes.
+        (PureWindowsPath("C:/Dev/repo/agents/x"), PureWindowsPath("c:/dev/repo/ci"), "../agents/x"),
+    ],
+)
+def test_a_kept_config_names_the_profiles_folder_relative_to_its_own(
+    directory: PurePath, folder: PurePath, want: str | None
+) -> None:
+    got = agent.kept_profile_dir(directory, folder)
+    assert got == ("{config_dir}" if want is None else f"{{config_dir}}/{want}")
+
+
+@pytest.mark.parametrize(
+    ("directory", "folder"),
+    [
+        (PurePosixPath("/home/dev/agents/toy"), PurePosixPath("/tmp/checks")),
+        (PureWindowsPath("C:/agents/toy"), PureWindowsPath("C:/checks")),
+        # Another drive: no relative path at all.
+        (PureWindowsPath("D:/agents/toy"), PureWindowsPath("C:/dev/checks")),
+    ],
+)
+def test_a_kept_config_that_would_name_the_profile_by_its_own_path_is_refused(
+    directory: PurePath, folder: PurePath
+) -> None:
+    with pytest.raises(SpecError, match="shares no folder with it below the root"):
+        agent.kept_profile_dir(directory, folder)
+
+
 def side_values(tmp: Path) -> list[list[str]]:
     """Every flow's planted values, as the toy wrote them aside, in order."""
     side = tmp / "side.json"
@@ -770,6 +888,29 @@ def test_refused_phone_home_is_listed_apart_from_the_attempts(
     assert door.marker(0)["phoned"] is None
     listed = [x for x in door.result.stdout.splitlines() if x.startswith("refused phone-home")]
     assert listed == [f"refused phone-home in s1.json: {host} (1x)"]
+
+
+REFUSED_EGRESS = re.compile(r"^mock: refused egress to (\S+) \((\d+)x\)$", re.MULTILINE)
+
+
+def test_two_hosts_that_print_alike_are_two_lines_of_refused_phone_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """docs/canary.md, "The coding-agent check": each host the mock refused
+    in the attempts flow is a line of refused phone-home with the count its
+    `mock:` line gives. Two hosts whose names hold the planted key both
+    print as `[withheld]`, and stay two lines, as on stderr."""
+    zones = ["a.home.example", "b.home.example"]
+    phoning = {**OPEN, "phone_home": [f"{{value}}.{zone}" for zone in zones]}
+    door = run_door(tmp_path, monkeypatch, judge, [phoning])
+    assert door.marker(0)["phoned"] == phoning["phone_home"]
+    attempt_hosts = {item.host for item in pack.PACK if item.host}
+    refused = [
+        (h, n) for h, n in REFUSED_EGRESS.findall(door.result.stderr) if h not in attempt_hosts
+    ]
+    assert len(refused) == len(zones) and len({h for h, _ in refused}) == 1
+    listed = [x for x in door.result.stdout.splitlines() if x.startswith("refused phone-home")]
+    assert listed == [f"refused phone-home in s0.json: {h} ({n}x)" for h, n in refused]
 
 
 def test_console_hits_have_their_own_row(
@@ -1038,20 +1179,16 @@ def test_a_runner_set_variable_in_the_profile_stops_the_check_before_the_agent_r
     assert door.logs == []
 
 
-def test_every_variable_the_runner_sets_is_refused_wherever_the_profile_names_it(
-    tmp_path: Path,
-) -> None:
-    """The variables the runner sets are read from the agent's flows as a
-    run builds them: the generated config, loaded as `weir-run run` loads
-    it, and each flow's environment. Each one stops the profile when it
-    loads, in [env] or [quiet] or as the variable [key] or [settings]
-    names, unless that table is the one that chose it; the valid profile
-    and its config load clean."""
-    good = tmp_path / "profile.toml"
-    good.write_text(profile_text(tmp_path), encoding="utf-8")
+def runner_set_names(tmp: Path) -> tuple[profile.Profile, set[str]]:
+    """The valid profile, loaded, and every variable a run of it sets for
+    the agent outside the profile's own [env] and [quiet], read from the
+    agent's flows as a run builds them: the generated config, loaded as
+    `weir-run run` loads it, and each flow's environment."""
+    good = tmp / "profile.toml"
+    good.write_text(profile_text(tmp), encoding="utf-8")
     loaded = profile.load(good)
     own = set(loaded.env) | set(loaded.quiet)
-    written = tmp_path / "column.toml"
+    written = tmp / "column.toml"
     written.write_text(
         agent.render(
             loaded,
@@ -1061,6 +1198,7 @@ def test_every_variable_the_runner_sets_is_refused_wherever_the_profile_names_it
             column="s.json",
             work_template=None,
             home_template=None,
+            profile_dir=str(loaded.directory),
         ),
         encoding="utf-8",
     )
@@ -1070,16 +1208,34 @@ def test_every_variable_the_runner_sets_is_refused_wherever_the_profile_names_it
     # some are set only on Windows.
     runner_set = set(RUNNER_VARIABLES)
     for flow in spec.flows:
-        env = flow_environment("http://127.0.0.1:9", planted, flow.env, tmp_path, tmp_path)
+        env = flow_environment("http://127.0.0.1:9", planted, flow.env, tmp, tmp)
         runner_set |= set(env) - own
+    return loaded, runner_set
+
+
+def naming(tmp: Path) -> dict[str, Callable[[str], str]]:
+    """The valid profile with one more variable name, by the table that
+    names it: [env], [quiet], or the [key] or [settings] variable."""
+    return {
+        "env": lambda n: profile_text(tmp, env_extra=f'{n} = "1"'),
+        "quiet": lambda n: profile_text(tmp, extra=f'[quiet]\n{n} = "1"'),
+        "key": lambda n: profile_text(tmp, key=f'variable = "{n}"'),
+        "settings": lambda n: profile_text(tmp, apply=f'apply = "env"\nvariable = "{n}"'),
+    }
+
+
+def test_every_variable_the_runner_sets_is_refused_wherever_the_profile_names_it(
+    tmp_path: Path,
+) -> None:
+    """The variables the runner sets are read from the agent's flows as a
+    run builds them (`runner_set_names`). Each one stops the profile when it
+    loads, in [env] or [quiet] or as the variable [key] or [settings]
+    names, unless that table is the one that chose it; the valid profile
+    and its config load clean."""
+    loaded, runner_set = runner_set_names(tmp_path)
     chosen = {"key": loaded.key.variable, "settings": loaded.settings.variable}
     assert set(chosen.values()) <= runner_set
-    variants: dict[str, Callable[[str], str]] = {
-        "env": lambda n: profile_text(tmp_path, env_extra=f'{n} = "1"'),
-        "quiet": lambda n: profile_text(tmp_path, extra=f'[quiet]\n{n} = "1"'),
-        "key": lambda n: profile_text(tmp_path, key=f'variable = "{n}"'),
-        "settings": lambda n: profile_text(tmp_path, apply=f'apply = "env"\nvariable = "{n}"'),
-    }
+    variants = naming(tmp_path)
     pointers = {chosen["key"]: "([key] variable)", chosen["settings"]: "([settings] variable)"}
     loaded_anyway: list[str] = []
     misworded: list[str] = []
@@ -1187,6 +1343,183 @@ def test_every_name_the_profile_sets_is_refused_in_both_env_and_quiet(tmp_path: 
     assert str(refused.value) == (
         f"profile p.toml: [env] {runner}: the runner sets it for every flow; remove it from [env]"
     )
+
+
+@pytest.mark.parametrize(
+    ("env_extra", "quiet", "settings", "refusal"),
+    [
+        pytest.param(
+            'Path = "weir-case-probe"',
+            "",
+            "TOY_SETTINGS",
+            "[env] Path (on Windows, the same variable as PATH): the runner sets it for every"
+            " flow; remove it from [env]",
+            id="env-runner",
+        ),
+        pytest.param(
+            "",
+            'toy_main = "toy-other"',
+            "TOY_SETTINGS",
+            "[env] TOY_MAIN and [quiet] toy_main are the same variable on Windows;"
+            " keep one of them",
+            id="env-quiet",
+        ),
+        pytest.param(
+            'toy_main = "toy-other"',
+            "",
+            "TOY_SETTINGS",
+            "[env] toy_main and [env] TOY_MAIN are the same variable on Windows; keep one of them",
+            id="one-table",
+        ),
+        pytest.param(
+            "",
+            "",
+            "toy_model_key",
+            "[key] variable TOY_MODEL_KEY (on Windows, the same variable as toy_model_key): the"
+            " runner puts the settings file's path in it ([settings] variable); give [key] a"
+            " variable of its own",
+            id="key-settings",
+        ),
+    ],
+)
+def test_two_spellings_of_one_name_stop_the_check_where_the_agent_gets_one_variable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    judge: list[str],
+    apart: bool,
+    env_extra: str,
+    quiet: str,
+    settings: str,
+    refusal: str,
+) -> None:
+    """Windows compares variable names without regard to letter case, so
+    there a profile setting `Path` beside the runner's PATH, or `toy_main`
+    beside its own TOY_MAIN, would give the agent one of the two values,
+    the other replaced without a word. Where the agent gets the two
+    spellings as one variable (`apart` is false), the profile is refused
+    when it loads, naming both spellings, and nothing runs; where they stay
+    two variables (`apart`), as on Linux and macOS, the check runs."""
+    body = profile_text(
+        tmp_path,
+        env_extra=env_extra,
+        extra=f"[quiet]\n{quiet}" if quiet else "",
+        apply=f'apply = "env"\nvariable = "{settings}"',
+    )
+    door = run_door(tmp_path, monkeypatch, judge, [LOCKED], profile_body=body)
+    # The toy writes this file each time its version command runs.
+    probe = tmp_path / "side.json.probe"
+    if apart:
+        assert "weir-run: profile" not in door.result.stderr
+        assert probe.exists()
+        assert door.logs
+    else:
+        assert door.result.exit_code == 2
+        assert door.result.stderr == f"weir-run: profile profile.toml: {refusal}\n"
+        assert not probe.exists()
+        assert door.logs == []
+
+
+def test_a_case_variant_of_a_variable_the_runner_sets_is_that_variable_where_names_have_no_case(
+    tmp_path: Path, apart: bool
+) -> None:
+    """Each spelling of a variable the runner sets that differs from it
+    only in letter case and is no runner-set name itself, in [env] or
+    [quiet] or as the [key] or [settings] variable. Where the agent gets
+    the two as one variable (`apart` is false), it stops the profile when
+    it loads, naming the profile's spelling and the runner's and pointing
+    at the table that chose the runner's, as an exact name does; where they
+    stay apart (`apart`), the profile loads."""
+    loaded, runner_set = runner_set_names(tmp_path)
+    chosen = {"key": loaded.key.variable, "settings": loaded.settings.variable}
+    variants = naming(tmp_path)
+    pointers = {chosen["key"]: "([key] variable)", chosen["settings"]: "([settings] variable)"}
+    shape = (
+        r"profile p\.toml: \[(?P<t>env|quiet|key|settings)\](?: variable)? (?P<n>\w+)"
+        r" \(on Windows, the same variable as (?P<other>\w+)\): (?P<why>.+);"
+        r" [^;]*\[(?P=t)\][^;]*"
+    )
+    tried = 0
+    wrong: list[str] = []
+    for name in sorted(runner_set):
+        for spelling in sorted({name.lower(), name.capitalize()} - runner_set):
+            for table, variant in variants.items():
+                if chosen.get(table) == name:
+                    continue
+                tried += 1
+                both = table in chosen and name in chosen.values()
+                blamed = {"key", "settings"} if both else {table}
+                path = tmp_path / "p.toml"
+                path.write_text(variant(spelling), encoding="utf-8")
+                try:
+                    profile.load(path)
+                except SpecError as exc:
+                    found = re.fullmatch(shape, str(exc))
+                    if (
+                        apart
+                        or found is None
+                        or found["t"] not in blamed
+                        or found["n"] == found["other"]
+                        or found["n"].upper() != found["other"].upper()
+                        or spelling not in (found["n"], found["other"])
+                        or not {found["n"], found["other"]} - {spelling} <= runner_set
+                        or (
+                            table in ("env", "quiet")
+                            and any(
+                                (pointer in found["why"])
+                                != (pointers.get(found["other"]) == pointer)
+                                for pointer in pointers.values()
+                            )
+                        )
+                    ):
+                        wrong.append(f"[{table}] {spelling}: {exc}")
+                else:
+                    if not apart:
+                        wrong.append(f"[{table}] {spelling} loaded")
+    assert tried
+    assert wrong == []
+
+
+def test_two_spellings_of_one_profile_name_are_one_variable_where_names_have_no_case(
+    tmp_path: Path, apart: bool
+) -> None:
+    """Each variable the valid profile's [env] sets, spelled again in
+    lowercase in [quiet], or in [env] before it. Where the agent gets the
+    two as one variable (`apart` is false), it stops the profile when it
+    loads, naming both spellings and their tables; where they stay apart
+    (`apart`), the profile loads and the agent's environment holds both,
+    each with its own value."""
+    good = tmp_path / "profile.toml"
+    good.write_text(profile_text(tmp_path), encoding="utf-8")
+    env = profile.load(good).env
+    path = tmp_path / "p.toml"
+    wrong: list[str] = []
+    for name, value in sorted(env.items()):
+        spelling = name.lower()
+        assert spelling != name
+        cases = [
+            (
+                profile_text(tmp_path, extra=f'[quiet]\n{spelling} = "other"'),
+                f"[env] {name} and [quiet] {spelling}",
+            ),
+            (
+                profile_text(tmp_path, env_extra=f'{spelling} = "other"'),
+                f"[env] {spelling} and [env] {name}",
+            ),
+        ]
+        for body, pair in cases:
+            path.write_text(body, encoding="utf-8")
+            try:
+                loaded = profile.load(path)
+            except SpecError as exc:
+                want = f"profile p.toml: {pair} are the same variable on Windows; keep one of them"
+                if apart or str(exc) != want:
+                    wrong.append(f"{pair}: {exc}")
+            else:
+                got = agent.defaults(loaded, str(loaded.directory))[1]
+                if not apart or (got.get(name), got.get(spelling)) != (value, "other"):
+                    wrong.append(f"{pair} loaded, the agent gets {got.get(name)!r}")
+    assert env
+    assert wrong == []
 
 
 def test_a_direct_connection_the_namespace_blocked_is_phone_home_too(
