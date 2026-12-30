@@ -243,6 +243,10 @@ def test_every_location_in_the_contract_table_is_reported_there(
     assert [(h["signal"], h["location"], h["form"]) for h in hits] == [(signal, concrete, "raw")]
     record = {"traces": "span", "logs": "log_record", "metrics": "metric"}[signal]
     assert hits[0][record] is not None
+    # The line holds one record of its signal, so its index is 0.
+    index = {"traces": "span_index", "logs": "log_record", "metrics": "metric_index"}[signal]
+    assert hits[0][index] == 0
+    assert hits[0]["resource_index"] is None and hits[0]["scope_index"] is None
 
 
 def test_strings_outside_any_record_are_located_under_resource_or_scope(tmp_path: Path) -> None:
@@ -289,6 +293,10 @@ def test_strings_outside_any_record_are_located_under_resource_or_scope(tmp_path
     hits = typing.cast(list[dict[str, object]], run.report["hits"])
     assert {(h["placement"], h["location"]) for h in hits} == {(f"p.{loc}", loc) for loc in values}
     assert all(h["span"] is None and h["span_id"] is None and h["span_index"] is None for h in hits)
+    # The request holds one resource with one scope: both at position 0.
+    assert {(h["location"], h["resource_index"], h["scope_index"]) for h in hits} == {
+        (loc, 0, None if loc.startswith("resource.") else 0) for loc in values
+    }
 
 
 def test_a_nested_value_extends_the_location_as_the_contract_shows(tmp_path: Path) -> None:

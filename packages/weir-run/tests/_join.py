@@ -3,9 +3,11 @@ the judge's hits") tells a reader to do it, written from that text and
 not from the runner: a hit in the request capture is the `request` record
 whose `line` is the hit's line, a hit in a telemetry file the `telemetry`
 record of that file's signal whose `line` is the hit's line, a hit in a
-span the span at its `span_index` in that record ("The JSON report", how
-an index counts), and a hit's location names a part of a request record
-("The request capture", locations by part).
+span or a metric the one at its `span_index` or `metric_index` in that
+record, and a telemetry hit outside any record the resource and scope at
+its `resource_index` and `scope_index` ("The JSON report", how an index
+counts and where a hit outside any record is), and a hit's location names
+a part of a request record ("The request capture", locations by part).
 """
 
 from __future__ import annotations
@@ -13,7 +15,7 @@ from __future__ import annotations
 import json
 import urllib.parse
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any, cast
 
 REQUESTS = "capture/requests.jsonl"
@@ -71,25 +73,77 @@ def steps(location: str) -> list[str | int]:
     return out
 
 
-def spans(request: dict[str, Any]) -> list[dict[str, Any]]:
-    """The span objects of an OTLP export request in the order its index
-    counts them: every `resourceSpans[i].scopeSpans[j].spans` in turn."""
+# A signal's resource list, its resources' scope list and its scopes'
+# record list, in the OTLP/JSON mapping.
+LISTS = {
+    "traces": ("resourceSpans", "scopeSpans", "spans"),
+    "logs": ("resourceLogs", "scopeLogs", "logRecords"),
+    "metrics": ("resourceMetrics", "scopeMetrics", "metrics"),
+}
+
+
+def _records(request: dict[str, Any], signal: str) -> list[dict[str, Any]]:
+    """The record objects of an OTLP export request in the order an index
+    counts them: every `<resources>[i].<scopes>[j].<records>` in turn."""
+    resources, scopes, records = LISTS[signal]
     found: list[dict[str, Any]] = []
-    for resource in cast(list[object], request.get("resourceSpans") or []):
+    for resource in cast(list[object], request.get(resources) or []):
         if not isinstance(resource, dict):
             continue
-        for scope in cast(list[object], cast(dict[str, Any], resource).get("scopeSpans") or []):
+        for scope in cast(list[object], cast(dict[str, Any], resource).get(scopes) or []):
             if not isinstance(scope, dict):
                 continue
-            listed = cast(list[object], cast(dict[str, Any], scope).get("spans") or [])
+            listed = cast(list[object], cast(dict[str, Any], scope).get(records) or [])
             found += [cast(dict[str, Any], s) for s in listed if isinstance(s, dict)]
     return found
+
+
+def spans(request: dict[str, Any]) -> list[dict[str, Any]]:
+    """The span objects of an OTLP export request, in index order."""
+    return _records(request, "traces")
+
+
+def metrics(request: dict[str, Any]) -> list[dict[str, Any]]:
+    """The metric objects of an OTLP export request, in index order."""
+    return _records(request, "metrics")
 
 
 def span_of(hit: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
     """The span a traces hit names, in the `telemetry` record it joins."""
     index: int = hit["span_index"]
     return spans(record["record"])[index]
+
+
+def metric_of(hit: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
+    """The metric a metrics hit names, in the `telemetry` record it joins."""
+    index: int = hit["metric_index"]
+    return metrics(record["record"])[index]
+
+
+def outside_of(hit: dict[str, Any], record: dict[str, Any]) -> Any:
+    """What a telemetry hit outside any record is in, in the `telemetry`
+    record it joins: the scope entry at its `resource_index` and
+    `scope_index` less its record objects, or, with no `scope_index`, the
+    resource entry less its scope list. An entry that is not an object is
+    itself what the hit is in."""
+    resources, scopes, records = LISTS[hit["signal"]]
+    entry: object = record["record"][resources][hit["resource_index"]]
+    if hit["scope_index"] is None:
+        return _less(entry, scopes, lambda item: False)
+    scoped: object = cast(dict[str, Any], entry)[scopes][hit["scope_index"]]
+    return _less(scoped, records, lambda item: not isinstance(item, dict))
+
+
+def _less(entry: object, name: str, keep: Callable[[object], bool]) -> object:
+    """An entry with its member `name`, when that is a list, cut to the
+    items `keep` keeps."""
+    if not isinstance(entry, dict):
+        return entry
+    members = cast(dict[str, Any], entry)
+    listed = members.get(name)
+    if not isinstance(listed, list):
+        return members
+    return {**members, name: [item for item in cast(list[object], listed) if keep(item)]}
 
 
 def part(record: dict[str, Any], location: str) -> list[str]:
@@ -130,13 +184,22 @@ def _fields(text: str, name: str) -> list[str]:
 def holds(record: dict[str, Any], hit: dict[str, Any]) -> bool:
     """Whether the record holds the hit's placement where the hit says: its
     placeholder at the hit's location in a request, or a part there the
-    export withholds whole; anywhere in the span a telemetry hit in a span
-    names, and anywhere in a telemetry record for any other telemetry hit;
-    anywhere in a request line the judge could not read as a record, whose
-    hits have no location."""
+    export withholds whole; anywhere in the span or metric a telemetry hit
+    in one names, anywhere in the resource or scope entry a telemetry hit
+    outside any record names, outside its scopes or records, and anywhere
+    in a telemetry record for any other telemetry hit; anywhere in a
+    request line the judge could not read as a record, whose hits have no
+    location."""
     placeholder = f"<canary:{hit['placement']}>"
     if record["type"] == "telemetry":
-        where = span_of(hit, record) if hit["span_index"] is not None else record["record"]
+        if hit["span_index"] is not None:
+            where = span_of(hit, record)
+        elif hit["metric_index"] is not None:
+            where = metric_of(hit, record)
+        elif hit["resource_index"] is not None:
+            where = outside_of(hit, record)
+        else:
+            where = record["record"]
         return placeholder in json.dumps(where)
     if hit["location"] is None:
         return placeholder in json.dumps(record)

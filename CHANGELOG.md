@@ -3,6 +3,27 @@
 ## [Unreleased]
 
 ### Added
+- **A metrics hit names its metric's place, and a hit outside any record
+  its resource and scope** (`weir-scan`). Each hit in the canary judge's
+  JSON report has `metric_index`: for a hit in a metric, the metric's
+  0-based index among the metric objects of its OTLP export request,
+  counted as `span_index` counts spans; null otherwise. It also has
+  `resource_index` and `scope_index`: for a hit outside any record, such
+  as in a resource or scope attribute, the position of its resource in
+  the request's resource list and of its scope in that resource's scope
+  list, null outside a scope; both null in a record. Two metrics of one
+  name, two resources and two scopes of one request are now told apart,
+  a metric whose name is withheld included: a value in two of them at one
+  location is two hits where it was one, so the placement's hit count and
+  `weir-run agent`'s `<value> in telemetry` row count both. Hits in
+  metrics of one name, and hits outside any record, are sorted by these
+  indexes, so they follow the request's order. In a `weir-run` capture
+  export, a hit's metric is the one at its `metric_index` in the
+  `telemetry` record its `line` names, and a metrics hit outside any
+  record is in `resourceMetrics[resource_index]`, and in its
+  `scopeMetrics[scope_index]` when it has one. `canary-report/1` keeps its
+  version; its schema is regenerated
+  ([docs/canary.md](docs/canary.md#the-json-report-canary-report1)).
 - **A kept agent config runs from another folder layout** (`weir-run`). A
   flow's `command` may name `{config_dir}`, the folder holding its config,
   filled in when the config loads. `weir-run agent --write-config DIR`
@@ -304,6 +325,15 @@
   ([docs/canary.md](docs/canary.md#declared-scope)).
 
 ### Fixed
+- **`weir audit` reads each metric's own message parts** (`weir-scan`).
+  Two metrics of one OTLP request that shared a name were read as one
+  record: a value below a `tool_call` part's `arguments` in the first
+  one's data point `gen_ai.output.messages` could read the second one's
+  part type and count as `context` instead of `tool_call`. Each metric is
+  now its own record, as each span is. The audit docs now say that a
+  string in a metric's data point is classified by the attribute it sits
+  under, as one in a span or log record is
+  ([docs/audit.md](docs/audit.md#otlp-telemetry)).
 - **`weir-run` judges with a weir-scan in a user site** (`weir-run`).
   `pip install --user weir-run` puts weir-scan in the same user site,
   and its `weir` finds its own package only through the variables that

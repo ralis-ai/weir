@@ -237,6 +237,9 @@ class Hit(msgspec.Struct, frozen=True):
     span_index: int | None
     log_record: int | None
     metric: str | None
+    metric_index: int | None
+    resource_index: int | None
+    scope_index: int | None
     sink: str | None
     location: str | None
     form: Form

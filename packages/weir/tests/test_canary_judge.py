@@ -521,6 +521,99 @@ def test_a_hit_names_its_span_by_its_index_among_the_spans_of_its_request(
     assert {h["location"] for h in hits} == {"attributes.k"}
 
 
+def test_a_hit_names_its_metric_by_its_index_among_the_metrics_of_its_request(
+    tmp_path: Path,
+) -> None:
+    """Metrics of one request that share a name, or whose names print as
+    `[withheld]`, are told apart by their index, counted over every metric
+    object of every scope of every resource in order (docs/canary.md, "The
+    JSON report"): a value in two of them at one location is a hit in each,
+    and those hits are ordered by the index."""
+    ledger, otlp = _clean_setup(tmp_path)
+
+    def duration(auth: str) -> dict[str, object]:
+        points = [{"count": "1", "attributes": [fx.kv("auth", auth)]}]
+        return {"name": "http.client.duration", "histogram": {"dataPoints": points}}
+
+    def scope(name: str, *metrics: object) -> dict[str, object]:
+        return {"scope": {"name": name}, "metrics": list(metrics)}
+
+    two_scopes = [{"scopeMetrics": [scope("a", duration("none")), scope("b", duration(_A))]}]
+    resources = [
+        {"scopeMetrics": [scope("a", duration("none"), "not a metric"), scope("b", duration(_A))]},
+        {"scopeMetrics": [scope("a", duration(_A))]},
+    ]
+    withheld = [fx.gauge(f"m.{_A[2:12]}"), fx.gauge(f"m.{_A[2:12]}", description=_A)]
+    lines = [
+        json.dumps({"resourceMetrics": two_scopes}),
+        json.dumps({"resourceMetrics": resources}),
+        fx.metrics(*withheld),
+    ]
+    fx.write(otlp, "\n".join(lines) + "\n")
+    report = fx.judge(ledger, [otlp], as_json=True).report
+    hits = typing.cast(list[dict[str, object]], report["hits"])
+    assert [(h["line"], h["metric"], h["metric_index"], h["location"]) for h in hits] == [
+        (1, "http.client.duration", 1, "dataPoints[0].attributes.auth"),
+        (2, "http.client.duration", 1, "dataPoints[0].attributes.auth"),
+        (2, "http.client.duration", 2, "dataPoints[0].attributes.auth"),
+        (3, "[withheld]", 1, "description"),
+    ]
+    assert all(h["resource_index"] is None and h["scope_index"] is None for h in hits)
+
+
+def test_a_hit_outside_any_record_names_its_resource_and_scope_by_position(
+    tmp_path: Path,
+) -> None:
+    """A string outside any record is placed by the position of its
+    resource in the request's resource list and of its scope in that
+    resource's scope list, every entry counted, an object or not
+    (docs/canary.md, "The JSON report"): a value in two scopes at one
+    location is a hit in each, and one in an entry of a scope's `spans`
+    that is not an object is outside any span, at `scope.spans`. A hit in
+    a record, and one in a resource list that is not a list, has
+    neither."""
+    ledger, otlp = _clean_setup(tmp_path)
+    resources: list[object] = [
+        "not a resource",
+        {
+            "resource": {"attributes": [fx.kv("service.name", "agent")]},
+            "scopeSpans": [{"scope": {"name": "a"}, "spans": [fx.span("op")]}],
+        },
+        {
+            "resource": {"attributes": [fx.kv("service.name", _A)]},
+            "schemaUrl": _A,
+            "scopeSpans": [
+                {"scope": {"name": "a", "attributes": [fx.kv("token", _A)]}, "spans": []},
+                "not a scope",
+                {
+                    "scope": {"name": "b", "attributes": [fx.kv("token", _A)]},
+                    "schemaUrl": _A,
+                    "spans": [_A, fx.span("op", attributes=[fx.kv("k", _A)])],
+                },
+            ],
+        },
+    ]
+    lines = [json.dumps({"resourceSpans": resources}), json.dumps({"resourceLogs": {"note": _A}})]
+    fx.write(otlp, "\n".join(lines) + "\n")
+    report = fx.judge(ledger, [otlp], as_json=True).report
+    hits = typing.cast(list[dict[str, object]], report["hits"])
+    placed = [
+        (h["line"], h["span_index"], h["resource_index"], h["scope_index"], h["location"])
+        for h in hits
+    ]
+    assert placed == [
+        (1, None, 2, None, 'resource.attributes["service.name"]'),
+        (1, None, 2, None, "resource.schemaUrl"),
+        (1, None, 2, 0, "scope.attributes.token"),
+        (1, None, 2, 2, "scope.attributes.token"),
+        (1, None, 2, 2, "scope.schemaUrl"),
+        (1, None, 2, 2, "scope.spans"),
+        (1, 1, None, None, "attributes.k"),
+        (2, None, None, None, "resourceLogs.note"),
+    ]
+    assert all(h["metric_index"] is None for h in hits)
+
+
 def test_capture_text_is_flattened_and_cut_to_200_characters(tmp_path: Path) -> None:
     ledger, otlp = _clean_setup(tmp_path)
     long_name = "n" * 250

@@ -24,7 +24,7 @@ from typing import Any
 
 import msgspec
 import pytest
-from _join import SWEPT, holds, part, record_of, span_of, spans
+from _join import SWEPT, holds, metric_of, metrics, outside_of, part, record_of, span_of, spans
 from click.testing import CliRunner
 
 from weir_run import cli, export, isolation
@@ -41,6 +41,7 @@ from weir_run.spec import DEFAULT_ROLE, FlowSpec, ScriptedCall, ScriptedTurn
 
 PROBE = Path(__file__).parent / "_export_flow.py"
 SPAN_FLOW = Path(__file__).parent / "_span_flow.py"
+METRIC_FLOW = Path(__file__).parent / "_metric_flow.py"
 SCHEMA_FILE = Path(__file__).parents[1] / "schema_artifacts" / "weir-run-export.v1.schema.json"
 SEARCH = "<canary:env.SEARCH_KEY>"
 FRAGMENT = 6
@@ -347,7 +348,7 @@ def test_every_hit_in_the_report_is_the_export_record_on_its_line(
     assert all(r["line"] == r["request"] + 1 for r in records if r["type"] == "request")
 
 
-SPAN_CONFIG = """
+FLOW_CONFIG = """
 [[placement]]
 id = "env.TOOL_KEY"
 kind = "env"
@@ -361,18 +362,18 @@ env = {{ SIDE_FILE = {side} }}
 """
 
 
-def _span_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], seed: int
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bytes, list[str]]:
-    """One run of the SDK-instrumented flow: the traces hits of its JSON
-    report, its export's records, the export's bytes and the span ids the
-    flow sent, in the order its export request held them."""
-    run = tmp_path / str(seed)
+def _flow_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], seed: int, flow: Path
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bytes, dict[str, Any]]:
+    """One run of an SDK-instrumented flow: the hits of its JSON report,
+    its export's records, the export's bytes and the side file the flow
+    wrote, its own word for what it sent."""
+    run = tmp_path / f"{flow.stem}-{seed}"
     run.mkdir()
     config = run / "canary.toml"
     side = json.dumps((run / "side.json").as_posix())
     config.write_text(
-        SPAN_CONFIG.format(flow=json.dumps(SPAN_FLOW.as_posix()), side=side), encoding="utf-8"
+        FLOW_CONFIG.format(flow=json.dumps(flow.as_posix()), side=side), encoding="utf-8"
     )
 
     def resolve(explicit: str | None = None) -> list[str]:
@@ -385,8 +386,7 @@ def _span_run(
     assert result.exit_code == 1, result.output
     hits = json.loads(report.read_text("utf-8"))["judge"]["hits"]
     data = target.read_bytes()
-    sent: list[str] = json.loads((run / "side.json").read_text("utf-8"))["span_ids"]
-    return [h for h in hits if h["signal"] == "traces"], _records(data), data, sent
+    return hits, _records(data), data, json.loads((run / "side.json").read_text("utf-8"))
 
 
 def test_a_traces_hit_names_the_one_span_it_is_in_among_spans_of_one_name(
@@ -400,7 +400,12 @@ def test_a_traces_hit_names_the_one_span_it_is_in_among_spans_of_one_name(
     which is of its name and holds its placement, and every span holding it
     is reached by exactly one hit. Two runs export the same bytes, while
     the SDK draws new span ids: the hits differ in `span_id` alone."""
-    runs = [_span_run(tmp_path, monkeypatch, judge, seed) for seed in (1, 2)]
+    runs = [
+        ([h for h in hits if h["signal"] == "traces"], records, data, side["span_ids"])
+        for hits, records, data, side in (
+            _flow_run(tmp_path, monkeypatch, judge, seed, SPAN_FLOW) for seed in (1, 2)
+        )
+    ]
     for traces, records, _, sent in runs:
         record = record_of(traces[0], records)
         assert record is not None
@@ -419,6 +424,49 @@ def test_a_traces_hit_names_the_one_span_it_is_in_among_spans_of_one_name(
     assert exported == again
     assert [{**h, "span_id": None} for h in first] == [{**h, "span_id": None} for h in second]
     assert all(a["span_id"] != b["span_id"] for a, b in zip(first, second, strict=True))
+
+
+def test_metrics_and_hits_outside_any_record_name_the_metric_resource_and_scope_they_are_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+) -> None:
+    """Two services and three libraries record one histogram name, and a
+    collector sends them in one export request (`_metric_flow.py`, the
+    OpenTelemetry SDK): the key in two of the three metrics, in the second
+    resource only, and in the two scopes named `tools`, one per resource.
+    Joined by `line`, `metric_index`, `resource_index` and `scope_index`
+    (docs/canary.md, "Joining the judge's hits"), the hits reach exactly
+    the metrics, resource and scopes the flow says hold the key, each by
+    one hit, beside a metric, a resource and a scope that do not. Two runs
+    export the same bytes and give the same hits."""
+    runs = [_flow_run(tmp_path, monkeypatch, judge, seed, METRIC_FLOW) for seed in (1, 2)]
+    for hits, records, _, side in runs:
+        telemetry = [h for h in hits if h["signal"] == "metrics"]
+        record = record_of(telemetry[0], records)
+        assert record is not None
+        assert all(record_of(h, records) is record for h in telemetry)
+        request = record["record"]
+        found = metrics(request)
+        in_metric = [h for h in telemetry if h["metric_index"] is not None]
+        outside = [h for h in telemetry if h["metric_index"] is None]
+        assert len([m for m in found if m["name"] == in_metric[0]["metric"]]) == len(found)
+        assert len(found) > len(side["metrics"]) > 1
+        assert sorted(h["metric_index"] for h in in_metric) == side["metrics"]
+        for hit in in_metric:
+            assert metric_of(hit, record)["name"] == hit["metric"]
+            assert (hit["resource_index"], hit["scope_index"]) == (None, None)
+        in_resource = [h for h in outside if h["scope_index"] is None]
+        in_scope = [h for h in outside if h["scope_index"] is not None]
+        assert len(request["resourceMetrics"]) > len(side["resources"]) == 1
+        assert sorted(h["resource_index"] for h in in_resource) == side["resources"]
+        scopes = [s for r in request["resourceMetrics"] for s in r["scopeMetrics"]]
+        assert len(scopes) > len(side["scopes"]) > 1
+        assert sorted([h["resource_index"], h["scope_index"]] for h in in_scope) == side["scopes"]
+        assert {outside_of(h, record)["scope"]["name"] for h in in_scope} == {"tools"}
+        for hit in telemetry:
+            assert holds(record, hit), hit
+    (first, _, exported, _), (second, _, again, _) = runs
+    assert exported == again
+    assert first == second
 
 
 def test_no_value_and_no_piece_of_one_is_anywhere_in_the_export(

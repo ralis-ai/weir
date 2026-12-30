@@ -215,8 +215,38 @@
             }
           ]
         },
+        "metric_index": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "placement": {
           "type": "string"
+        },
+        "resource_index": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scope_index": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "signal": {
           "$ref": "#/$defs/Signal"
@@ -273,6 +303,9 @@
         "span_index",
         "log_record",
         "metric",
+        "metric_index",
+        "resource_index",
+        "scope_index",
         "sink",
         "location",
         "form"

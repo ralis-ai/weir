@@ -817,6 +817,37 @@ def test_two_chat_spans_without_ids_each_read_their_own_message_parts(tmp_path: 
     )
 
 
+def test_two_metrics_of_one_name_each_read_their_own_message_parts(tmp_path: Path) -> None:
+    """docs/audit.md, "OTLP telemetry": a value below a `tool_call` part's
+    `arguments` in `gen_ai.output.messages` is a `tool_call` in any
+    record. Two metrics of one name are two records, as two spans are: the
+    value in the first one's data point reads as it does in that metric
+    alone, though the second answers with a text part at the same place."""
+    setup = fx.build(tmp_path)
+
+    def metric(part: dict[str, object]) -> dict[str, object]:
+        messages = [{"role": "assistant", "parts": [part]}]
+        attributes = [{"key": "gen_ai.output.messages", "value": fx.any_value(messages)}]
+        points = [{"count": "1", "attributes": attributes}]
+        return {"name": "gen_ai.client.operation.duration", "histogram": {"dataPoints": points}}
+
+    def audited(name: str, *metrics: dict[str, object]) -> tuple[object, ...]:
+        path = tmp_path / f"{name}.jsonl"
+        cfx.write(path, cfx.metrics(*metrics) + "\n")
+        hit = _only_hit(setup.audit([path]), setup)
+        return (hit["kind"], hit["tool"], hit["argument"], hit["metric"], hit["location"])
+
+    call = {
+        "type": "tool_call",
+        "id": "call_1",
+        "name": "Bash",
+        "arguments": {"command": f"curl -H 'x: {setup.values[fx.ACME]}'"},
+    }
+    alone = audited("alone", metric(call))
+    assert alone[0] == "tool_call"
+    assert audited("beside", metric(call), metric({"type": "text", "content": "done"})) == alone
+
+
 def test_claude_code_log_events_are_classified(tmp_path: Path) -> None:
     setup = fx.build(tmp_path)
     parameters = json.dumps({"bash_command": f"curl -H 'x: {setup.values[fx.ACME]}'"})
