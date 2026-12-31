@@ -492,11 +492,13 @@ def bedrock_route(path: str) -> tuple[str, str] | None:
     return urllib.parse.unquote(model), operation
 
 
-def invokes_claude(model: str, body: Json) -> bool:
+def invokes_claude(body: Json) -> bool:
     """Whether an InvokeModel request is an Anthropic Claude Messages
-    request, the one body the mock answers: its model is an Anthropic one
-    (a region prefix or an ARN around the id is fine) and it has messages."""
-    return "anthropic." in model and isinstance(body.get("messages"), list)
+    request, the one body the mock answers. Bedrock requires
+    `anthropic_version` on every such body and no other family's carries
+    it, which the model id cannot tell: an application inference profile or
+    a provisioned-throughput ARN names no family."""
+    return "anthropic_version" in body and isinstance(body.get("messages"), list)
 
 
 # The reply to a turn whose every call was held back for want of isolation.

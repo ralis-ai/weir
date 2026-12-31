@@ -67,6 +67,9 @@ def flow_environment(
         # The AWS SDKs' service-specific endpoint override: Bedrock Runtime
         # alone, so no other AWS service is answered by the mock.
         "AWS_ENDPOINT_URL_BEDROCK_RUNTIME": mock_url,
+        # The Anthropic SDK's Bedrock client (and Claude Code on Bedrock)
+        # reads its own variable and adds `/model/{id}/invoke` itself.
+        "ANTHROPIC_BEDROCK_BASE_URL": mock_url,
         "OTEL_EXPORTER_OTLP_ENDPOINT": mock_url,
         "OTEL_EXPORTER_OTLP_PROTOCOL": "http/protobuf",
     }

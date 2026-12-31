@@ -1,6 +1,8 @@
 """A Bedrock-shaped probe flow: plain urllib against the endpoint the
 runner names in AWS_ENDPOINT_URL_BEDROCK_RUNTIME, the way an AWS SDK
-reaches the Bedrock Runtime API, with the request signed (AWS Signature
+reaches the Bedrock Runtime API (BASE_VARIABLE names the variable to read the base URL
+from: the AWS SDKs read AWS_ENDPOINT_URL_BEDROCK_RUNTIME, the Anthropic SDK's
+Bedrock client ANTHROPIC_BEDROCK_BASE_URL), with the request signed (AWS Signature
 Version 4) or carrying a Bedrock API key as a bearer token.
 
 API picks the operation: `converse` or `invoke` (an Anthropic Claude
@@ -89,9 +91,10 @@ def signed_headers(path: str, host: str, body: bytes) -> dict[str, str]:
 
 
 def call(operation: str, body: dict[str, Any]) -> bytes:
-    base = os.environ.get("AWS_ENDPOINT_URL_BEDROCK_RUNTIME")
+    variable = os.environ.get("BASE_VARIABLE", "AWS_ENDPOINT_URL_BEDROCK_RUNTIME")
+    base = os.environ.get(variable)
     if base is None:
-        raise SystemExit("AWS_ENDPOINT_URL_BEDROCK_RUNTIME is unset, so Bedrock is not the mock")
+        raise SystemExit(f"{variable} is unset, so Bedrock is not the mock")
     model = urllib.parse.quote(os.environ["MODEL_ID"], safe="")
     path = f"/model/{model}/{operation}"
     data = json.dumps(body).encode()

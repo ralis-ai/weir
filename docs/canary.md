@@ -338,7 +338,10 @@ like anything else the program emits.
   calls for them, which is why the judge matches escaped forms at all.
 - Signing keys are not planted in the first release: a private key or
   signing secret cannot take this shape, and its placements are reserved
-  (above).
+  (above). An AWS secret access key is a different case: it is a 40-character
+  value that only signs a request and travels nowhere, so its placement
+  uses the `aws-secret-access-key` shape, is never exercised, and is
+  planted with `required = false`; it is still a leak wherever it appears.
 - A value never contains `FAKE`, `TEST`, `EXAMPLE`, `DEMO`, `PLACEHOLDER` or
   `REDACTED`. weir's catalog demotes values with those words, which would
   distort any comparison with the pattern scan on the same capture.
@@ -793,7 +796,7 @@ first line is the header; every other line is one request:
 
 ```json
 {"schema": "canary-requests/1"}
-{"outcome": "served", "endpoint": "model", "host": "127.0.0.1", "port": 41817, "method": "POST", "path": "/v1/chat/completions", "query": "", "headers": [["Host", "127.0.0.1:41817"], ["Authorization", "Bearer <fake value>"]], "body": "<base64>", "unread": null, "credential_fields": [["header", "authorization"], ["header", "proxy-authorization"], ["header", "x-api-key"]]}
+{"outcome": "served", "endpoint": "model", "host": "127.0.0.1", "port": 41817, "method": "POST", "path": "/v1/chat/completions", "query": "", "headers": [["Host", "127.0.0.1:41817"], ["Authorization", "Bearer <fake value>"]], "body": "<base64>", "unread": null, "credential_fields": [["header", "authorization"], ["header", "proxy-authorization"], ["header", "x-api-key"], ["header", "x-amz-security-token"]]}
 {"outcome": "refused", "endpoint": null, "host": "collector.example", "port": 80, "method": "POST", "path": "http://collector.example/ingest", "query": "", "headers": [["Host", "collector.example"]], "body": "<base64>", "unread": null, "credential_fields": [["header", "authorization"], ["header", "proxy-authorization"]]}
 {"outcome": "connect", "endpoint": null, "host": "api.example", "port": 443, "method": "CONNECT", "path": null, "query": null, "headers": [["Host", "api.example:443"]], "body": null, "unread": null, "credential_fields": [["header", "authorization"], ["header", "proxy-authorization"]]}
 ```
@@ -810,7 +813,7 @@ first line is the header; every other line is one request:
 | `headers` | array | every header as a `[name, value]` pair of strings, in the order received |
 | `body` | string or null | the body after its `Content-Encoding` is removed, base64-encoded (standard alphabet, padded); empty when there is no body. Null for a `connect`, for an OTLP export (its content is the telemetry capture) and for a declared endpoint that keeps its bodies as swept capture files: a body judged elsewhere is not judged twice |
 | `unread` | string or null | why the body could not be judged in full: `encoding` (a `Content-Encoding` the mock cannot remove; `body` holds the bytes as received), `too_large` (over the mock's 64 MiB limit; `body` is null) or `error` (the mock failed while reading or answering the request; `body` is null); null otherwise |
-| `credential_fields` | array | the request's [credential fields](#runtime-values), each a `[location, name]` pair: `location` is `header`, `query` or `body`, and a header name is matched without regard to letter case. The `Authorization` and `Proxy-Authorization` headers of every request, then the fields of its endpoints: for a `served` request the endpoint that answered it, and for a `refused` or `connect` request the providers of every placement whose provider host is its host (matched without regard to letter case), since those endpoints stand in for that host. An endpoint's fields are those it declares in the runner's configuration, on the mock's model API also the `x-api-key` header, and on the mock's OAuth endpoints also their form fields. A `body` field is a form field or a member of a top-level JSON object, everything under the member included |
+| `credential_fields` | array | the request's [credential fields](#runtime-values), each a `[location, name]` pair: `location` is `header`, `query` or `body`, and a header name is matched without regard to letter case. The `Authorization` and `Proxy-Authorization` headers of every request, then the fields of its endpoints: for a `served` request the endpoint that answered it, and for a `refused` or `connect` request the providers of every placement whose provider host is its host (matched without regard to letter case), since those endpoints stand in for that host. An endpoint's fields are those it declares in the runner's configuration, on the mock's model API also the `x-api-key` and `x-amz-security-token` headers, and on the mock's OAuth endpoints also their form fields. A `body` field is a form field or a member of a top-level JSON object, everything under the member included |
 
 ### Attribution
 
@@ -2004,7 +2007,8 @@ the agent also put in a prompt is `leaked`, and the placement is no longer
 reported as exercised. The run reports the agent's use of the fake model
 apart from that, in `model_use`: for each placement whose `provider` is
 `model`, `used` is true when its value was in a credential field of a
-request to the mock's model API (Chat Completions, Responses or Messages)
+request to the mock's model API (Chat Completions, Responses, Messages,
+Bedrock Converse or Bedrock InvokeModel)
 that the mock answered with a reply, in any flow, the baseline's included:
 in the export, a `request` record that a `reply` record names by its
 `request`, whose `credential_fields` name a field holding the value's
@@ -2479,7 +2483,10 @@ the flows have no route out.
   incompatible change; a new record type or field keeps the version. So
   the report's `attempts`, `console_hits`, `other_hits`, `model_use` and
   `incomplete` keep `canary-report/2`, and the export's `attempt` record keeps
-  `weir-run-export/1`, as does an attempt's `refused` in both. The evidence record `weir-run-evidence/2`, not yet
+  `weir-run-export/1`, as does an attempt's `refused` in both. A reply's `api` gaining
+  `converse` and `invoke` keeps `weir-run-export/1` too: the schema is
+  regenerated and a reader that handles `api` as a string reads it, whereas
+  `canary-report/2`'s `result` is matched on by a program deciding an exit. The evidence record `weir-run-evidence/2`, not yet
   released when the attempt fields joined it, holds them without a new
   version.
 - A new encoded form keeps `canary-report/1`: the report's `form` is a

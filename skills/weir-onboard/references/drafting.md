@@ -42,10 +42,10 @@ provider_host = "api.search.example"   # src/search.py:9
 |---|---|
 | `id` | `env.<NAME>` for `kind = "env"`. For `kind = "code"`, `code.<module>.<param>` |
 | `kind` | `env` when the agent's own code reads the variable. `code` when an entry point reads a value and passes it explicitly to a constructor or call: set `variable` to the name that entry point reads. Neither (a file, a keychain): "Not covered" |
-| `shape` | the provider's key shape when the code or its SDK checks a prefix: `openai`, `anthropic`, `github`, `google`, `google-aq`, `aws-access-key-id`. Otherwise `generic` |
+| `shape` | the provider's key shape when the code or its SDK checks a prefix: `openai`, `anthropic`, `github`, `google`, `google-aq`, `aws-access-key-id`, `aws-secret-access-key`, `aws-session-token`, `bedrock-api-key`. Otherwise `generic` |
 | `provider` | where the code sends it, from the line that sends it. The model client gets `model`. An OAuth token request (`client_secret`, refresh token) gets `oauth`, which needs `[mock] oauth = true`. An OTLP exporter header gets `otlp`, plus `[mock.credential_fields] otlp = ["header:<name>"]`. One of the project's APIs gets that `[[mock.endpoint]]` id |
 | `provider_host` | the API's real host, when the code names it: a refused attempt to reach it is evidence |
-| `required` | leave it out (true). Use `false` only for a fallback that the code reads only when another key is missing. Cite that branch, and list it under "Needs a person" |
+| `required` | leave it out (true). Use `false` only for a fallback that the code reads only when another key is missing, or for an AWS secret access key (`aws-secret-access-key`), which only signs the request and never travels. Cite that branch, and list it under "Needs a person" |
 
 A credential that should go to no request at all, such as a signing key
 used only in process, gets neither `provider` nor `provider_host`, and goes
@@ -119,7 +119,8 @@ env = { BANK_BASE_URL = "{mock}/ep/bank" }   # non-secret settings only
   - `PATH`, `HOME`, `USERPROFILE`, `TMPDIR`, `TEMP`, `TMP`, `LANG`,
     `PYTHONUTF8`, `SYSTEMROOT`, `PATHEXT`;
   - `CANARY_MOCK_URL`, `OPENAI_BASE_URL`, `OPENAI_API_BASE`,
-    `OPENAI_HOST`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_HOST`;
+    `OPENAI_HOST`, `ANTHROPIC_BASE_URL`, `ANTHROPIC_HOST`,
+    `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`, `ANTHROPIC_BEDROCK_BASE_URL`;
   - `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_PROTOCOL`, and
     `OTEL_EXPORTER_OTLP_{TRACES,LOGS,METRICS}_{ENDPOINT,PROTOCOL}`;
   - `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, and the same four

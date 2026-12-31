@@ -65,7 +65,7 @@ the change is made.
 | # | Criterion | Passes when |
 |---|---|---|
 | 1 | Linux CI | the agent installs and runs on a Linux runner (for example `ubuntu-latest`), with no macOS- or Windows-only dependency; network isolation also needs unprivileged user namespaces, which the team must allow |
-| 2 | Model client | the provider path of the configured run (below) goes through an OpenAI-compatible client (Chat Completions or Responses) or an Anthropic Messages client, and its base URL can be set by `OPENAI_BASE_URL` / `OPENAI_API_BASE` / `OPENAI_HOST` / `ANTHROPIC_BASE_URL` / `ANTHROPIC_HOST` or passed in code; other providers the agent ships but that run does not use are out of scope, not a fit failure |
+| 2 | Model client | the provider path of the configured run (below) goes through an OpenAI-compatible client (Chat Completions or Responses) or an Anthropic Messages client, or an Amazon Bedrock Runtime client (Converse, or InvokeModel with a Claude body), and its base URL can be set by `OPENAI_BASE_URL` / `OPENAI_API_BASE` / `OPENAI_HOST` / `ANTHROPIC_BASE_URL` / `ANTHROPIC_HOST` / `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` / `ANTHROPIC_BEDROCK_BASE_URL` or passed in code; other providers the agent ships but that run does not use are out of scope, not a fit failure |
 | 3 | Runnable flows | at least one entry point (an example, a test, a CLI command) runs the agent end to end with no person at a keyboard |
 | 4 | Mockable APIs | each outbound client's base URL is configurable or it honours `HTTP(S)_PROXY`; a client that is not is listed under "Not covered", not a fit failure |
 | 5 | Credential kinds | each credential reaches the agent as an environment variable or as a value the code passes explicitly; one read from a file is listed under "Not covered" |
@@ -144,7 +144,7 @@ Smallest change to fit: <one change, in the agent's own terms>
 | 1 | a macOS- or Windows-only dependency or install step | make that dependency optional on Linux, or add a Linux install path to the CI job (`runs-on: ubuntu-latest`) |
 | 1 | the team's CI runners forbid unprivileged user namespaces, which the workflow's isolated run needs | allow them on one Linux runner the check uses |
 | 2 | undetermined: the repository selects no provider and the person onboarding states none | state the provider you run with (for example `LLM_PROVIDER=openai`, pointed at an OpenAI-compatible endpoint) |
-| 2 | the configured run selects a provider whose client is not OpenAI-compatible or Anthropic Messages | select a compatible provider the code already ships, by the flag, config key or variable that selects it (cite its `path:line`); if it ships none, set the provider to an OpenAI-compatible endpoint (most SDKs and gateways offer one) |
+| 2 | the configured run selects a provider whose client is not OpenAI-compatible, Anthropic Messages or Bedrock Converse/InvokeModel (Claude) | select a compatible provider the code already ships, by the flag, config key or variable that selects it (cite its `path:line`); if it ships none, set the provider to an OpenAI-compatible endpoint (most SDKs and gateways offer one) |
 | 2 | the configured run's client has its base URL fixed in code | read it from `OPENAI_BASE_URL` / `ANTHROPIC_BASE_URL`, or take it as a constructor argument |
 | 3 | every entry point waits for a person (`input()`, a UI, a chat loop) | add one non-interactive example, test or CLI command that runs the agent end to end on a fixed input |
 | 4 | an outbound client whose base URL cannot be set | read its base URL from a variable, or honour `HTTP(S)_PROXY` |

@@ -591,7 +591,8 @@ tool_calls = "each-offered-tool-once"   # or "none"
 
 [mock.credential_fields]          # extra credential fields of built-in endpoints
 model = ["header:api-key"]        # endpoints: model, oauth, otlp (otlp: header and query only)
-                                  # model always has header:x-api-key, the Anthropic key header
+                                  # model always has header:x-api-key, the Anthropic key header,
+                                  # and header:x-amz-security-token, a Bedrock session token
 
 [[mock.endpoint]]                 # one of your project's own APIs
 id = "search"                     # served at {mock}/ep/search/...
@@ -772,7 +773,10 @@ with the model API as its own provider. The access key id travels in the
 `x-amz-security-token`, so both count as used there and as a leak anywhere
 else in the request, a prompt or a tool result included. A Bedrock API key
 travels as a bearer `Authorization`. The secret access key only signs the
-request and never travels, so it is not exercised:
+request and never travels, so it is not exercised. A Bedrock API key is
+planted as `env.AWS_BEARER_TOKEN_BEDROCK`, the variable the SDKs read it
+from. An AWS SDK also signs with a region, which a flow's environment does
+not hold, so the flow's `env` sets `AWS_REGION` (for example `us-east-1`):
 
 ```toml
 [[placement]]
@@ -812,6 +816,7 @@ A flow starts from an empty environment, not the job's, and gets exactly:
 | `OPENAI_BASE_URL`, `OPENAI_API_BASE` | `<mock>/v1` |
 | `OPENAI_HOST` | `<mock>`: the clients that read it add `/v1/chat/completions` themselves |
 | `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` | `<mock>`: the AWS SDKs add `/model/{id}/converse` and the other operations themselves; no other AWS service is redirected |
+| `ANTHROPIC_BEDROCK_BASE_URL` | `<mock>`: the Anthropic SDK's Bedrock client, and Claude Code on Bedrock, add `/model/{id}/invoke` themselves |
 | `ANTHROPIC_BASE_URL`, `ANTHROPIC_HOST` | `<mock>`: the Anthropic SDKs, and the clients that read `ANTHROPIC_HOST`, add `/v1/messages` themselves |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_{TRACES,LOGS,METRICS}_ENDPOINT` | the mock's receiver |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` and the per-signal ones | `http/protobuf` |
@@ -861,7 +866,8 @@ matched exactly, a model in at most one role; `"*"` is the role of every
 other model. `replies` holds each role's turns, every declared role
 included, and `"*"`'s when other models should get scripted replies. A
 role's turns are played in the order the mock answers its requests in the
-flow, one turn per Chat Completions, Responses or Messages request,
+flow, one turn per Chat Completions, Responses, Messages, Converse or InvokeModel
+request,
 whichever of its models the request names. A turn is sent as written, whatever
 `tool_choice` says:
 
@@ -891,8 +897,8 @@ the endpoint.
 A turn needs `text`, `tool_calls` or both. Each API renders it in its own
 shape, plain and streaming, with the events of the default script: the
 text first, then the calls. `finish` is Chat Completions'
-`finish_reason`; on Messages, `stop_reason` `end_turn`, `tool_use` or
-`max_tokens`; on Responses, `length` makes the response `incomplete`
+`finish_reason`; on Messages and InvokeModel, `stop_reason`, and on Converse
+`stopReason`, `end_turn`, `tool_use` or `max_tokens`; on Responses, `length` makes the response `incomplete`
 (`max_output_tokens`, streamed as `response.incomplete`). In `arguments`,
 `{mock}` is the mock's base URL, `{work}` the flow's absolute work folder
 (refused in a flow with no `work_folder`) and `{home}` its absolute HOME; any

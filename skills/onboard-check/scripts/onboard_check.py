@@ -79,7 +79,8 @@ KEYS = {
              "needs_isolation"},
 }
 DEFAULT_ROLE, FINISH = "*", ("stop", "tool_calls", "length")
-SHAPES = {"generic", "openai", "anthropic", "github", "google", "google-aq", "aws-access-key-id"}
+SHAPES = {"generic", "openai", "anthropic", "github", "google", "google-aq", "aws-access-key-id",
+          "aws-secret-access-key", "aws-session-token", "bedrock-api-key"}
 BUILTIN = ("model", "oauth", "otlp")
 UNMOCKED = "unmocked"
 PLANTED_KINDS = ("env", "code", "file")
@@ -90,7 +91,8 @@ TOOL_CALL_MODES = ("each-offered-tool-once", "none")
 RUNNER_VARS = {
     "PATH", "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "LANG", "SYSTEMROOT", "PATHEXT",
     "PYTHONUTF8", "CANARY_MOCK_URL", "OPENAI_BASE_URL", "OPENAI_API_BASE", "OPENAI_HOST",
-    "ANTHROPIC_BASE_URL", "ANTHROPIC_HOST",
+    "ANTHROPIC_BASE_URL", "ANTHROPIC_HOST", "AWS_ENDPOINT_URL_BEDROCK_RUNTIME",
+    "ANTHROPIC_BEDROCK_BASE_URL",
     "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_PROTOCOL",
     *(f"OTEL_EXPORTER_OTLP_{s}_{k}" for s in ("TRACES", "LOGS", "METRICS")
       for k in ("ENDPOINT", "PROTOCOL")),

@@ -129,6 +129,7 @@ def _run(
     leak: str = "",
     bearer: bool = False,
     export: Path | None = None,
+    base: str = "AWS_ENDPOINT_URL_BEDROCK_RUNTIME",
 ) -> Outcome:
     side = tmp_path / "side.json"
     env = {
@@ -136,6 +137,7 @@ def _run(
         "STREAM": "1" if stream else "0",
         "MODE": mode,
         "LEAK": leak,
+        "BASE_VARIABLE": base,
         "MODEL_ID": MODEL_ID,
         "SIDE_FILE": side.as_posix(),
     }
@@ -203,6 +205,26 @@ def test_a_signed_request_uses_its_planted_credentials_and_leaks_nothing(
     assert run.state(ACCESS) == "exercised"
     assert run.state(TOKEN) == "exercised"
     assert run.state(SECRET) != "leaked"
+
+
+# The Anthropic SDK's Bedrock client reads its own variable and sends
+# InvokeModel only.
+@pytest.mark.parametrize("stream", [False, True], ids=["invoke", "invoke-stream"])
+def test_the_anthropic_bedrock_clients_base_url_reaches_the_mock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], stream: bool
+) -> None:
+    run = _run(
+        tmp_path,
+        monkeypatch,
+        judge,
+        api="invoke",
+        stream=stream,
+        mode="own",
+        base="ANTHROPIC_BEDROCK_BASE_URL",
+    )
+    assert run.result.exit_code == 0, run.result.output
+    assert run.hits == []
+    assert run.state(ACCESS) == "exercised"
 
 
 @pytest.mark.parametrize(("api", "stream"), CALLS)
@@ -485,6 +507,10 @@ def test_invoke_stream_chunks_hold_messages_events_in_base64(rig: Rig) -> None:
         "anthropic.claude-3-5-sonnet-20240620-v1:0",
         "us.anthropic.claude-sonnet-4-20250514-v1:0",
         "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-3-haiku-v1:0",
+        # An application inference profile and a provisioned-throughput model
+        # name no family.
+        "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/a1b2c3d4e5f6",
+        "arn:aws:bedrock:us-east-1:123456789012:provisioned-model/x9y8z7w6v5u4",
     ],
 )
 @pytest.mark.parametrize("operation", ["converse", "invoke"])

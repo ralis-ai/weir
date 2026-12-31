@@ -243,8 +243,8 @@ class Mock:
         fields of the endpoint that answered it or, for a refused request
         or a CONNECT, of the endpoints whose placements name its host as
         their provider host. An endpoint's fields are those it declares,
-        on the model API also `x-api-key`, and on the OAuth endpoints their
-        form fields."""
+        on the model API also `x-api-key` and `x-amz-security-token`, and
+        on the OAuth endpoints their form fields."""
         fields = [CredentialField("header", name) for name in ALWAYS_INSPECTED]
         if outcome == "served":
             endpoints = [] if endpoint is None else [endpoint]
@@ -516,7 +516,7 @@ class _Handler(BaseHTTPRequestHandler):
             stream = operation.endswith("stream")
             if operation.startswith("converse"):
                 reply, kind = model.converse(request, model_id, stream)
-            elif invokes_claude(model_id, request):
+            elif invokes_claude(request):
                 reply, kind = model.invoke(request, model_id, stream)
             else:
                 self.owner.note_unmocked(method, path)
