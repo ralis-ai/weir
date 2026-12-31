@@ -86,6 +86,14 @@ SHAPES: dict[str, Shape] = {
     "google-aq": Shape("AQ.Ab8R", 46),
     # catalog aws_access_key_id: (AKIA|ASIA)[A-Z0-9]{16}
     "aws-access-key-id": Shape("AKIA", 16, UPPER_DIGITS),
+    # The three other values an AWS client holds. The catalog has no class
+    # for them, so each takes the length and, where it has one, the prefix a
+    # real value has, drawn from [A-Za-z0-9] like every canary: an SDK reads
+    # none of them but to sign and send them.
+    "aws-secret-access-key": Shape("", 40),
+    "aws-session-token": Shape("IQoJb3JpZ2luX2Vj", 320),
+    # A Bedrock API key: base64 of `BedrockAPIKey-` behind `ABSK`.
+    "bedrock-api-key": Shape("ABSKQmVkcm9ja0FQSUtleS", 100),
 }
 
 

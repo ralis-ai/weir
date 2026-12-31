@@ -40,7 +40,7 @@ from weir_run.attempts import AttemptLog
 from weir_run.capture import Capture
 from weir_run.ledger import Ledger
 from weir_run.mock import otlp
-from weir_run.mock.model import ModelApi
+from weir_run.mock.model import BEDROCK_PREFIX, ModelApi, bedrock_route, invokes_claude
 from weir_run.mock.oauth import CREDENTIAL_FORM_FIELDS, OAuth, parse_form
 from weir_run.mock.tools import ToolLedger
 from weir_run.shapes import ByteSource
@@ -225,7 +225,7 @@ class Mock:
         """The mocked endpoint that answers a request for path, if any."""
         if path in otlp.PATHS and method == "POST":
             return "otlp"
-        if path.startswith("/v1/") or path == ANTHROPIC_PREFLIGHT:
+        if path.startswith(("/v1/", BEDROCK_PREFIX)) or path == ANTHROPIC_PREFLIGHT:
             return "model"
         if self.oauth is not None and path.startswith(("/oauth/", "/.well-known/")):
             return "oauth"
@@ -510,6 +510,19 @@ class _Handler(BaseHTTPRequestHandler):
             ("POST", "/v1/messages"): model.messages,
             ("POST", "/v1/embeddings"): model.embeddings,
         }
+        bedrock = bedrock_route(path) if method == "POST" else None
+        if bedrock is not None:
+            model_id, operation = bedrock
+            stream = operation.endswith("stream")
+            if operation.startswith("converse"):
+                reply, kind = model.converse(request, model_id, stream)
+            elif invokes_claude(model_id, request):
+                reply, kind = model.invoke(request, model_id, stream)
+            else:
+                self.owner.note_unmocked(method, path)
+                return 404, b'{"message":"not mocked"}', "application/json", {}
+            self.owner.note_model_use(keys)
+            return 200, reply, kind, {}
         handler = routes.get((method, path))
         if handler is not None:
             reply, kind = handler(request)

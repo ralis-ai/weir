@@ -3,6 +3,23 @@
 ## [Unreleased]
 
 ### Added
+- **The fake model answers Amazon Bedrock Runtime** (`weir-run`). The mock
+  serves Converse and ConverseStream, and InvokeModel and
+  InvokeModelWithResponseStream for an Anthropic Claude body, at
+  `/model/{id}/...`: turn one calls every offered tool, a tool result gets
+  the configured reply, and a stream is an AWS event stream. Flows get
+  `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` pointing at it, so an AWS SDK reaches
+  the mock and no other AWS service. Planted AWS credentials count as the
+  model's own provider: an access key id in the signed `Authorization`
+  header, a session token in `x-amz-security-token` and a Bedrock API key
+  as a bearer `Authorization` are used there, and a leak anywhere else in
+  the request, a prompt or a tool result included. New shapes:
+  `aws-secret-access-key`, `aws-session-token` and `bedrock-api-key`. The
+  secret access key only signs a request, so it is never exercised: plant
+  it with `required = false`. Another model family on InvokeModel is not
+  mocked and is listed as unmocked. In a capture export, a reply's `api`
+  can now be `converse` or `invoke`; `weir-run-export/1` keeps its version
+  and its schema is regenerated.
 - **A metrics hit names its metric's place, and a hit outside any record
   its resource and scope** (`weir-scan`). Each hit in the canary judge's
   JSON report has `metric_index`: for a hit in a metric, the metric's

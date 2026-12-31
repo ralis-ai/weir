@@ -145,7 +145,7 @@ class ToolCall(msgspec.Struct, forbid_unknown_fields=True):
 
 
 class Reply(_Handled, tag="reply"):
-    api: Literal["chat", "responses", "messages"]
+    api: Literal["chat", "responses", "messages", "converse", "invoke"]
     id: str
     stream: bool
     finish_reason: str
