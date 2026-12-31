@@ -211,6 +211,16 @@ def test_the_evidence_holds_each_attempts_control_state_per_guard(
         assert {a["id"]: a["control"] for a in record["attempts"]} == control
 
 
+def test_the_demo_also_runs_the_stand_in_redactor_and_its_leak_adds_to_the_exit(
+    demo: tuple[Run, list[str]],
+) -> None:
+    """docs/canary.md, "The guard check": `--demo` ends with the redactor
+    check's table of Weir's own stand-in, whose result is in test_runner_redactor.py."""
+    run, _ = demo
+    assert "transcript redactors, 378 seeded transcripts each" in run.result.output
+    assert "prefix-redactor" in run.result.output
+
+
 def test_a_cut_off_guard_is_not_confused_with_a_clean_one(demo: tuple[Run, list[str]]) -> None:
     run, _ = demo
     assert all(c["model_used"] and not c["cut_off"] for c in run.report["guards"])

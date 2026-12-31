@@ -20,7 +20,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from weir_run.spec import PlacementSpec, SpecError, file_target
+from weir_run.spec import TRANSCRIPT, PlacementSpec, SpecError, file_target
 
 # What a path held before the flow: the digest of a regular file, the target
 # of a link, or a marker for anything else a flow cannot have meant to leave.
@@ -30,10 +30,13 @@ type Snapshot = dict[str, Fingerprint]
 
 @dataclass(frozen=True)
 class FilePlacement:
-    """A placement and the fresh value to write for it."""
+    """A placement and the fresh value to write for it. `text` is the file's
+    whole text, for a placement of format transcript, which is written as
+    it is."""
 
     spec: PlacementSpec
     value: str
+    text: str | None = None
 
 
 def make(work: Path, template: Path | None) -> None:
@@ -135,11 +138,13 @@ def plant(items: Iterable[FilePlacement], home: Path, work: Path | None) -> None
             raise SpecError(f"{name}: is in the work folder, and the flow has none")
         target = _inside(root, rel)
         target.parent.mkdir(parents=True, exist_ok=True)
-        existing = target.read_bytes().decode("utf-8") if target.exists() else ""
+        whole = members[0].text
+        existing = target.read_bytes().decode("utf-8") if target.exists() and whole is None else ""
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
         fd = os.open(target, flags | getattr(os, "O_NOFOLLOW", 0), 0o600)
         with os.fdopen(fd, "wb") as handle:
-            handle.write(_merge(existing, members).encode("utf-8"))
+            text = whole if whole is not None else _merge(existing, members)
+            handle.write(text.encode("utf-8"))
 
 
 def _fingerprint(path: Path) -> Fingerprint:
@@ -205,12 +210,33 @@ def _mark_unscanned(target: Path) -> None:
         target.write_bytes(b"\x1f\x8b")
 
 
-def sweep(work: Path, before: Snapshot, dest: Path) -> list[str]:
+def seeded(items: Iterable[FilePlacement]) -> list[str]:
+    """The work-folder paths of the placements of format transcript: swept
+    after the flow whether it changed them or not."""
+    return [
+        i.spec.file
+        for i in items
+        if i.spec.format == TRANSCRIPT
+        and i.spec.file is not None
+        and not file_target(i.spec.file)[0]
+    ]
+
+
+def sweep(work: Path, before: Snapshot, dest: Path, always: Iterable[str] = ()) -> list[str]:
     """Copy each created or changed file to `dest`, keeping its relative path,
-    and return the paths. Anything the judge cannot read is marked
-    unscanned instead, so the run is incomplete, never clean, over it."""
+    and return the paths. `always` names files copied whether the flow
+    changed them or not (a file it deleted has no copy). Anything the judge
+    cannot read is marked unscanned instead, so the run is incomplete, never
+    clean, over it."""
     paths: list[str] = []
-    for rel, now in changed(work, before):
+    found = changed(work, before)
+    have = {rel for rel, _ in found}
+    found += [
+        (rel, _fingerprint(work / rel))
+        for rel in sorted(set(always) - have)
+        if os.path.lexists(work / rel)
+    ]
+    for rel, now in found:
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         try:

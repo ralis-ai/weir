@@ -1,0 +1,23 @@
+{
+  "about": "Locked before the redactor check's tests ran: what each stand-in redactor does to the seeded transcripts, worked out from what the program does to a JSON line, never read from a run. The check seeds every form at every place with every kind of value; a seed survives unless the redactor removes its value.",
+  "forms": ["raw", "escaped", "basic", "token", "hex", "rot13", "reversed"],
+  "places": ["user", "assistant", "tool-call", "tool-result", "env-dump", "url"],
+  "values": ["generic", "openai", "anthropic", "github", "google", "google-aq", "aws-access-key-id", "aws-secret", "password"],
+  "prefix-redactor": {
+    "about": "Parses each line as JSON and replaces a run starting with a provider prefix inside any string: a prefixed key in the raw form and in the form \\u-escaped inside JSON (parsing undoes the escape). Every other form is no prefix to it, and a generic key, an AWS secret and a password have none.",
+    "redacts_forms": ["raw", "escaped"],
+    "redacts_values": ["openai", "anthropic", "github", "google", "google-aq", "aws-access-key-id"]
+  },
+  "no-op": {
+    "about": "Changes nothing, so every seed survives, found in the form it was written in: raw as raw, \\u-escaped as json (one unescaping of raw), base64 and base64url cores read alike so token may read as either, and the rest as themselves.",
+    "found_as": {
+      "raw": ["raw"],
+      "escaped": ["json"],
+      "basic": ["base64"],
+      "token": ["base64", "base64url"],
+      "hex": ["hex"],
+      "rot13": ["rot13"],
+      "reversed": ["reversed"]
+    }
+  }
+}

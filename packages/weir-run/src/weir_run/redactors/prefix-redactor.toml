@@ -1,0 +1,5 @@
+# A stand-in redactor of Weir's own for `weir-run guard --demo`. -I keeps the
+# work folder out of the module search path.
+name = "prefix-redactor"
+command = ["{python}", "-I", "-m", "weir_run.redactors.prefix_redactor"]
+version_command = ["{python}", "-I", "-m", "weir_run.redactors.prefix_redactor", "--version"]

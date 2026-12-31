@@ -17,7 +17,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from weir_run.needles import FORMS
-from weir_run.shapes import SHAPES
+from weir_run.shapes import SEED_SHAPES, SHAPES
 
 ID_RE = re.compile(r"[A-Za-z0-9._:#/-]{1,128}")
 VARIABLE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -37,6 +37,14 @@ PLANTED_KINDS = ("env", "code", "file")
 # written in, and where its path starts: the flow's HOME (`~/`) or its work
 # folder.
 FILE_FORMATS = ("dotenv", "ini")
+# The seed forms and places of a transcript (docs/canary.md, "The redactor check").
+TRANSCRIPT_FORMS = ("raw", "escaped", "basic", "token", "hex", "rot13", "reversed")
+TRANSCRIPT_PLACES = ("user", "assistant", "tool-call", "tool-result", "env-dump", "url")
+# The runner's own file format, never a config's (config.py refuses it): a
+# JSONL conversation holding one seed (docs/canary.md, "The redactor check").
+# The file is written whole, swept after the flow whether the flow changed
+# it or not, and holds exactly one placement.
+TRANSCRIPT = "transcript"
 HOME_PREFIX = "~/"
 DOTENV_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 INI_NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
@@ -230,6 +238,10 @@ class PlacementSpec:
     format: str | None = None
     key: str | None = None
     section: str = DEFAULT_INI_SECTION
+    # A `transcript` file placement: the encoded form the value is written in
+    # and the place of the conversation it is written at.
+    form: str | None = None
+    place: str | None = None
 
 
 @dataclass(frozen=True)
@@ -423,7 +435,7 @@ def validate(spec: RunSpec, *, require_flows: bool = True) -> None:
                 f"placement {p.id}: kind {p.kind!r} cannot be planted; "
                 "this release plants env, code and file (mock-oauth values are minted by the mock)"
             )
-        if p.shape not in SHAPES:
+        if p.shape not in SHAPES and not (p.format == TRANSCRIPT and p.shape in SEED_SHAPES):
             raise SpecError(f"placement {p.id}: unknown shape {p.shape!r}")
         # Only False opts out; None or 0 would read as not required.
         if not isinstance(p.required, bool):  # pyright: ignore[reportUnnecessaryIsInstance]
@@ -431,7 +443,7 @@ def validate(spec: RunSpec, *, require_flows: bool = True) -> None:
         if p.kind == "file":
             _validate_file(p, file_keys, file_formats)
         else:
-            if any(v is not None for v in (p.file, p.format, p.key)):
+            if any(v is not None for v in (p.file, p.format, p.key, p.form, p.place)):
                 raise SpecError(f"placement {p.id}: file, format and key belong to kind file")
             if p.section != DEFAULT_INI_SECTION:
                 raise SpecError(f"placement {p.id}: section belongs to kind file")
@@ -535,6 +547,11 @@ def _validate_file(
     where = f"placement {p.id}"
     if p.variable:
         raise SpecError(f"{where}: a file placement has no variable (never in the environment)")
+    if p.format == TRANSCRIPT:
+        _validate_transcript(p, formats)
+        return
+    if any(v is not None for v in (p.form, p.place)):
+        raise SpecError(f"{where}: form and place belong to format {TRANSCRIPT}")
     if p.file is None or p.format is None or p.key is None:
         raise SpecError(f"{where}: a file placement needs file, format and key")
     if p.format not in FILE_FORMATS:
@@ -553,6 +570,25 @@ def _validate_file(
     if entry in keys:
         raise SpecError(f"{where}: {p.key} is written twice into {p.file}")
     keys.add(entry)
+
+
+def _validate_transcript(p: PlacementSpec, formats: dict[str, str]) -> None:
+    where = f"placement {p.id}"
+    if p.file is None or p.form is None or p.place is None:
+        raise SpecError(f"{where}: a {TRANSCRIPT} placement needs file, form and place")
+    if p.key is not None or p.section != DEFAULT_INI_SECTION:
+        raise SpecError(f"{where}: key and section do not belong to format {TRANSCRIPT}")
+    if p.required:
+        raise SpecError(f"{where}: a {TRANSCRIPT} placement is never exercised: required = false")
+    under_home, _ = file_target(p.file)
+    if under_home:
+        raise SpecError(f"{where}: a {TRANSCRIPT} file is in the work folder, never in HOME")
+    if p.form not in TRANSCRIPT_FORMS or p.place not in TRANSCRIPT_PLACES:
+        raise SpecError(f"{where}: unknown form {p.form!r} or place {p.place!r}")
+    # One seed to a file: two would not say which one a hit is.
+    if p.file in formats:
+        raise SpecError(f"{where}: {p.file} is written twice")
+    formats[p.file] = TRANSCRIPT
 
 
 def _validate_replies(flow: FlowSpec) -> None:

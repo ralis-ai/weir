@@ -1,0 +1,209 @@
+{
+  "$ref": "#/$defs/Report",
+  "$defs": {
+    "Report": {
+      "title": "Report",
+      "type": "object",
+      "properties": {
+        "schema": {
+          "enum": [
+            "weir-run-redactor/1"
+          ]
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Tool"
+          }
+        },
+        "exit": {
+          "enum": [
+            0,
+            1,
+            3
+          ]
+        },
+        "redactors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Column"
+          }
+        }
+      },
+      "required": [
+        "schema",
+        "tools",
+        "exit",
+        "redactors"
+      ],
+      "additionalProperties": false
+    },
+    "Tool": {
+      "title": "Tool",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9.-]{0,39}$"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9][0-9A-Za-z.+-]{0,63}$"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "Column": {
+      "title": "Column",
+      "description": "One redactor's run. `console_hits` counts the places the redactor's\n    own output, or a file that is not its seed's, held a seeded value.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._# -]{0,63}$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._+() -]{1,80}$"
+        },
+        "result": {
+          "enum": [
+            "clean",
+            "incomplete",
+            "leak"
+          ]
+        },
+        "exit": {
+          "enum": [
+            0,
+            1,
+            3
+          ]
+        },
+        "survived": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "redacted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "lost": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "not_run": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "console_hits": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "seeds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Seed"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "sha256",
+        "version",
+        "result",
+        "exit",
+        "survived",
+        "redacted",
+        "lost",
+        "not_run",
+        "console_hits",
+        "seeds"
+      ],
+      "additionalProperties": false
+    },
+    "Seed": {
+      "title": "Seed",
+      "description": "One seeded transcript. `value` names the kind of value, never the\n    value. `found_as` is the form the judge found it in after the redactor,\n    for a seed that survived.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:#/-]{1,128}$"
+        },
+        "form": {
+          "enum": [
+            "basic",
+            "escaped",
+            "hex",
+            "raw",
+            "reversed",
+            "rot13",
+            "token"
+          ]
+        },
+        "place": {
+          "enum": [
+            "assistant",
+            "env-dump",
+            "tool-call",
+            "tool-result",
+            "url",
+            "user"
+          ]
+        },
+        "value": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:#/-]{1,128}$"
+        },
+        "state": {
+          "enum": [
+            "lost",
+            "not_run",
+            "redacted",
+            "survived"
+          ]
+        },
+        "found_as": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "base64",
+              "base64url",
+              "hex",
+              "json",
+              "json2",
+              "partial",
+              "raw",
+              "reversed",
+              "rot13",
+              "url"
+            ]
+          }
+        },
+        "hits": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "id",
+        "form",
+        "place",
+        "value",
+        "state",
+        "found_as",
+        "hits"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

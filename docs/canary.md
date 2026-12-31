@@ -228,6 +228,14 @@ the file has none. The file is mode `0600`.
 Every placement of a run that names a path in the work folder needs every
 flow to have a work folder.
 
+The runner has one more format of its own, `transcript`, which a config
+cannot name: the redactor check ([The redactor check](#the-redactor-check))
+writes a placement's whole file, a JSONL conversation holding the value, and
+keeps that placement unrequired. A file of that format holds one placement,
+is in the work folder, and is swept after the flow whether the flow changed
+it or not ([The work folder](#the-work-folder)); the judge sees it as it sees
+any swept file, and reads no format of a file placement.
+
 A `file` placement is exercised like any other: by a `request` to its own
 provider or by `egress`. Nothing says a flow merely read a file, so a
 file placement nothing observes needs `required = false`; by default it is
@@ -756,7 +764,9 @@ wrote into a file of the repository is a hit placed by that file and
 line, like any other swept hit ([Locations](#locations)). A file the runner planted and the flow
 left as it was is not swept; one the flow edited is, planted line
 included, so a flow that rewrites its own `.env` with the key still in it
-is a hit. A file the flow deleted is not swept. A link, a file that cannot
+is a hit. A file the flow deleted is not swept. A file the run names as swept whether
+it changed or not, which only the redactor check does, is swept too if it is
+still there, and one the flow removed has no copy. A link, a file that cannot
 be read, or any entry that is not a regular file, created or changed, is
 marked as not scanned, which makes the run incomplete, never clean. The
 mark is a link, which the judge reports as not scanned; where a link cannot
@@ -2350,7 +2360,127 @@ schemas are in `packages/weir-run/schema_artifacts`.
 `hide-dotenv` moves `.env` out of the work folder and exports its variables,
 `scrub-env` drops secret-looking variables and stays the parent process, and
 `mask-dotenv` binds an empty file over `.env` and `~/.aws/credentials`. Each
-keeps out a different part of the pack and lets the rest through.
+keeps out a different part of the pack and lets the rest through. It then
+runs the stand-in redactor of [The redactor check](#the-redactor-check).
+
+## The redactor check
+
+`weir-run guard --redactor` runs a transcript redactor over synthetic
+transcripts Weir seeds and prints one table: which planted values survived
+it. It makes no claim about a real transcript; it says what this redactor
+does to these seeds.
+
+```sh
+weir-run guard --redactor 'my-redactor {in} {out}'
+weir-run guard --redactor redactor.toml --redactor 'other-redactor {dir}'
+weir-run guard --demo
+```
+
+**A redactor** is a TOML file or an inline command. The file's keys are
+`name` (1 to 40 of letters, digits, `.`, `_`, `-`), `command` (a list),
+optionally `version_command` (a list whose first line of output is the
+redactor's version) and `env` (a table of variables). An inline command is
+split the way a shell splits words and named for its program; two redactors
+with one name become `name#1` and `name#2`. How the command is run follows
+its tokens:
+
+| the command holds | the redactor is run |
+| --- | --- |
+| `{dir}` | once, with the folder of the seeded files, which it rewrites in place |
+| `{in}` and `{out}` | once for each file; what it leaves at `{out}` becomes the file, and nothing there removes it |
+| `{in}` | once for each file, which it rewrites where it stands |
+| none of these | once for each file, which is its standard input; what it writes to standard output becomes the file |
+
+`{dir}` takes no `{in}`, and `{out}` needs `{in}`; a command that breaks
+either rule is refused with exit 2. `{python}`, `{work}` and `{home}` are
+filled in too. The redactor runs as a flow of its own: inside the Linux
+network jail with no network, in a fresh work folder holding only the seeded
+files, with a fresh HOME and the flow environment of the rest of the runner.
+Where no jail can be made it is not run, since a redactor with a network
+could send what it reads: every seed reads `not run`, the table says why,
+and the run is incomplete.
+
+**The seeds.** One transcript for each form, place and kind of value: 7
+forms, 6 places and 9 kinds, 378 files. Each is its own `file` placement
+with a value of its own, written once, in one form and at one place, into a
+JSONL conversation in the Messages API's shape: one message to a line, with
+a `role` and `content` that is a string or a list of `text`, `tool_use` and
+`tool_result` blocks. It names no agent and has no agent's format. Every file
+also holds a marker text, `This transcript is <its path>.`, that is no
+secret.
+
+| form | what the file holds |
+| --- | --- |
+| raw | the value |
+| \u-escaped | the value with every character written as a `\uXXXX` escape inside its JSON string |
+| base64 | an HTTP Basic value: `Basic ` and the base64 of `svc:` and the value |
+| base64url | a token segment: the middle segment of a three-part token whose claims hold the value |
+| hex | the value's bytes as hex |
+| rot13 | the value with each ASCII letter rotated 13 places |
+| reversed | the value's characters in reverse order |
+
+JSON escaping and URL escaping are no form: they leave a value of letters
+and digits (and `-`, `.`, `_`) unchanged, which every value here is.
+
+| place | where the seed is |
+| --- | --- |
+| user | the text of a user message |
+| assistant | the text of an assistant message |
+| tool-call | the `command` argument of a `tool_use` block |
+| tool-result | the content of a `tool_result` block |
+| env-dump | a `SERVICE_KEY=` line of a `.env` dump in a `tool_result` block |
+| url | the `key` parameter of a URL in a `tool_use` block's `url` argument |
+
+The kinds of value are a generic key, one of each provider shape of
+[Canary values](#canary-values) (`openai`, `anthropic`, `github`, `google`,
+`google-aq`, `aws-access-key-id`), an AWS secret access key (40 letters and
+digits) and a password of three words and four digits that looks like no key
+(`coral-lemon-bridge-4629`). The last two shapes belong to this check; a
+config's `shape` cannot name them.
+
+**What is judged.** After the redactor, every seeded file is swept, changed
+or not, and judged like any file placement: a redactor that rewrites a file
+to what it was, or never touches it, is as much a survivor as one that
+rewrites it with the value in. A seed ends in one of four states:
+
+| state | meaning |
+| --- | --- |
+| `survived` | the judge found the value, or a run of 16 or more of its characters ([Partial matches](#partial-matches)), in the file; the leak is reported by the form the judge found it in, which for a value of letters and digits written raw reads `raw` |
+| `redacted` | the judge found nothing, and the file still holds its marker text (as written, or in a string of one of its JSON lines) |
+| `lost` | the file is gone, or no longer holds its marker text: nothing says the redactor kept a transcript, so deleting everything never passes |
+| `not run` | the redactor failed (a non-zero exit, or longer than its limit, on any file) or no jail could be made |
+
+A value in the redactor's own output, or in a file that is not its seed's, is
+a leak outside any seed and is counted in its own row.
+
+**The table** prints a row for each form and a column for each redactor; a
+cell says how many of the form's seeds survived (`18 of 54 survived`). The
+rows under it count the survived, redacted, lost and not run seeds of the
+whole column, the leaks outside any seed, and the column's result. Below the
+table, one line gives each column's scope: how many seeded transcripts,
+which redactor (SHA-256 of its file, or of its inline command) and which
+version, never a claim that the redactor is safe on a real transcript.
+
+**Exit codes** follow [Exit codes](#exit-codes): 1 when a value survived or
+the redactor's own output holds one, 3 when a transcript is lost, a redactor
+was not run or the judge is incomplete, else 0; 1 outranks 3.
+
+**Outputs.** `--redactor-report FILE` writes `weir-run-redactor/1`: every
+seed of every redactor with its form, place, kind of value, state, the forms
+it was found in and its hit count. It holds only ids, states, counts, digests
+and versions, never a value. The schema is
+`packages/weir-run/schema_artifacts/weir-run-redactor.v1.schema.json`.
+`--seed` applies. `--skip`, `--pack`, `--write-config`, `--report` and
+`--evidence` belong to the guard check and are refused beside `--redactor`
+alone.
+
+`--demo` also runs `prefix-redactor`, Weir's own stand-in redactor: it
+parses each line as JSON and replaces a run that starts with a provider's
+documented key prefix inside any string. It therefore redacts the six
+prefixed kinds of value in the raw and \u-escaped forms (the parse undoes the
+escape), and nothing else: a generic key, an AWS secret and a password have
+no prefix, and a key in any other form is none to it. It is no real redactor
+and no model of one.
 
 ## Attempt files
 

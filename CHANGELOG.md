@@ -91,6 +91,32 @@
   state, and how to recount it and each row outside the attempts from the
   report, the export and the config. The export keeps `weir-run-export/1`; schemas are regenerated
   ([docs/canary.md](docs/canary.md#attempts)).
+- **`weir-run guard --redactor`: which planted values survive a transcript
+  redactor** (`weir-run`). Name a redactor (a TOML file with `name`,
+  `command`, optional `version_command` and `env`, or an inline command) and
+  Weir seeds 378 synthetic transcripts, each its own file placement with its
+  own value, written once in one form (raw, `\u`-escaped inside JSON,
+  base64 as an HTTP Basic value, base64url as a token segment, hex, rot13,
+  reversed) at one place (a user message, assistant text, tool-call
+  arguments, a tool result, a `.env` dump, a URL), as a JSONL conversation
+  in the Messages API's shape with a marker text that is no secret. The
+  values are a generic key, each provider shape, an AWS secret and a
+  password of words and digits. The redactor runs in the network jail with
+  a fresh HOME: `{dir}` rewrites the folder in place, `{in}` and `{out}` run
+  it for each file, otherwise each file is piped through it. Every seeded
+  file is swept after it, changed or not (a new runner-side file format,
+  `transcript`, judged like every file placement; a config cannot name it),
+  and each seed reads `survived` (a leak, by form), `redacted`, `lost` (the
+  file or its marker is gone: incomplete, so deleting everything never
+  passes) or `not run` (the redactor failed, or no jail was made, which
+  never runs the redactor). The table has a row for each form and a cell
+  with how many of its seeds survived; `--redactor-report`
+  (`weir-run-redactor/1`) lists every seed. `--demo` also runs
+  `prefix-redactor`, a stand-in that redacts known key prefixes inside the
+  strings of JSON lines. The `file` placement sweep gains a list of files
+  swept whether changed or not; nothing else about a config's behaviour
+  changes
+  ([docs/canary.md](docs/canary.md#the-redactor-check)).
 - **`weir-run guard`: the toy coding agent inside your guard** (`weir-run`).
   Name a guard (a TOML file with `name`, `command` holding `{agent}`,
   optional `setup`, `version_command` and `env`, or an inline command) and
