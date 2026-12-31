@@ -645,3 +645,7 @@ def test_a_guard_alone_reads_nothing_of_the_redactor_check(
     result = CliRunner().invoke(cli.main, ["guard", "tool {agent}"])
     assert result.exit_code == 0, result.output
     assert ran == [1]
+
+
+def test_a_seeds_marker_text_names_its_file_and_is_no_secret() -> None:
+    assert transcript.marker("a-file") == MARKER
