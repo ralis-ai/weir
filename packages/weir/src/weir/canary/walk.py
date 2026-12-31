@@ -5,7 +5,8 @@ after base64 decoding, becomes a `Site`: the bytes to match, the record it
 belongs to (a span, log record or metric) and a value-free location within
 that record. All three signals are read. Strings outside any record
 (resource and scope attributes, scope name and version, schema URLs) carry
-no record and a location starting `resource.` or `scope.`.
+no record, a location starting `resource.` or `scope.`, and the positions
+of the resource and scope they sit in.
 
 A location is kept as its names and indexes, never a joined string: a
 key-value list or an object member extends it by a key, an array by an
@@ -45,11 +46,11 @@ _SPAN_ID = re.compile(r"[0-9a-fA-F]{16}", re.ASCII)
 
 @dataclass(frozen=True)
 class Record:
-    """A span (name, id and index), a log record (index) or a metric (name).
-    An index counts the export request's span or log record objects from 0
-    in the order the request holds them, across its resources and scopes.
-    Only the index tells apart two spans that share a name and an id, or
-    have none."""
+    """A span (name, id and index), a log record (index) or a metric (name
+    and index). An index counts the export request's span, log record or
+    metric objects from 0 in the order the request holds them, across its
+    resources and scopes. Only the index tells apart two spans that share a
+    name and an id, or have none, and two metrics of one name."""
 
     signal: Signal
     span: str | None = None
@@ -57,14 +58,24 @@ class Record:
     span_index: int | None = None
     log_record: int | None = None
     metric: str | None = None
+    metric_index: int | None = None
 
 
 @dataclass(frozen=True)
 class Site:
+    """`resource` and `scope` place a string outside any record: the
+    position of its resource in the request's resource list, and of its
+    scope in that resource's scope list, every entry counted, so they read
+    as `resourceSpans[resource].scopeSpans[scope]`. Both are None for a
+    string in a record; `scope` is None outside a scope, and both are None
+    for a resource list that is not a list."""
+
     data: bytes
     signal: Signal
     record: Record | None
     location: tuple[Segment, ...]
+    resource: int | None = None
+    scope: int | None = None
 
 
 @dataclass
@@ -180,21 +191,28 @@ class _Walker:
     def __init__(self) -> None:
         self.walk = Walk()
         self._log_index = 0
+        self._metrics = 0
 
-    def emitter(self, signal: Signal, record: Record | None) -> Emit:
+    def emitter(
+        self,
+        signal: Signal,
+        record: Record | None,
+        resource: int | None = None,
+        scope: int | None = None,
+    ) -> Emit:
         sites = self.walk.sites
 
         def emit(data: bytes, location: tuple[Segment, ...]) -> None:
-            sites.append(Site(data, signal, record, location))
+            sites.append(Site(data, signal, record, location, resource, scope))
 
         return emit
 
     def signal_list(self, signal: Signal, resources: Json, names: tuple[str, str, str]) -> None:
-        outside = self.emitter(signal, None)
         if not isinstance(resources, list):
-            _walk(resources, (names[0],), outside)
+            _walk(resources, (names[0],), self.emitter(signal, None))
             return
-        for resource in resources:
+        for position, resource in enumerate(resources):
+            outside = self.emitter(signal, None, position)
             if not isinstance(resource, dict):
                 _walk(resource, ("resource",), outside)
                 continue
@@ -202,13 +220,15 @@ class _Walker:
                 if key == "resource":
                     _walk(child, ("resource",), outside)
                 elif key == names[1] and isinstance(child, list):
-                    for scoped in child:
-                        self.scope(signal, scoped, names[2])
+                    for index, scoped in enumerate(child):
+                        self.scope(signal, scoped, names[2], position, index)
                 else:
                     _walk(child, ("resource", key), outside)
 
-    def scope(self, signal: Signal, scoped: Json, record_list: str) -> None:
-        outside = self.emitter(signal, None)
+    def scope(
+        self, signal: Signal, scoped: Json, record_list: str, resource: int, position: int
+    ) -> None:
+        outside = self.emitter(signal, None, resource, position)
         if not isinstance(scoped, dict):
             _walk(scoped, ("scope",), outside)
             return
@@ -234,7 +254,9 @@ class _Walker:
             self._log_index += 1
         else:
             self.walk.metric_data_points += _count_data_points(item)
-            emit = self.emitter(signal, Record(signal, metric=_text(item.get("name"))))
+            record = Record(signal, metric=_text(item.get("name")), metric_index=self._metrics)
+            self._metrics += 1
+            emit = self.emitter(signal, record)
             for key, child in item.items():
                 if key in _METRIC_DATA and isinstance(child, dict):
                     _walk(child, (), emit)

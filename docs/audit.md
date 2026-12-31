@@ -278,7 +278,8 @@ unparsed lines.
 
 Kinds follow the OpenTelemetry GenAI semantic conventions, and, in a log
 record, the attributes of Claude Code's own log events. For a string in a
-span, a span event or a log record, the attribute it sits under decides:
+span, a span event, a log record or a metric's data point, the attribute
+it sits under decides:
 
 | attribute | in | kind |
 | --- | --- | --- |

@@ -690,7 +690,7 @@ and never in quotes, so a key that is literally `[withheld]` reads
 | --- | --- | --- |
 | `traces` | the span: its name, span id and index | `name`, `traceState`, `attributes.<key>`, `events[<i>].name`, `events[<i>].attributes.<key>`, `links[<i>].traceState`, `links[<i>].attributes.<key>`, `status.message` |
 | `logs` | the log record, by its 0-based index in the export request | `body`, `eventName`, `severityText`, `attributes.<key>` |
-| `metrics` | the metric, by name | `name`, `description`, `unit`, `metadata.<key>`, `dataPoints[<i>].attributes.<key>`, `dataPoints[<i>].exemplars[<j>].filteredAttributes.<key>` |
+| `metrics` | the metric: its name and index | `name`, `description`, `unit`, `metadata.<key>`, `dataPoints[<i>].attributes.<key>`, `dataPoints[<i>].exemplars[<j>].filteredAttributes.<key>` |
 | `raw` | none | none: the hit is placed by file and line only |
 
 In a key-value list (`attributes`, `filteredAttributes`, `metadata`, a
@@ -700,11 +700,23 @@ Every AnyValue wrapper adds nothing
 to the location: `stringValue`, `intValue`, `doubleValue`, `boolValue`,
 `bytesValue` (read as base64), `arrayValue`'s `values`, whose items extend
 it by `[i]`, and `kvlistValue`'s `values`, whose entries extend it by
-`.key`.
+`.key`. A metric's data member (`gauge`, `sum`, `histogram`,
+`exponentialHistogram` or `summary`) adds nothing either, so
+`dataPoints[<i>]` reads as directly under the metric, as the table shows.
 Any other string field is located by its OTLP/JSON field name. Strings
 outside any record (resource and scope attributes, scope name and
-version, schema URLs) are reported with no record and a location starting
-`resource.` or `scope.`. Nested values extend the location as in
+version, schema URLs) are reported with no record, a location starting
+`resource.` or `scope.`, and the places of the resource and scope they
+sit in ([The JSON report](#the-json-report-canary-report1)).
+`resource.` stands for both the resource entry (an entry of
+`resourceSpans`, `resourceLogs` or `resourceMetrics`) and its `resource`
+member: what follows it is a field of that member, as in
+`resource.attributes.<key>`, or a member of the entry beside `resource`
+and its scope list, as in `resource.schemaUrl`. `scope.` stands for the
+scope entry and its `scope` member the same way: `scope.name`,
+`scope.version` and `scope.attributes.<key>` are in the `scope` member,
+and `scope.schemaUrl` and `scope.metrics` are the entry's own.
+Nested values extend the location as in
 `attributes["app.config"].headers[0]`.
 
 **Printing capture-derived text.** A span name, metric name, attribute key,
@@ -1079,12 +1091,12 @@ blocked connection: api.example:443 (1x)
 blocked request: collector.example:80 (1x)
 ```
 
-Lines are sorted (hits by placement, file, line, signal, record, sink,
-location, form; blocked destinations by kind, host and port; the other
-lists by placement, file or reason), so the same input gives
-byte-identical output. The report depends on where values appear,
-never on what they are: two runs that plant fresh random values in the same
-places print the same report.
+Lines are sorted (hits by placement, file, line, signal, record,
+resource and scope, sink, location, form; blocked destinations by kind,
+host and port; the other lists by placement, file or reason), so the
+same input gives byte-identical output. The report depends on where
+values appear, never on what they are: two runs that plant fresh random
+values in the same places print the same report.
 
 ## The JSON report (`canary-report/1`)
 
@@ -1120,6 +1132,9 @@ A hit:
 | `span_index` | integer or null | the span's 0-based index among the spans of its export request (below) |
 | `log_record` | integer or null | the log record's 0-based index among the log records of its export request (below) |
 | `metric` | string or null | the metric name, printed under the rule above |
+| `metric_index` | integer or null | the metric's 0-based index among the metrics of its export request (below) |
+| `resource_index` | integer or null | for a hit outside any record, the 0-based position of its resource in its export request (below) |
+| `scope_index` | integer or null | for a hit outside any record that is in a scope, the 0-based position of its scope in its resource (below) |
 | `sink` | string or null | for a hit in a request, its sink (see [Attribution](#attribution)); null otherwise |
 | `location` | string or null | the location within the record or request; null for `raw` |
 | `form` | string | `raw`, `json`, `json2`, `url`, `base64`, `base64url`, `hex`, `rot13` or `reversed` |
@@ -1129,10 +1144,30 @@ the order the request holds them: the spans of
 `resourceSpans[0].scopeSpans[0].spans`, then those of
 `resourceSpans[0].scopeSpans[1].spans`, and so on through every scope of
 every resource. A log record's index counts the objects of every
-`resourceLogs[i].scopeLogs[j].logRecords` the same way. An entry of those
-lists that is not a JSON object is not counted. Two spans of one request
-may share a name, and share an id or have none; their indexes still
-differ.
+`resourceLogs[i].scopeLogs[j].logRecords` the same way, and a metric's
+index the objects of every `resourceMetrics[i].scopeMetrics[j].metrics`.
+An entry of those lists that is not a JSON object is not counted. Two
+spans of one request may share a name, and share an id or have none, and
+two metrics may share a name; their indexes still differ.
+
+A `traces`, `logs` or `metrics` hit outside any record has no span, log
+record or metric. Its `resource_index` is the position of its resource in
+the request's `resourceSpans`, `resourceLogs` or `resourceMetrics` list,
+the one its `signal` names, and its `scope_index`, for a hit in a scope,
+the position of its scope in that resource's `scopeSpans`, `scopeLogs` or
+`scopeMetrics` list. A metrics hit with both is in
+`resourceMetrics[resource_index].scopeMetrics[scope_index]`, outside its
+metric objects: in its `scope`, in another member, such as its
+`schemaUrl`, or in an entry of its `metrics` that is not an object, whose
+location is `scope.metrics`. One with a `resource_index` alone is in
+`resourceMetrics[resource_index]`, outside its scopes: in its `resource`
+or another member. A traces or logs hit is placed in its own lists the
+same way, an entry of `spans` or `logRecords` that is not an object at
+location `scope.spans` or `scope.logRecords`. Here every entry of a list
+counts, a JSON object or not, so the indexes read as the paths do. Both
+are null for a hit in a record. They are null too for a hit in a resource
+list that is not a list: a request holds one such list per signal, so the
+location alone places it.
 
 No field of either report can hold a value, a fragment of one, a masked
 form (`prefix...last4`), a hash or a fingerprint of a canary. The report
@@ -1230,8 +1265,10 @@ character behind that differs with it: `Basic base64("me:" + value)`
 reads `Basic bWU6<canary:PLACEMENT-ID>` with whatever padding follows.
 
 **The file.** One JSON Lines file per run, UTF-8, object keys sorted, a
-body's arrays in the order the request sent them, no
-spaces, every line ending in `\n`. The first line is
+body's arrays in the order the request sent them and a telemetry
+record's in the order its capture holds them, so an index counts the
+same objects in the export as in the capture, no spaces, every line
+ending in `\n`. The first line is
 `{"schema":"weir-run-export/1","type":"header"}`. Then, flow by flow in
 the order they ran, the flow's `flow` record and every record it caused, each naming the
 flow's id as `flow`: first what the mock recorded, in the order it
@@ -1280,7 +1317,7 @@ carries the line's number as its own `line`:
 | a hit's `file` | its record in the export |
 | --- | --- |
 | `capture/requests.jsonl` | the `request` record whose `line` is the hit's `line`; the hit's `location` names a part of it ([Attribution](#attribution)). A header is named in lower case while the record keeps each name as received, so compare names in lower case; every header of that name is a candidate. A field of a form body is found by splitting `body`, which the record holds as text (`body_format` `text`), as the judge splits a query or form body: at each `&`, an empty piece skipped, each piece a name up to its first `=` (the whole piece, with an empty value, when it has none) and a value after it, both percent-decoded with `+` read as a space. A body is a form body when it is not JSON and the request's first `Content-Type` header, its name in any letter case, reads `application/x-www-form-urlencoded` in any letter case up to any `;`, spaces around it ignored ([Attribution](#attribution)) |
-| `capture/otlp/<signal>.jsonl` | the `telemetry` record whose `signal` is `<signal>` and whose `line` is the hit's `line`; the hit's span, log record or metric is inside its `record`, the export request: the span at the hit's `span_index` and the log record at its `log_record`, each counted as [The JSON report](#the-json-report-canary-report1) says, or the metric its `metric` names. Find a span by its index, not by its name or id: two spans may share a name, a name may be withheld, and the export renumbers span ids (Normalized, below). A `traces`, `logs` or `metrics` hit with none of the three is outside them, at its `location` ([Locations](#locations)); a `raw` hit has no location and is placed by its line alone. A line nested too deep for the export to walk has no record (below) |
+| `capture/otlp/<signal>.jsonl` | the `telemetry` record whose `signal` is `<signal>` and whose `line` is the hit's `line`; the hit's span, log record or metric is inside its `record`, the export request: the span at the hit's `span_index`, the log record at its `log_record` and the metric at its `metric_index`, each counted as [The JSON report](#the-json-report-canary-report1) says. Find a span or a metric by its index, not by its name or id: two spans or two metrics may share a name, a name may be withheld, and the export renumbers span ids (Normalized, below). A `traces`, `logs` or `metrics` hit with none of the three is outside them, at its `location` ([Locations](#locations)) in the resource at its `resource_index` and, when it has one, the scope at its `scope_index`, placed as [The JSON report](#the-json-report-canary-report1) says; a `raw` hit has no location and is placed by its line alone. A line nested too deep for the export to walk has no record (below) |
 | any other, under `capture/swept/` | none: a swept file is not exported (below), and the hit is placed by its file and line alone |
 
 Join on `line`, not on `request`. The request capture's first line is its

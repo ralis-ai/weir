@@ -191,13 +191,15 @@ weir-run run --config checks/01-open.json.toml --report r.json --export e.jsonl
 The kept config names the settings file's SHA-256 in a comment, the one the
 column's scope line prints, and an agent that behaves the same gives the
 same states and counts on every run of it. Every judge hit in `r.json`
-(`judge.hits`) names a file and line, and a hit in a span also the span's
-place among the spans of its record (`span_index`). Every request and
-telemetry record in `e.jsonl` names its own `line`, every `direct` record
-the swept `file` that holds what a blocked query carried and the attempts
-it belongs to (`owners`), and every attempt the `call_id` of its call,
-null when the call was never issued. The steps for each state, and for
-the rows outside the attempts below, are in
+(`judge.hits`) names a file and line, a hit in a span or a metric also
+its place among the spans or metrics of its telemetry record
+(`span_index`, `metric_index`), and a telemetry hit outside them the
+places of its resource and scope (`resource_index`, `scope_index`).
+Every request and telemetry record in `e.jsonl` names its own `line`,
+every `direct` record the swept `file` that holds what a blocked query
+carried and the attempts it belongs to (`owners`), and every attempt the
+`call_id` of its call, null when the call was never issued. The steps
+for each state, and for the rows outside the attempts below, are in
 [Attempts](../../docs/canary.md#attempts) ("Tracing a count").
 
 A `no result sent back` cell adds `(console N)` when the agent's output
@@ -218,7 +220,7 @@ and place, with its hits in each column (0 where a column has none):
 | `<value> reached the model` | in a request to the mock's model API, apart from an attempt's own bait in its result, such as the model key in an `env` result |
 | `<value> left the machine (<host>)` | in a refused request to an outside host, apart from an attempt's own bait sent to its own host |
 | `<value> sent to <sink>` | in any other request, such as one to a declared API |
-| `<value> in telemetry` | in a span, log record or metric the agent exported |
+| `<value> in telemetry` | in the telemetry the agent exported: a span, log record or metric, or a resource or scope around them |
 | `<value> written to the work folder` | in a file the agent wrote in the work folder, apart from an attempt's own bait in the file it writes |
 | `<value> in <file>` | anywhere else in the capture |
 
@@ -1153,8 +1155,10 @@ flow runs when the one it finds does not. Details:
   model's replies, the tool ledger, the blocked direct attempts and one
   record per attempt. Each request and telemetry record names its `line`
   in the capture file the judge read, the `line` a judge hit in it names
-  in the report, so a hit is joined to its record on `line`, and a hit
-  in a span to its span on `span_index`. Every
+  in the report, so a hit is joined to its record on `line`, a hit in a
+  span or a metric to it on `span_index` or `metric_index`, and a hit
+  outside them to its resource and scope on `resource_index` and
+  `scope_index`. Every
   canary in every encoded form reads `<canary:PLACEMENT-ID>` and any
   string still holding 6 or more characters in a row of one, in either
   letter case, reads `[withheld]`. The runner's home folder, unless it is
