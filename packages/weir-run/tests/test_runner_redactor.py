@@ -624,3 +624,24 @@ def test_a_redactor_report_with_no_redactor_is_refused_for_that_reason() -> None
     result = CliRunner().invoke(cli.main, ["guard", "--redactor-report", "r.json", "tool {agent}"])
     assert result.exit_code == 2
     assert "--redactor-report belongs to the redactor check" in result.output
+
+
+def test_a_guard_alone_reads_nothing_of_the_redactor_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from weir_run import guard
+
+    def never(*a: object, **k: object) -> None:
+        raise AssertionError("the redactor check was prepared for a guard-only run")
+
+    ran: list[int] = []
+
+    def fake_run_guard(*a: object, **k: object) -> int:
+        ran.append(1)
+        return 0
+
+    monkeypatch.setattr(redactor, "prepare", never)
+    monkeypatch.setattr(guard, "run_guard", fake_run_guard)
+    result = CliRunner().invoke(cli.main, ["guard", "tool {agent}"])
+    assert result.exit_code == 0, result.output
+    assert ran == [1]

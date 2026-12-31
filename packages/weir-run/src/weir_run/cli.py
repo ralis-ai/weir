@@ -430,7 +430,8 @@ def guard_command(
             else [redactor.load(s) for s in redactor_specs]
         )
         redactors_run = bool(chosen)
-        redactor.prepare(command, chosen, redactor_report)
+        if chosen:
+            redactor.prepare(command, chosen, redactor_report)
         code = 0
         if guards_run:
             code = guard.run_guard(
