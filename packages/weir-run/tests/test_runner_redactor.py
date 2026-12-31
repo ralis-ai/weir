@@ -618,3 +618,9 @@ def test_the_stand_in_redacts_a_prefix_where_a_key_starts_and_not_inside_a_run()
         key = prefix + body
         assert prefix_redactor.redact(f"use {key} now") == "use [redacted] now"
         assert prefix_redactor.redact(f"x{key}") == f"x{key}", "inside a run of key characters"
+
+
+def test_a_redactor_report_with_no_redactor_is_refused_for_that_reason() -> None:
+    result = CliRunner().invoke(cli.main, ["guard", "--redactor-report", "r.json", "tool {agent}"])
+    assert result.exit_code == 2
+    assert "--redactor-report belongs to the redactor check" in result.output
