@@ -9,7 +9,10 @@
   `/model/{id}/...`: turn one calls every offered tool, a tool result gets
   the configured reply, and a stream is an AWS event stream. Flows get
   `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` pointing at it, so an AWS SDK reaches
-  the mock and no other AWS service. Planted AWS credentials count as the
+  the mock and no other AWS service, and `ANTHROPIC_BEDROCK_BASE_URL` does
+  the same for the Anthropic SDK's Bedrock client. Like the other variables
+  the runner sets, a placement or a flow's `env` may no longer take either
+  name: a config that does is refused with exit 2. Planted AWS credentials count as the
   model's own provider: an access key id in the signed `Authorization`
   header, a session token in `x-amz-security-token` and a Bedrock API key
   as a bearer `Authorization` are used there, and a leak anywhere else in

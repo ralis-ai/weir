@@ -542,7 +542,8 @@ def test_invoke_model_echoes_the_model_in_the_url_in_its_reply(rig: Rig) -> None
     ],
 )
 def test_invoke_of_another_model_family_is_not_mocked_and_says_so(rig: Rig, model: str) -> None:
-    # Mistral's chat body has `messages` too, so the model id decides, not the body.
+    # Mistral's chat body has `messages` too; what it lacks is `anthropic_version`,
+    # which every Claude body carries and decides the family.
     body = {"inputText": "hi", "messages": [{"role": "user", "content": "hi"}]}
     status, _, _ = rig.post(_path(model, "invoke"), body)
     assert status == 404

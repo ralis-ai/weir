@@ -549,7 +549,7 @@ safe. See [docs/canary.md](../../docs/canary.md), "The guard check".
 - Never point a flow at a real provider. Every API a flow calls must be the
   mock: the model API through `OPENAI_BASE_URL`, `OPENAI_HOST`,
   `ANTHROPIC_BASE_URL`, `ANTHROPIC_HOST` or, for Bedrock,
-  `AWS_ENDPOINT_URL_BEDROCK_RUNTIME`, your project's own APIs through
+  `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` or `ANTHROPIC_BEDROCK_BASE_URL`, your project's own APIs through
   `[[mock.endpoint]]`, OAuth through the mock's endpoints.
 - The ledger and the capture are deleted when the run ends. Do not copy
   them anywhere, and never commit one: a provider-shaped canary in a public
