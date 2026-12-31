@@ -5,8 +5,9 @@ Before a flow starts, the runner makes its work folder (empty, or a copy of
 a template folder; a flow's HOME may start as a copy of `home_template`) and
 writes every `file` placement into it or into the flow's HOME. It then
 fingerprints the work folder. After the flow, every
-file it created or changed there is a swept capture file named by its path;
-HOME is never swept.
+file it created or changed there is a swept capture file named by its path,
+and so is every transcript the redactor check seeded, changed or not; HOME
+is never swept.
 """
 
 from __future__ import annotations
@@ -126,7 +127,8 @@ def _inside(root: Path, rel: tuple[str, ...]) -> Path:
 
 def plant(items: Iterable[FilePlacement], home: Path, work: Path | None) -> None:
     """Write each file once, with every placement that names it, owner-only.
-    A file the template already holds keeps its text, with our lines merged in."""
+    A file the template already holds keeps its text, with our lines merged in,
+    except a seeded transcript, which is written whole."""
     by_file: dict[str, list[FilePlacement]] = {}
     for item in items:
         assert item.spec.file is not None
@@ -190,8 +192,8 @@ def snapshot(work: Path) -> Snapshot:
 
 def changed(work: Path, before: Snapshot) -> list[tuple[str, Fingerprint]]:
     """The paths the flow created or changed, in sorted order, each with
-    what it is now. A file the runner planted is in `before`, so it is swept
-    only if the flow changed it."""
+    what it is now. A file the runner planted is in `before`, so it is listed
+    only if the flow changed it; `sweep` adds the seeded transcripts."""
     out: list[tuple[str, Fingerprint]] = []
     for rel in _walk(work):
         now = _fingerprint(work / rel)

@@ -1,7 +1,7 @@
 """Runs a transcript redactor once for each file of a folder, inside the
 flow of `weir-run guard --redactor` (docs/canary.md, "The redactor check").
 
-    python -I redact_driver.py MODE FOLDER COMMAND-AS-JSON
+    python -I redact_driver.py MODE FOLDER COMMAND...
 
 MODE `pipe`: each file is the redactor's standard input, and what it writes
 to standard output becomes the file. MODE `in-out`: `{in}` is the file and
@@ -18,7 +18,6 @@ given and exit codes, never file contents.
 
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 import sys
@@ -46,10 +45,7 @@ def _run(argv: list[str], data: bytes | None) -> subprocess.CompletedProcess[byt
 
 
 def main(argv: list[str]) -> int:
-    mode, folder, command = argv[1], Path(argv[2]), json.loads(argv[3])
-    # The flow's own folders, as the runner fills them in a command it runs.
-    own = {"{work}": os.getcwd(), "{home}": os.environ.get("HOME", "")}
-    command = [_fill(part, own) for part in command]
+    mode, folder, command = argv[1], Path(argv[2]), argv[3:]
     failed = 0
     for path in sorted(p for p in folder.iterdir() if p.is_file()):
         if mode == "pipe":

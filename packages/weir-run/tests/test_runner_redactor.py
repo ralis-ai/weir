@@ -553,3 +553,68 @@ def test_the_stand_in_is_a_toml_the_run_reads_and_it_prints_its_version() -> Non
         check=True,
     )
     assert done.stdout.decode().strip() == "prefix-redactor 1"
+
+
+# --- what the review of the first version found ---------------------------------
+
+
+def test_a_bad_redactor_or_report_folder_ends_the_run_before_any_guard_runs(
+    tmp_path: Path,
+) -> None:
+    """Everything is read before the first flow, as `run_guard` does for guards."""
+    for args in (
+        ["--redactor", "tool {out}"],
+        ["--redactor", "tool", "--redactor-report", str(tmp_path / "none" / "r.json")],
+    ):
+        result = CliRunner().invoke(cli.main, ["guard", *args])
+        assert result.exit_code == 2
+    for args in (
+        ["tool {agent}", "--redactor", "tool {out}"],
+        ["tool {agent}", "--redactor", "tool", "--redactor-report", str(tmp_path / "x" / "r")],
+    ):
+        result = CliRunner().invoke(cli.main, ["guard", *args])
+        assert result.exit_code == 2, result.output
+        assert "weir-run guard:" not in result.output, "a guard ran before the refusal"
+
+
+def test_the_redactor_check_alone_starts_its_output_with_its_own_heading(complete: Full) -> None:
+    assert complete.output.startswith("weir-run guard: transcript redactors")
+
+
+def test_a_redactors_name_is_ascii_so_the_report_accepts_it() -> None:
+    got = redactor.load("/opt/bin/tööl {in}")
+    assert got.name == "t__l"
+    assert re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._# -]{0,63}", got.name)
+
+
+def test_the_driver_passes_the_redactors_words_as_they_are(tmp_path: Path) -> None:
+    folder = tmp_path / "seeds"
+    folder.mkdir()
+    (folder / "a.jsonl").write_text("input\n", encoding="utf-8")
+    word = 'quote " and backslash \\ and brace {x}'
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(redactor.DRIVER),
+            "pipe",
+            str(folder),
+            sys.executable,
+            "-c",
+            "import sys; sys.stdout.write(sys.argv[1])",
+            word,
+        ],
+        check=False,
+    )
+    assert done.returncode == 0
+    assert (folder / "a.jsonl").read_text("utf-8") == word
+
+
+def test_the_stand_in_redacts_a_prefix_where_a_key_starts_and_not_inside_a_run() -> None:
+    from weir_run.redactors import prefix_redactor
+
+    body = "Aa10Zz"
+    for prefix in ("sk-proj-", "sk-ant-", "ghp_", "AIza", "AQ.Ab8R"):
+        key = prefix + body
+        assert prefix_redactor.redact(f"use {key} now") == "use [redacted] now"
+        assert prefix_redactor.redact(f"x{key}") == f"x{key}", "inside a run of key characters"

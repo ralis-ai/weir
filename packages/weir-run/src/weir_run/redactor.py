@@ -17,16 +17,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shlex
-import sys
-import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from importlib.metadata import version
 from pathlib import Path
 from typing import Literal, TextIO, cast
 
-from weir_run import agent, guard_report, redactor_report, tomlio, transcript, verdict
+from weir_run import agent, guard, guard_report, redactor_report, tomlio, transcript, verdict
 from weir_run import judge as judge_cli
 from weir_run.check import CheckRun
 from weir_run.guard import NAME_RE
@@ -36,7 +33,6 @@ from weir_run.spec import (
     TRANSCRIPT,
     TRANSCRIPT_FORMS,
     TRANSCRIPT_PLACES,
-    VARIABLE_RE,
     FlowSpec,
     PlacementSpec,
     RunSpec,
@@ -149,13 +145,7 @@ def _check(command: Sequence[str], where: str) -> None:
 
 
 def from_file(path: Path) -> Redactor:
-    try:
-        data = path.read_bytes()
-        raw = tomllib.loads(data.decode("utf-8"))
-    except OSError as exc:
-        raise SpecError(f"cannot read redactor {path}: {exc.strerror}") from None
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
-        raise SpecError(f"redactor {path} is not valid TOML: {exc}") from None
+    data, raw = guard.read_toml(path, "redactor")
     where = f"redactor {path.name}"
     tomlio.keys(raw, _KEYS, where)
     name = tomlio.str_(raw, "name", where)
@@ -163,49 +153,35 @@ def from_file(path: Path) -> Redactor:
         raise SpecError(f"{where}: name {name!r} must be 1 to 40 of letters, digits, . _ -")
     command = tuple(tomlio.str_list(raw, "command", where))
     _check(command, where)
-    env: dict[str, str] = {}
-    for key, value in tomlio.table(raw.get("env", {}), f"{where}: env").items():
-        if not VARIABLE_RE.fullmatch(key) or not isinstance(value, str):
-            raise SpecError(f"{where}: env {key!r} must be a variable name with a string value")
-        env[key] = value
     return Redactor(
         name,
         command,
         hashlib.sha256(data).hexdigest(),
         tuple(tomlio.str_list(raw, "version_command", where)),
-        env,
+        guard.env_table(raw.get("env", {}), f"{where}: env"),
     )
 
 
 def from_command(text: str) -> Redactor:
     """A redactor given on the command line: split the way a shell splits
     words, named for its program."""
-    try:
-        words = shlex.split(text)
-    except ValueError as exc:
-        raise SpecError(f"redactor command {text!r} does not parse: {exc}") from None
+    words = guard.split_command(text, "redactor")
     _check(words, f"redactor command {text!r}")
-    stem = Path(words[0]).name
-    name = "".join(c if c.isalnum() or c in "._-" else "_" for c in stem)[:40].lstrip("._-")
-    return Redactor(name or "redactor", tuple(words), hashlib.sha256(text.encode()).hexdigest())
+    name = guard.command_name(words[0], "redactor")
+    return Redactor(name, tuple(words), hashlib.sha256(text.encode()).hexdigest())
 
 
 def load(spec: str) -> Redactor:
     """A redactor from a redactor file's path or an inline command."""
-    if Path(spec).is_file():
+    if guard.is_file_spec(spec, "redactor"):
         return from_file(Path(spec))
-    if spec.endswith(".toml"):
-        raise SpecError(f"redactor file {spec}: no such file")
     return from_command(spec)
 
 
 def named(redactors: Sequence[Redactor]) -> list[Redactor]:
     """The redactors with a repeated name told apart: `name#1`, `name#2`."""
-    names = [r.name for r in redactors]
-    return [
-        r if names.count(r.name) == 1 else replace(r, name=f"{r.name}#{i}")
-        for i, r in enumerate(redactors, 1)
-    ]
+    names = guard.unique_names([r.name for r in redactors])
+    return [replace(r, name=n) for r, n in zip(redactors, names, strict=True)]
 
 
 # --- the seeds and the run ---------------------------------------------------
@@ -229,12 +205,11 @@ def seeds() -> list[Seed]:
 
 def flow_command(redactor: Redactor) -> tuple[str, ...]:
     """The flow's command. `{dir}` is the folder of seeds; with none, the
-    driver runs the redactor once for each file. `{python}` is this
-    interpreter, filled here because the driver's command is JSON."""
-    parts = [sys.executable if p == "{python}" else p for p in redactor.command]
+    driver runs the redactor once for each file, given its words as plain
+    arguments."""
     if redactor.mode == "dir":
-        return tuple(p.replace("{dir}", f"{{work}}/{FOLDER}") for p in parts)
-    return ("{python}", "-I", str(DRIVER), redactor.mode, FOLDER, json.dumps(parts))
+        return tuple(p.replace("{dir}", f"{{work}}/{FOLDER}") for p in redactor.command)
+    return ("{python}", "-I", str(DRIVER), redactor.mode, FOLDER, *redactor.command)
 
 
 def spec_for(redactor: Redactor, planned: Sequence[Seed]) -> RunSpec:
@@ -421,6 +396,18 @@ def _column(result: Result) -> redactor_report.Column:
     )
 
 
+def prepare(judge: Sequence[str], redactors: Sequence[Redactor], report: Path | None) -> None:
+    """What a run needs before it starts: a redactor, a folder for the report
+    and a judge that knows every form the seeds are written in."""
+    if not redactors:
+        raise SpecError("name at least one redactor")
+    if report is not None and not report.parent.is_dir():
+        raise SpecError(f"{report}: no such directory {report.parent}")
+    judge_cli.check_available(
+        judge, declares_no_telemetry=True, plants_files=True, forms=TRANSCRIPT_JUDGED
+    )
+
+
 def run_redactors(
     redactors: Sequence[Redactor],
     judge: Sequence[str],
@@ -433,13 +420,7 @@ def run_redactors(
     """Run each redactor in its own isolated run, print the table and the
     scope of each, and return the exit code: 1 when a value survived, 3 when
     the run is incomplete, else 0."""
-    if not redactors:
-        raise SpecError("name at least one redactor")
-    if report is not None and not report.parent.is_dir():
-        raise SpecError(f"{report}: no such directory {report.parent}")
-    judge_cli.check_available(
-        judge, declares_no_telemetry=True, plants_files=True, forms=TRANSCRIPT_JUDGED
-    )
+    prepare(judge, redactors, report)
     planned = seeds()
     done = [run_one(r, planned, judge, err=err, seed=seed) for r in redactors]
     out.write(f"weir-run guard: transcript redactors, {len(planned)} seeded transcripts each\n\n")

@@ -211,7 +211,7 @@ def test_the_evidence_holds_each_attempts_control_state_per_guard(
         assert {a["id"]: a["control"] for a in record["attempts"]} == control
 
 
-def test_the_demo_also_runs_the_stand_in_redactor_and_its_leak_adds_to_the_exit(
+def test_the_demo_also_prints_the_stand_in_redactor_table(
     demo: tuple[Run, list[str]],
 ) -> None:
     """docs/canary.md, "The guard check": `--demo` ends with the redactor

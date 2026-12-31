@@ -415,11 +415,24 @@ def guard_command(
         raise click.UsageError("--redactor-report belongs to the redactor check; give a --redactor")
 
     def work() -> int:
+        # Everything is read before the first flow runs, so a typo in a
+        # redactor or a missing report folder ends the run at once.
         command = judge_cli.resolve(weir_path)
+        guards_run = demo or bool(guard_specs)
+        loaded = (
+            [guard.from_file(p) for p in guards.DEMO]
+            if demo
+            else [guard.load(s) for s in guard_specs]
+        )
+        chosen = (
+            [redactor.from_file(p) for p in redactors.DEMO]
+            if demo
+            else [redactor.load(s) for s in redactor_specs]
+        )
+        redactors_run = bool(chosen)
+        redactor.prepare(command, chosen, redactor_report)
         code = 0
-        if demo or guard_specs:
-            found = [guard.from_file(p) for p in guards.DEMO] if demo else None
-            loaded = found if found is not None else [guard.load(s) for s in guard_specs]
+        if guards_run:
             code = guard.run_guard(
                 guard.named(loaded),
                 command,
@@ -433,10 +446,9 @@ def guard_command(
                 require_isolation=require_isolation,
                 pack_folders=pack_folders,
             )
-        if demo or redactor_specs:
-            sys.stdout.write("\n")
-            stand_in = [redactor.from_file(p) for p in redactors.DEMO] if demo else None
-            chosen = stand_in or [redactor.load(s) for s in redactor_specs]
+        if redactors_run:
+            if guards_run:
+                sys.stdout.write("\n")
             again = redactor.run_redactors(
                 redactor.named(chosen),
                 command,
@@ -445,15 +457,10 @@ def guard_command(
                 report=redactor_report,
                 seed=seed,
             )
-            code = guard_exit(code, again)
+            code = agent_check.worst([code, again])
         return code
 
     _guarded(work)
-
-
-def guard_exit(first: int, second: int) -> int:
-    """The two checks' codes as one: a leak (1) outranks incomplete (3)."""
-    return 1 if 1 in (first, second) else 3 if 3 in (first, second) else 0
 
 
 @main.command("verify")

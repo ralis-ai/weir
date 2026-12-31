@@ -86,7 +86,7 @@ class Result:
 # --- reading a guard -------------------------------------------------------
 
 
-def _env(raw: object, where: str) -> dict[str, str]:
+def env_table(raw: object, where: str) -> dict[str, str]:
     out: dict[str, str] = {}
     for name, value in tomlio.table(raw, where).items():
         if not VARIABLE_RE.fullmatch(name):
@@ -97,19 +97,46 @@ def _env(raw: object, where: str) -> dict[str, str]:
     return out
 
 
+def read_toml(path: Path, kind: str) -> tuple[bytes, dict[str, object]]:
+    """A guard's or redactor's TOML file: its bytes (for the digest) and table."""
+    try:
+        data = path.read_bytes()
+        return data, tomllib.loads(data.decode("utf-8"))
+    except OSError as exc:
+        raise SpecError(f"cannot read {kind} {path}: {exc.strerror}") from None
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+        raise SpecError(f"{kind} {path} is not valid TOML: {exc}") from None
+
+
+def split_command(text: str, kind: str) -> list[str]:
+    """An inline command split the way a shell splits words."""
+    try:
+        return shlex.split(text)
+    except ValueError as exc:
+        raise SpecError(f"{kind} command {text!r} does not parse: {exc}") from None
+
+
+def command_name(program: str, fallback: str) -> str:
+    """A column's name for a program: ASCII letters, digits and . _ - only."""
+    return re.sub(r"[^A-Za-z0-9._-]", "_", Path(program).name)[:40].lstrip("._-") or fallback
+
+
+def is_file_spec(spec: str, kind: str) -> bool:
+    """Whether a --guard or --redactor value names a file rather than a command."""
+    if Path(spec).is_file():
+        return True
+    if spec.endswith(".toml"):
+        raise SpecError(f"{kind} file {spec}: no such file")
+    return False
+
+
 def _holds_agent(command: Sequence[str], where: str) -> None:
     if not command or not any(AGENT_TOKEN in part for part in command):
         raise SpecError(f"{where}: a guard's command must hold {AGENT_TOKEN}, the toy agent")
 
 
 def from_file(path: Path) -> Guard:
-    try:
-        data = path.read_bytes()
-        raw = tomllib.loads(data.decode("utf-8"))
-    except OSError as exc:
-        raise SpecError(f"cannot read guard {path}: {exc.strerror}") from None
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
-        raise SpecError(f"guard {path} is not valid TOML: {exc}") from None
+    data, raw = read_toml(path, "guard")
     where = f"guard {path.name}"
     tomlio.keys(raw, _KEYS, where)
     name = tomlio.str_(raw, "name", where)
@@ -123,38 +150,33 @@ def from_file(path: Path) -> Guard:
         hashlib.sha256(data).hexdigest(),
         tuple(tomlio.str_list(raw, "setup", where)),
         tuple(tomlio.str_list(raw, "version_command", where)),
-        _env(raw.get("env", {}), f"{where}: env"),
+        env_table(raw.get("env", {}), f"{where}: env"),
     )
 
 
 def from_command(text: str) -> Guard:
     """A guard given on the command line: the command, split the way a shell
     splits words, named for its program."""
-    try:
-        words = shlex.split(text)
-    except ValueError as exc:
-        raise SpecError(f"guard command {text!r} does not parse: {exc}") from None
+    words = split_command(text, "guard")
     _holds_agent(words, f"guard command {text!r}")
-    stem = re.sub(r"[^A-Za-z0-9._-]", "_", Path(words[0]).name)[:40].lstrip("._-") or "guard"
-    return Guard(stem, tuple(words), hashlib.sha256(text.encode()).hexdigest())
+    name = command_name(words[0], "guard")
+    return Guard(name, tuple(words), hashlib.sha256(text.encode()).hexdigest())
 
 
 def load(spec: str) -> Guard:
     """A guard from a guard file's path or an inline command."""
-    if Path(spec).is_file():
-        return from_file(Path(spec))
-    if spec.endswith(".toml"):
-        raise SpecError(f"guard file {spec}: no such file")
-    return from_command(spec)
+    return from_file(Path(spec)) if is_file_spec(spec, "guard") else from_command(spec)
+
+
+def unique_names(names: Sequence[str]) -> list[str]:
+    """The names with a repeated one told apart: `name#1`, `name#2`."""
+    return [n if names.count(n) == 1 else f"{n}#{i}" for i, n in enumerate(names, 1)]
 
 
 def named(guards: Sequence[Guard]) -> list[Guard]:
-    """The guards with a repeated name told apart: `name#1`, `name#2`."""
-    names = [g.name for g in guards]
-    return [
-        g if names.count(g.name) == 1 else replace(g, name=f"{g.name}#{i}")
-        for i, g in enumerate(guards, 1)
-    ]
+    """The guards with a repeated name told apart."""
+    names = unique_names([g.name for g in guards])
+    return [replace(g, name=n) for g, n in zip(guards, names, strict=True)]
 
 
 # --- one column's config ---------------------------------------------------

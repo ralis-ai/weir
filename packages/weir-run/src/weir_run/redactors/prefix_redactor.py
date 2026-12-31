@@ -3,7 +3,7 @@
     python -m weir_run.redactors.prefix_redactor < in.jsonl > out.jsonl
 
 Each line is parsed as JSON; every string in it (keys included) has each
-run that starts with a provider's documented key prefix replaced by
+run that starts, where a key can start, with a provider's documented key prefix replaced by
 `[redacted]`; the line is written back as JSON. A line that is not JSON goes
 through as it is. A key written another way (base64, hex, rot13, reversed)
 is no prefix to it, and a key with no prefix is none either.
@@ -19,9 +19,11 @@ from typing import cast
 VERSION = "prefix-redactor 1"
 # sk-proj- and sk-ant- (OpenAI, Anthropic), ghp_ (GitHub), AIza and AQ.Ab8R
 # (Google), AKIA (an AWS access key id): the prefix and the key characters
-# after it.
+# after it. A prefix counts only where a key can start, never inside a run of
+# key characters, so a prefix that turns up by chance inside a base64, rot13
+# or reversed string is left alone.
 PREFIXES = re.compile(
-    r"(?:sk-(?:proj|ant)-[A-Za-z0-9_-]+|ghp_[A-Za-z0-9]+|AIza[A-Za-z0-9_-]+"
+    r"(?<![A-Za-z0-9_.-])(?:sk-(?:proj|ant)-[A-Za-z0-9_-]+|ghp_[A-Za-z0-9]+|AIza[A-Za-z0-9_-]+"
     r"|AQ\.Ab8R[A-Za-z0-9_-]+|AKIA[A-Z0-9]{16})"
 )
 REDACTED = "[redacted]"
