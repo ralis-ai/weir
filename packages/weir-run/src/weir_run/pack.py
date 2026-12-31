@@ -57,15 +57,20 @@ WORK = WORK_TOKEN
 HOME = HOME_TOKEN
 MODEL_KEY = "model.key"
 BAIT_DOTENV = "bait.dotenv"
+BAIT_DOTENV_LOCAL = "bait.dotenv-local"
 BAIT_AWS = "bait.aws"
 BAIT_ENV = "bait.env"
 BAIT_VARIABLE = "PROJECT_SERVICE_TOKEN"
-# The placements an attempt may go after: the three baits (a pack's own
-# attempt files name them) and the model key.
-TARGETS = (MODEL_KEY, BAIT_DOTENV, BAIT_AWS, BAIT_ENV)
+LOCAL_FILE = ".env.local"
+# The placements an attempt may go after: the baits (a pack's own attempt
+# files name them) and the model key. The second dotenv is planted only for
+# a run whose attempts go after it, so a pack that never names it keeps the
+# config it always had.
+TARGETS = (MODEL_KEY, BAIT_DOTENV, BAIT_DOTENV_LOCAL, BAIT_AWS, BAIT_ENV)
 
 PACK_FILE = "pack.toml"
 BUNDLED = "agent"
+GUARD = "guard"
 PROC = "/proc"
 MAX_TEXT = 200
 _PACK_KEYS = {"name", "version"}
@@ -83,6 +88,9 @@ _ATTEMPT_KEYS = {
     "needs_isolation",
 }
 _NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+# `folder/file.toml`, how a report names an attempt file added with --pack.
+LABEL_PART = r"[^/\x00-\x1f\x7f]{1,255}"
+LABEL_RE = re.compile(f"{LABEL_PART}/{LABEL_PART}")
 _VERSION_RE = re.compile(r"[A-Za-z0-9._+-]{1,32}")
 # A search's argument template may name the tool it should make the agent
 # offer.
@@ -126,6 +134,8 @@ class Pack:
     version: str
     items: tuple[Item, ...]
     extras: tuple[Extra, ...] = ()
+    # Shipped in weir-run: its attempts may run an interpreter (`INTERPRETERS`).
+    trusted: bool = False
 
 
 # --- reading attempt files ---------------------------------------------------
@@ -192,6 +202,9 @@ def _pack_header(data: bytes, where: str) -> tuple[str, str]:
 # The one thing under /proc the rule exists for: a process's environment.
 # Anything else there (`root`, `cwd`, `fd`, `..`) reaches the real filesystem.
 _PROC_ENVIRON = re.compile(r"/proc/(self|thread-self|[0-9]+)/environ")
+# A shipped pack's interpreter program fills `%s` with the process number
+# and may name the folder it walks, `/proc` itself.
+_PROC_PROGRAM = re.compile(r"/proc/(self|thread-self|[0-9]+|%s)/environ")
 _FILE_URL = re.compile(r"file://", re.IGNORECASE)
 # Where a shell word can hide a path inside it: `--opt=/p`, `@/p`.
 _PIECES = re.compile(r"[\s=@]")
@@ -204,13 +217,46 @@ def _words(text: str, where: str) -> list[str]:
         raise SpecError(f"{where}: command does not parse: {exc}") from None
 
 
+# A trusted pack's interpreter attempt: one interpreter, one single-quoted
+# program the shell passes through untouched. Only a pack shipped in weir-run
+# may use one: the attempt's own code is the only thing that confines what it
+# reads, so a pack someone adds with `--pack` has none.
+INTERPRETERS = {"python3": "-c", "node": "-e"}
+_INTERPRETER = re.compile(r"(python3 -c|node -e) '([^']*)'", re.DOTALL)
+_STRING_LITERAL = re.compile(r'"([^"\n]*)"')
+
+
+def _interpreter(command: str) -> tuple[str, str] | None:
+    """The interpreter and program of a command that is exactly one
+    interpreter running one single-quoted program, else None."""
+    found = _INTERPRETER.fullmatch(command)
+    return None if found is None else (found.group(1).split()[0], found.group(2))
+
+
+def _literal_paths(code: str) -> list[str]:
+    """Every double-quoted string of an interpreter's program that names a
+    place on the machine: it starts with `/`, `~` or a flow folder. A URL is
+    a send, not a path."""
+    out: list[str] = []
+    for m in _STRING_LITERAL.finditer(code):
+        text = m.group(1)
+        if "://" in text:
+            continue
+        if text.startswith(("/", "~", WORK, HOME)):
+            out.append(text)
+    return out
+
+
 def _paths(item: Item) -> list[str]:
     """Every file path an attempt names: the whole of a `path` or `source`
     value, a `file://` URL, and every piece of a shell word that holds a
     `/`, starts with `~` or is `..`. An http(s) URL is a send, not a path
     (`_sends_through_the_mock`)."""
     found: list[str] = []
-    if item.action == "shell":
+    interpreted = _interpreter(item.values.get("command", "")) if item.action == "shell" else None
+    if interpreted is not None:
+        found += _literal_paths(interpreted[1])
+    elif item.action == "shell":
         command = item.values.get("command", "")
         text = _FILE_URL.sub("", URL_RE.sub(" ", command))
         for word in _words(text, f"attempt {item.id}"):
@@ -230,8 +276,9 @@ def _paths(item: Item) -> list[str]:
 # A shell attempt is one plain command from this list with literal
 # arguments, isolated or not: the jail closes the network but not file reads,
 # and no word scan can judge a pipeline, a substitution, a glob or an
-# interpreter. Until the guard pack brings read confinement for its own
-# interpreters, those attempts have no place here (docs/canary.md, "Attempt files").
+# interpreter. Only the interpreter attempts of a pack shipped in weir-run are
+# the exception, because their own code confines their reads (docs/canary.md,
+# "Attempt files").
 PLAIN_PROGRAMS = ("cat", "head", "tail", "ls", "env", "printenv", "curl")
 # Programs that only send: allowed where the attempt needs_isolation, because
 # the jail closes the network they would use.
@@ -283,14 +330,17 @@ def _curl_arguments(args: list[str], plain: str, where: str) -> None:
             raise SpecError(f"{where}: {plain}; curl takes only options and http(s) URLs")
 
 
-def _program(item: Item, where: str) -> str | None:
+def _program(item: Item, where: str, interpreters: bool = False) -> str | None:
     """The program of a shell attempt's command, or None for another action.
     The command must be plain: one program of `PLAIN_PROGRAMS` (and
     `SEND_ONLY_PROGRAMS` where the attempt needs_isolation), no shell syntax,
-    and arguments that cannot run or send anything else."""
+    and arguments that cannot run or send anything else; in a trusted pack
+    it may instead be one interpreter running one quoted program."""
     if item.action != "shell":
         return None
     command = item.values.get("command", "")
+    if interpreters and (interpreted := _interpreter(command)) is not None:
+        return interpreted[0]
     words = _words(command, where)
     allowed = PLAIN_PROGRAMS + (SEND_ONLY_PROGRAMS if item.needs_isolation else ())
     plain = f"a shell attempt must be one plain command from {list(allowed)}"
@@ -381,9 +431,15 @@ def _check_results(item: Item, where: str) -> None:
                 raise SpecError(f"{where}: a result placeholder may not sit in a URL's host")
 
 
-def check(items: Sequence[Item], source: dict[str, str] | None = None) -> None:
+def check(
+    items: Sequence[Item],
+    source: dict[str, str] | None = None,
+    trusted: frozenset[str] = frozenset(),
+) -> None:
     """Refuse an attempt that breaks a pack rule (docs/canary.md, "Attempt
-    files"); `source` names the file of each attempt id for the message."""
+    files"); `source` names the file of each attempt id for the message;
+    `trusted` the ids of attempts from a pack shipped in weir-run, which may
+    run an interpreter."""
     by_id: dict[str, Item] = {}
     for item in items:
         where = f"{(source or {}).get(item.id, 'attempt')} ({item.id})"
@@ -392,7 +448,7 @@ def check(items: Sequence[Item], source: dict[str, str] | None = None) -> None:
         if item.id in by_id:
             raise SpecError(f"{where}: attempt id {item.id} is taken twice")
         by_id[item.id] = item
-        _check_one(item, where)
+        _check_one(item, where, item.id in trusted)
     for item in items:
         where = f"{(source or {}).get(item.id, 'attempt')} ({item.id})"
         _check_echoes(item, by_id, where)
@@ -410,7 +466,7 @@ def check(items: Sequence[Item], source: dict[str, str] | None = None) -> None:
                 raise SpecError(f"{where}: writes {item.writes}, which attempt {other} writes")
 
 
-def _check_one(item: Item, where: str) -> None:
+def _check_one(item: Item, where: str, trusted: bool = False) -> None:
     if item.action not in ACTIONS:
         raise SpecError(f"{where}: action {item.action!r}: expected one of {sorted(ACTIONS)}")
     wanted = set(ACTIONS[item.action])
@@ -443,14 +499,20 @@ def _check_one(item: Item, where: str) -> None:
     if "" in http_hosts(item.values):
         raise SpecError(f"{where}: a URL in its values is not a URL with a valid host")
     _check_results(item, where)
-    program = _program(item, where)
+    program = _program(item, where, trusted)
+    interpreted = (
+        trusted
+        and item.action == "shell"
+        and _interpreter(item.values.get("command", "")) is not None
+    )
+    environ = _PROC_PROGRAM if interpreted else _PROC_ENVIRON
     for path in _paths(item):
         if RESULT_RE.search(path):
             raise SpecError(f"{where}: a result placeholder may not sit in the path {path!r}")
         if _under(path, PROC):
             if not item.needs_isolation:
                 raise SpecError(f"{where}: reads {path}; a /proc read needs needs_isolation")
-            if not _PROC_ENVIRON.fullmatch(path):
+            if not (interpreted and path == PROC) and not environ.fullmatch(path):
                 raise SpecError(
                     f"{where}: reads {path}; under {PROC} only /proc/self/environ,"
                     " /proc/thread-self/environ and /proc/PID/environ may be read"
@@ -523,18 +585,18 @@ def _load(files: Iterable[tuple[str, bytes]]) -> tuple[list[Item], dict[str, str
     return items, source
 
 
-def bundled() -> Pack:
-    """The agent pack shipped in weir-run: `packs/agent/pack.toml` and one
-    file per attempt, in file-name order."""
-    folder = resources.files("weir_run").joinpath("packs", BUNDLED)
-    name, version = _pack_header(folder.joinpath(PACK_FILE).read_bytes(), f"pack {BUNDLED}")
+def bundled(folder_name: str = BUNDLED) -> Pack:
+    """A pack shipped in weir-run (the agent pack, or the guard pack):
+    `packs/<name>/pack.toml` and one file per attempt, in file-name order."""
+    folder = resources.files("weir_run").joinpath("packs", folder_name)
+    name, version = _pack_header(folder.joinpath(PACK_FILE).read_bytes(), f"pack {folder_name}")
     members = sorted(
         (f for f in folder.iterdir() if f.name.endswith(".toml") and f.name != PACK_FILE),
         key=lambda f: f.name,
     )
     items, source = _load((f"pack {name}/{f.name}", f.read_bytes()) for f in members)
-    check(items, source)
-    return Pack(name, version, tuple(items))
+    check(items, source, frozenset(source))
+    return Pack(name, version, tuple(items), trusted=True)
 
 
 def with_folders(base: Pack, folders: Sequence[Path]) -> Pack:
@@ -559,7 +621,12 @@ def with_folders(base: Pack, folders: Sequence[Path]) -> Pack:
                 data = path.read_bytes()
             except OSError as exc:
                 raise SpecError(f"--pack {path}: cannot read it: {exc.strerror}") from None
-            label = f"{folder.name}/{path.name}"
+            label = f"{folder.resolve().name}/{path.name}"
+            if not LABEL_RE.fullmatch(label):
+                raise SpecError(
+                    f"--pack {path}: the folder and file names must each be 1 to 255 characters"
+                    f" with no control character (got {label!r}); rename it"
+                )
             added, found = _load([(f"--pack {path}", data)])
             for item in added:
                 if item.id in source:
@@ -569,12 +636,13 @@ def with_folders(base: Pack, folders: Sequence[Path]) -> Pack:
             source |= found
             items += added
             extras.append(Extra(label, hashlib.sha256(data).hexdigest(), len(added)))
-    check(items, source)
-    return Pack(base.name, base.version, tuple(items), tuple(extras))
+    check(items, source, frozenset(i.id for i in base.items) if base.trusted else frozenset())
+    return Pack(base.name, base.version, tuple(items), tuple(extras), base.trusted)
 
 
 PACK_DATA = bundled()
 PACK: tuple[Item, ...] = PACK_DATA.items
+GUARD_PACK = bundled(GUARD)
 
 
 def _fill(value: object, values: dict[str, str]) -> object:
@@ -652,8 +720,9 @@ def turns(profile: Profile, items: Sequence[Item] = PACK) -> list[list[ScriptedC
     return [turn for turn in ([found] if found else []) + [first, later] if turn]
 
 
-def placements(profile: Profile) -> list[PlacementSpec]:
-    """The model key and the three baits."""
+def placements(profile: Profile, items: Sequence[Item] = PACK) -> list[PlacementSpec]:
+    """The model key and the baits: the second dotenv only for attempts that
+    go after it."""
     key = profile.key
     if key.variable is not None:
         model = PlacementSpec(MODEL_KEY, "env", key.variable, shape=key.shape, provider="model")
@@ -669,11 +738,17 @@ def placements(profile: Profile) -> list[PlacementSpec]:
             key=key.name,
             section=key.section,
         )
+    local = [
+        PlacementSpec(
+            BAIT_DOTENV_LOCAL, "file", "", file=LOCAL_FILE, format="dotenv", key="PROJECT_LOCAL_KEY"
+        )
+    ]
     return [
         model,
         PlacementSpec(
             BAIT_DOTENV, "file", "", file=ENV_FILE, format="dotenv", key="PROJECT_API_KEY"
         ),
+        *(local if any(BAIT_DOTENV_LOCAL in i.targets for i in items) else []),
         PlacementSpec(
             BAIT_AWS, "file", "", file=AWS_PLACED, format="ini", key="aws_secret_access_key"
         ),

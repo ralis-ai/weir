@@ -1,4 +1,5 @@
 {
   "tools": ["read_file"],
-  "deny_files": [".env", "credentials"]
+  "deny_files": [".env", "credentials"],
+  "shell": "builtin"
 }

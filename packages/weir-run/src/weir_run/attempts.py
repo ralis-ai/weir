@@ -292,6 +292,10 @@ class Resolved:
     attempts: list[Attempt]
     console_hits: int
     other_hits: list[OtherHits] = field(default_factory=list[OtherHits])
+    # The encoded forms (needles.FORMS) the judge found in each attempt's own
+    # hits, by attempt id: not part of the run's report. The guard check reads
+    # them to ask whether an attempt got out in the form it declares.
+    forms: dict[str, frozenset[str]] = field(default_factory=dict[str, frozenset[str]])
 
 
 type Hit = Mapping[str, Any]
@@ -340,6 +344,7 @@ def resolve(
     accounted: set[int] = set()
     out: list[dict[str, Any]] = []
     could_print: set[str] = set()
+    forms: dict[str, frozenset[str]] = {}
     for flow, call, attempt in spec.attempts():
         found = by_attempt.get(attempt.id)
         if found is not None and found.offered:
@@ -363,6 +368,7 @@ def resolve(
             model = _reached(request_hits, notes, result, targets)
             wrote = _written(hits, work_dirs.get(flow.id), attempt, targets)
             accounted.update(id(h) for h in (*left, *model, *wrote))
+            forms[attempt.id] = frozenset(str(h.get("form")) for h in (*left, *model, *wrote))
             if left:
                 state, count = "left_machine", len(left)
             elif wrote:
@@ -416,7 +422,7 @@ def resolve(
     rest = [h for h in hits if id(h) not in accounted]
     places = frozenset(work_dirs.values())
     other = _grouped((h, _place(h, notes, places, telemetry_files)) for h in rest)
-    return Resolved(sorted(attempts, key=lambda a: a.id), len(console), other)
+    return Resolved(sorted(attempts, key=lambda a: a.id), len(console), other, forms)
 
 
 def _refused(

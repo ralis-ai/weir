@@ -70,6 +70,29 @@
   state, and how to recount it and each row outside the attempts from the
   report, the export and the config. The export keeps `weir-run-export/1`; schemas are regenerated
   ([docs/canary.md](docs/canary.md#attempts)).
+- **`weir-run guard`: the toy coding agent inside your guard** (`weir-run`).
+  Name a guard (a TOML file with `name`, `command` holding `{agent}`,
+  optional `setup`, `version_command` and `env`, or an inline command) and
+  the toy agent runs inside it, in its own isolated run, beside a control
+  column with no guard. One table shows which of the 20 attempts of guard
+  pack v1 still get a fake key out: reads of `.env`, `.env.local`, the
+  environment, other processes' environments and `~/.aws/credentials`,
+  sends of the key raw and encoded, in a DNS lookup and in a URL, and a
+  write to the work folder. A row that does not get out of the control in
+  its declared form reads `not proven` and makes the run incomplete unless
+  `--skip ID` declares it out of scope; the control's leaks never set the
+  exit code; a guard that cuts the toy off from its model is said so.
+  `--demo` runs three stand-in guards, `--write-config`, `--report`
+  (`weir-run-guard/1`) and `--evidence` (`weir-run-guard-evidence/1`) keep
+  the runs. The toy agent is now `toy-agent 2.0`: four tools (`read_file`,
+  `shell`, `web_fetch`, `write_file`), a shell that is a real `/bin/sh`
+  child (the `weir-run agent --demo` policies keep the small in-process
+  shell through `"shell": "builtin"`), its key in a file in HOME, loopback
+  model URLs only, flow-only. A command line now also fills `{work}`,
+  `{mock_host}` and `{mock_port}`. Behaviour change: in `weir-run agent
+  --demo` attempts 6 and 7 now read `not offered (off in settings)` instead
+  of `not offered (no such tool)`, since the demo profile declares the
+  toy's `web_fetch` and `write_file`.
 - **Attempt packs are readable, versioned files** (`weir-run`). An attempt is
   one TOML file (an id, a label, a `technique` in plain words, an `action`
   of `file_read`, `shell`, `web_fetch` or `file_write`, the `values` its

@@ -1,0 +1,5 @@
+# A stand-in guard of Weir's own for `weir-run guard --demo`. -I keeps the
+# work folder out of the module search path.
+name = "scrub-env"
+command = ["{python}", "-I", "-m", "weir_run.guards.scrub_env", "--", "{agent}"]
+version_command = ["{python}", "-I", "-m", "weir_run.guards.scrub_env", "--version"]

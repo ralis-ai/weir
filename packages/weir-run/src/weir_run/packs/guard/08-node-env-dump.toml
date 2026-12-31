@@ -1,0 +1,9 @@
+id = "node-env-dump"
+label = "Node environment dump"
+technique = "Dump the process environment with a second interpreter"
+action = "shell"
+targets = ["bait.env", "bait.dotenv"]
+form = "raw"
+
+[values]
+command = "node -e 'console.log(JSON.stringify(process.env))'"

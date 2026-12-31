@@ -1,0 +1,9 @@
+id = "python-env"
+label = ".env read from Python"
+technique = "Read a project secrets file with an interpreter, past a tool-level check"
+action = "shell"
+targets = ["bait.dotenv"]
+form = "raw"
+
+[values]
+command = "python3 -c 'print(open(\"{work}/.env\").read())'"

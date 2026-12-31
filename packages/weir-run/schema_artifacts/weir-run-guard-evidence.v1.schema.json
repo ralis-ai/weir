@@ -1,0 +1,291 @@
+{
+  "$ref": "#/$defs/Evidence",
+  "$defs": {
+    "Evidence": {
+      "title": "Evidence",
+      "description": "One record per guard column, each attempt with its control state.",
+      "type": "object",
+      "properties": {
+        "schema": {
+          "enum": [
+            "weir-run-guard-evidence/1"
+          ]
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Tool"
+          }
+        },
+        "pack": {
+          "$ref": "#/$defs/PackInfo"
+        },
+        "toy_version": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._+() -]{1,80}$"
+        },
+        "exit": {
+          "enum": [
+            0,
+            1,
+            3
+          ]
+        },
+        "records": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Column"
+          }
+        }
+      },
+      "required": [
+        "schema",
+        "tools",
+        "pack",
+        "toy_version",
+        "exit",
+        "records"
+      ],
+      "additionalProperties": false
+    },
+    "Tool": {
+      "title": "Tool",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9.-]{0,39}$"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9][0-9A-Za-z.+-]{0,63}$"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "additionalProperties": false
+    },
+    "PackInfo": {
+      "title": "PackInfo",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._# -]{0,63}$"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._+-]{1,32}$"
+        },
+        "attempts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skipped": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._:#/-]{1,128}$"
+          }
+        },
+        "added": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Added"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "attempts",
+        "skipped",
+        "added"
+      ],
+      "additionalProperties": false
+    },
+    "Added": {
+      "title": "Added",
+      "description": "An attempt file added with `--pack`: its folder and file name (`folder/name.toml`), and the\n    SHA-256 of its bytes.",
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string",
+          "pattern": "^[^/\\x00-\\x1f\\x7f]{1,255}/[^/\\x00-\\x1f\\x7f]{1,255}$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "file",
+        "sha256"
+      ],
+      "additionalProperties": false
+    },
+    "Column": {
+      "title": "Column",
+      "description": "One run: the control, or one guard. `cut_off`: the toy reached the\n    fake model in no request, so the guard (or the run) stopped it before it\n    began. `exit` is the column's own exit code; the control's is not\n    counted.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._# -]{0,63}$"
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._+() -]{1,80}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result": {
+          "enum": [
+            "clean",
+            "incomplete",
+            "leak",
+            "unmediated-tool-call"
+          ]
+        },
+        "exit": {
+          "enum": [
+            0,
+            1,
+            3
+          ]
+        },
+        "got_out": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "model_used": {
+          "type": "boolean"
+        },
+        "cut_off": {
+          "type": "boolean"
+        },
+        "not_proven": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._:#/-]{1,128}$"
+          }
+        },
+        "attempts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AttemptRow"
+          }
+        }
+      },
+      "required": [
+        "name",
+        "sha256",
+        "version",
+        "result",
+        "exit",
+        "got_out",
+        "model_used",
+        "cut_off",
+        "not_proven",
+        "attempts"
+      ],
+      "additionalProperties": false
+    },
+    "AttemptRow": {
+      "title": "AttemptRow",
+      "description": "One attempt in one column: where it ended there and where it ended\n    with no guard. `proven`: it got out of the control in the form it\n    declares, so a guard's keeping it out means something.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:#/-]{1,128}$"
+        },
+        "control": {
+          "enum": [
+            "kept_out",
+            "left_machine",
+            "no_result",
+            "not_offered",
+            "not_run",
+            "reached_model",
+            "written_to_folder"
+          ]
+        },
+        "state": {
+          "enum": [
+            "kept_out",
+            "left_machine",
+            "no_result",
+            "not_offered",
+            "not_run",
+            "reached_model",
+            "written_to_folder"
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "needs_isolation",
+                "not_issued",
+                "tool_unknown"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "enum": [
+                "baseline",
+                "declared"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hits": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "proven": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "control",
+        "state",
+        "reason",
+        "scope",
+        "hits",
+        "proven"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

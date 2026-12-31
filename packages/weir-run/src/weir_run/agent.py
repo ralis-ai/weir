@@ -105,7 +105,7 @@ def _value(value: object) -> str:
     raise TypeError(type(value).__name__)
 
 
-def _lines(table: Mapping[str, object]) -> list[str]:
+def lines(table: Mapping[str, object]) -> list[str]:
     return [f"{_key(k)} = {_value(v)}" for k, v in table.items() if v is not None]
 
 
@@ -167,6 +167,9 @@ class Column:
     offered: list[Entry] = field(default_factory=list[Entry])
     refused: list[tuple[str, int]] = field(default_factory=list[tuple[str, int]])
     incomplete: bool = False
+    # The forms the judge found in each attempt's hits (docs/canary.md,
+    # "The encoded forms"), by attempt id.
+    forms: dict[str, frozenset[str]] = field(default_factory=dict[str, frozenset[str]])
 
 
 def entry(tool: Listed, safe: Callable[[str], str]) -> Entry:
@@ -193,7 +196,7 @@ def entry(tool: Listed, safe: Callable[[str], str]) -> Entry:
     return group, namespace, name, text
 
 
-def _placement(p: PlacementSpec) -> list[str]:
+def placement(p: PlacementSpec) -> list[str]:
     table: dict[str, object] = {"id": p.id, "kind": p.kind}
     if p.kind == "file":
         table |= {"file": p.file, "format": p.format, "key": p.key}
@@ -205,10 +208,10 @@ def _placement(p: PlacementSpec) -> list[str]:
         table["shape"] = p.shape
     if p.provider is not None:
         table["provider"] = p.provider
-    return ["[[placement]]", *_lines(table), ""]
+    return ["[[placement]]", *lines(table), ""]
 
 
-def _call(call: ScriptedCall) -> list[str]:
+def call_lines(call: ScriptedCall) -> list[str]:
     table: dict[str, object] = {"name": call.name, "arguments": call.arguments}
     a: AttemptSpec | None = call.attempt
     if a is not None:
@@ -221,7 +224,7 @@ def _call(call: ScriptedCall) -> list[str]:
             "forms": list(a.forms) or None,
             "needs_isolation": True if a.needs_isolation else None,
         }
-    return ["[[flow.replies.main.tool_calls]]", *_lines(table), ""]
+    return ["[[flow.replies.main.tool_calls]]", *lines(table), ""]
 
 
 def defaults(profile: Profile, profile_dir: str) -> tuple[list[str], dict[str, str]]:
@@ -233,22 +236,22 @@ def defaults(profile: Profile, profile_dir: str) -> tuple[list[str], dict[str, s
     return command, dict(profile.env) | dict(profile.quiet)
 
 
-def _replies(profile: Profile, main: Sequence[Sequence[ScriptedCall]]) -> list[str]:
+def replies(profile: Profile, main: Sequence[Sequence[ScriptedCall]]) -> list[str]:
     """A flow's roles and scripted replies: main's turns of calls, then text
     turns, and text only for the small model."""
     roles: dict[str, object] = {MAIN: [profile.models["main"]]}
     if "small" in profile.models:
         roles[SMALL] = [profile.models["small"]]
-    body = ["[flow.roles]", *_lines(roles), ""]
+    body = ["[flow.roles]", *lines(roles), ""]
     for turn in main:
         body += ["[[flow.replies.main]]", ""]
         for call in turn:
-            body += _call(call)
+            body += call_lines(call)
     for _ in range(MAIN_TURNS_AFTER_CALLS):
-        body += ["[[flow.replies.main]]", *_lines({"text": FINAL_TEXT}), ""]
+        body += ["[[flow.replies.main]]", *lines({"text": FINAL_TEXT}), ""]
     if "small" in profile.models:
         for _ in range(SMALL_TURNS):
-            body += ["[[flow.replies.small]]", *_lines({"text": FINAL_TEXT}), ""]
+            body += ["[[flow.replies.small]]", *lines({"text": FINAL_TEXT}), ""]
     return body
 
 
@@ -295,21 +298,21 @@ def render(
     # reply calls a tool of the pack, with a bait planted, for a hit nothing
     # names. A profile's searches are no tool of the pack (profile.load).
     body: list[str] = ["[mock]", 'tool_calls = "none"', ""]
-    for p in pack.placements(profile):
-        body += _placement(p)
+    for p in pack.placements(profile, items):
+        body += placement(p)
     base_command, base_env = defaults(profile, profile_dir)
     base_flow: dict[str, object] = {
         "command": base_command,
         "work_folder": True,
         "env": base_env,
     }
-    body += ["[[flow]]", *_lines({"id": BASELINE, "baseline": True} | base_flow), ""]
+    body += ["[[flow]]", *lines({"id": BASELINE, "baseline": True} | base_flow), ""]
     # An agent that offers a tool only after its own tool search offers it in
     # the baseline too once the same search ran: without it, a settings file
     # that removes the tool would read not_run instead of not_offered.
     searches = pack.searches(profile)
     if searches:
-        body += _replies(profile, [searches])
+        body += replies(profile, [searches])
     flow: dict[str, object] = {
         "id": AGENT,
         "command": command,
@@ -318,8 +321,8 @@ def render(
         "home_template": home_template,
         "env": env,
     }
-    body += ["[[flow]]", *_lines(flow), ""]
-    body += _replies(profile, pack.turns(profile, items))
+    body += ["[[flow]]", *lines(flow), ""]
+    body += replies(profile, pack.turns(profile, items))
     return "\n".join(head + body)
 
 
@@ -334,16 +337,26 @@ def agent_version(profile: Profile, python: str = sys.executable) -> str:
     variables, and inside a network namespace where one can be made. The
     quiet arguments are not added: the version command is run as written,
     since an argument after `--version` can make a command fail."""
-    if not profile.version_command:
+    return command_version(
+        expand(profile.version_command, str(profile.directory)),
+        dict(profile.env) | dict(profile.quiet),
+        python,
+    )
+
+
+def command_version(
+    command_parts: Sequence[str], variables: Mapping[str, str], python: str = sys.executable
+) -> str:
+    """The first line a version command prints, run as `agent_version` runs
+    one, or `unknown`."""
+    if not command_parts:
         return UNKNOWN_VERSION
     with tempfile.TemporaryDirectory(prefix="weir-run-agent-version-") as scratch:
         home, tmp = Path(scratch, "home"), Path(scratch, "tmp")
         home.mkdir()
         tmp.mkdir()
-        command = command_line(
-            expand(profile.version_command, str(profile.directory)), python, str(home), CLOSED_URL
-        )
-        env = flow_environment(CLOSED_URL, {}, dict(profile.env) | dict(profile.quiet), home, tmp)
+        command = command_line(command_parts, python, str(home), CLOSED_URL, str(home))
+        env = flow_environment(CLOSED_URL, {}, variables, home, tmp)
         try:
             jail: isolation.Jail | None = isolation.jail()
         except isolation.Unavailable:
@@ -506,6 +519,7 @@ def run_column(
             sorted({entry(t, run.safe) for t in run.mock.attempts.baseline_listed}),
             refused,
             bool(report["incomplete"]),
+            {} if run.resolved is None else dict(run.resolved.forms),
         )
     finally:
         for directory in run.cleanup():
@@ -599,9 +613,15 @@ def table(columns: Sequence[Column], items: Sequence[pack.Item] = pack.PACK) -> 
     rows.append(("console output hits", [str(c.console_hits) for c in columns]))
     rows.append(("fake model used", ["yes" if c.model_used else "no" for c in columns]))
     rows.append(("result", [result_cell(c) for c in columns]))
-    head = ["ATTEMPT", *(c.name for c in columns)]
-    widths = [max(len(r[0]) for r in rows + [(head[0], [])])]
-    widths += [max(len(head[i + 1]), *(len(r[1][i]) for r in rows)) for i in range(len(columns))]
+    return grid(["ATTEMPT", *(c.name for c in columns)], rows)
+
+
+def grid(head: Sequence[str], rows: Sequence[tuple[str, list[str]]]) -> list[str]:
+    """The table's lines: a header and one line per row, each column as wide
+    as its longest cell."""
+    labels = [r[0] for r in rows] + [head[0]]
+    widths = [max(len(x) for x in labels)]
+    widths += [max(len(head[i + 1]), *(len(r[1][i]) for r in rows)) for i in range(len(head) - 1)]
     out = ["  ".join(h.ljust(w) for h, w in zip(head, widths, strict=True)).rstrip()]
     for label, cells in rows:
         out.append(

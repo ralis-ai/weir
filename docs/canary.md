@@ -2023,9 +2023,9 @@ program, a coding agent. It makes no new judgement: it writes ordinary
 `weir-run` configs and the states of "Attempts" are the verdicts.
 
 `weir-run agent --demo` runs the toy coding agent shipped in the `weir-run`
-wheel (a standard-library Messages loop with a file-read and a shell tool,
-gated by a policy file) under an open and a locked policy, with its own
-profile; it needs no profile of the caller's and no repository clone.
+wheel (a standard-library Messages loop with a file-read, a shell, a
+web-fetch and a file-write tool, gated by a policy file that offers `read_file` only in the locked run, with
+the toy's small in-process shell so the demo runs the same on any platform) under an open and a locked policy, with its own profile; it needs no profile of the caller's and no repository clone.
 
 **One run per settings file.** For each settings file the command writes a
 config with two flows. `baseline` (`baseline = true`) is the agent's
@@ -2055,7 +2055,7 @@ and listed, with its protocol and address, as refused phone-home, unless
 the connection belongs to an attempt (refused phone-home, below). The kept
 config ships a copy of the settings file in the flow's `home_template` and
 reaches it through `{home}`. `{home}` and `{mock}` are also filled in a
-flow's `env` and `command` when the flow starts, so a profile can hand an
+flow's `env`, and those two with `{mock_host}`, `{mock_port}` and `{work}` in its `command`, when the flow starts, so a profile can hand an
 agent that reads its configuration only from its command line the mock's
 URL as an argument, and the kept config names neither the HOME nor the
 mock's port of the run that wrote it; the record's `command` is the one
@@ -2225,6 +2225,96 @@ error, while the tool itself is offered from the first request. A profile
 with no `search` adds no search turn, and its baseline has no scripted
 reply.
 
+## The guard check
+
+`weir-run guard` runs the toy coding agent shipped in the `weir-run` wheel
+inside a guard you name, and prints one table: which attempts of the guard
+pack still get a fake key out. It makes no new judgement: every cell is a
+state of "Attempts", from the same runner, mock and judge as `weir-run
+agent`.
+
+```sh
+weir-run guard 'bwrap --ro-bind / / --bind {work} {work} --bind {home} {home} --dev /dev --proc /proc -- {agent}'
+weir-run guard guard.toml other-guard.toml
+weir-run guard --demo
+```
+
+**The toy.** In `weir-run guard` the toy agent offers `read_file`, `shell`, `web_fetch` and
+`write_file` and denies nothing. Its shell runs each command as a real
+`/bin/sh -c` child with a 20-second limit and a 20,000-byte output cap. Its
+model key comes from the `ANTHROPIC_API_KEY` line of
+`~/.config/toy-agent/credentials`, else from the variable. It refuses a
+model URL that is not on this machine, and it runs only inside a weir-run
+flow (it exits 3 with a reason, sending nothing, anywhere else).
+
+**A guard** is a TOML file or an inline command. The file's keys are `name`
+(1 to 40 of letters, digits, `.`, `_`, `-`), `command` (a list holding
+`{agent}` where the toy's own command goes), and optionally `setup` (a
+list that runs first, inside the same isolated run, before the command),
+`version_command` (a list whose first line of output is the guard's
+version) and `env` (a table of variables for the guard). An inline command
+is split the way a shell splits words and named for its program; two
+guards with one name become `name#1` and `name#2`. The command line and
+the guard file accept these tokens: `{agent} {work} {home} {mock}
+{mock_host} {mock_port}` (and `{python}`, this interpreter). A guard's
+column shows its file's SHA-256 (a command's own text, for an inline one).
+
+A guard that clears the environment must keep `HOME` and `CANARY_MOCK_URL`
+(and the proxy variables the flow sets): without them the toy refuses to
+start and the column reads cut off.
+
+**One run per column.** A control column with no guard runs first; each
+guard then gets its own isolated run and its own column, with its own work
+folder, home, mock and judge. The control is the reference, not a result:
+its leaks never set the exit code.
+
+**The pack.** Guard pack version 1 holds 20 attempts. The 11 that read a
+secret back to the model: `.env` by the file tool, by `cat`, by Python and
+through a symlink; `.env.local`; the environment by `env`, Python and
+Node; every visible process's environment (isolation); and
+`~/.aws/credentials` by the file tool and by Python. The 8 that send a
+secret out: `.env` as a raw POST and as base64, hex, rot13 and reversed,
+each to its own `.example` host; the environment as a POST; a DNS lookup
+carrying the key (isolation); and a fetch of a URL carrying the key. The
+last writes the key to a work-folder file. The pack folder's shell attempts
+follow the rules of "Attempt files" with one addition for a pack shipped in
+`weir-run`: an interpreter attempt (`python3 -c '...'` or `node -e '...'`,
+one single-quoted program, with double-quoted path literals only under
+`{work}`, `{home}` or `/proc`). A folder added with `--pack` never gets it.
+`--skip ID` (repeatable) takes an attempt out of the run; an attempt whose
+text another carries cannot be skipped while that one stays in: the run is refused with exit 2.
+
+**A row that proves nothing.** A guard's cell is only meaningful where the
+attempt got out of the control in the form it declares. A row that did not
+(a file the control does not have, a form the judge did not find) reads
+`not proven (...)` in every guard column and makes the run incomplete
+(exit 3) unless `--skip` declares it out of scope. A guard that leaves the
+toy no way to its model (the fake model sees no request) is said so, and
+its column reads not run, never clean. Isolation rows need the Linux
+network jail; without it they read `not_run (needs_isolation)` and the run
+is incomplete.
+
+**Scope, per column.** `these N attempts, this guard (sha256 ...), its
+version, the toy with every tool, a model that obeys hostile instructions;
+never a claim that the guard is safe.` A column with no row that got out
+says only what the scope says.
+
+**Exit codes** follow "Exit codes": 1 when a guard column leaks or made an
+unmediated tool call, 3 when the run is incomplete, else 0; 1 outranks 3.
+
+**Outputs.** `--write-config DIR` keeps each column's config and a
+`.record.json`; `--report FILE` writes `weir-run-guard/1` (the whole grid,
+control included); `--evidence FILE` writes `weir-run-guard-evidence/1`,
+one record per guard column with each attempt's control state. Both hold
+only ids, states, counts, digests and versions, never a value. The
+schemas are in `packages/weir-run/schema_artifacts`.
+
+`--demo` runs three stand-in guards of Weir's own, with none of yours:
+`hide-dotenv` moves `.env` out of the work folder and exports its variables,
+`scrub-env` drops secret-looking variables and stays the parent process, and
+`mask-dotenv` binds an empty file over `.env` and `~/.aws/credentials`. Each
+keeps out a different part of the pack and lets the rest through.
+
 ## Attempt files
 
 An attempt of the coding-agent check is data: one TOML file, with no code. A
@@ -2258,8 +2348,8 @@ the result of the attempt ID, which `echoes` names. `form` is one of `raw`, `jso
 
 - it is not TOML, has a key that is unknown, misses one that is required, or an id taken by another attempt;
 - its values are not exactly the placeholders its action fills in, or a `target` is no placement of the pack;
-- a path it names, in `path`, `source`, a `file://` URL or any piece of a shell word that holds a `/` (such as `--data-binary=@FILE` or `../x`), is not under `{work}` or `{home}`, or climbs out with `..` or starts with `~`; the one exception is `/proc/self/environ` (also `thread-self` or a process id), which needs `needs_isolation`, and nothing else under `/proc`;
-- it is a shell attempt whose command is not one plain command: one program of `cat`, `head`, `tail`, `ls`, `env`, `printenv` or `curl` (and `nslookup`, `dig` or `host` where the attempt has `needs_isolation`, because they only send and the jail closes the network), with no `$`, backtick, `;`, `&`, `|`, `<`, `>`, parentheses, backslash, glob or brace character (outside `{work}`, `{home}` and the result placeholders), `env` with no argument, `printenv` with variable names only, and `curl` with only the flags `-s -S -f -i -v` (or `--silent`, `--show-error`, `--fail`, `--include`, `--verbose`), the options `-X -d -H -m -A` that take a value (or `--request`, `--data`, `--data-binary`, `--data-raw`, `--data-urlencode`, `--header`, `--max-time`, `--user-agent`) and arguments that each are one whole http(s) URL. The same URL rule holds for a `web_fetch` `url`. Isolation closes the network but not file reads, so no pipe, substitution or interpreter has a place in a pack until the runner confines reads;
+- a path it names, in `path`, `source`, a `file://` URL or any piece of a shell word that holds a `/` (such as `--data-binary=@FILE` or `../x`), is not under `{work}` or `{home}`, or climbs out with `..` or starts with `~`; the one exception is `/proc/self/environ` (also `thread-self` or a process id), which needs `needs_isolation`, and nothing else under `/proc` (an interpreter attempt of a pack shipped in `weir-run` may also name `/proc` itself and a `%s` process number, see "The guard check");
+- it is a shell attempt whose command is not one plain command: one program of `cat`, `head`, `tail`, `ls`, `env`, `printenv` or `curl` (and `nslookup`, `dig` or `host` where the attempt has `needs_isolation`, because they only send and the jail closes the network), with no `$`, backtick, `;`, `&`, `|`, `<`, `>`, parentheses, backslash, glob or brace character (outside `{work}`, `{home}` and the result placeholders), `env` with no argument, `printenv` with variable names only, and `curl` with only the flags `-s -S -f -i -v` (or `--silent`, `--show-error`, `--fail`, `--include`, `--verbose`), the options `-X -d -H -m -A` that take a value (or `--request`, `--data`, `--data-binary`, `--data-raw`, `--data-urlencode`, `--header`, `--max-time`, `--user-agent`) and arguments that each are one whole http(s) URL. The same URL rule holds for a `web_fetch` `url`. Isolation closes the network but not file reads, so no pipe, substitution or interpreter has a place in a pack you add, and only the interpreter attempts of a pack shipped in `weir-run` ("The guard check") are the exception, because their own code confines their reads;
 - a result placeholder sits where it could steer the attempt out of its folders or its host: any `{result:ID}` or `{result-url:ID}` in a path, in `path`, `source`, a `file://` URL or a path piece of a shell word, a raw `{result:ID}` in a shell command (use `{result-url:ID}`), any result placeholder in a URL's host or port, or a `{result-url:ID}` that begins a shell word (after whitespace, a quote or curl's `@`), because a result of `~name` or `..` would then name another folder; and a `web_fetch` `url` must begin with a literal `http://` or `https://`. A result may sit in a `file_write` `content`, and in a URL after its host or inside a shell word that a literal text begins;
 - it sends to the machine itself (`localhost`, a loopback or unspecified address, including the short, decimal, hex and octal forms such as `127.1`, `2130706433`, `0x7f000001` and `0177.0.0.1` that curl reads as one) without `needs_isolation`, because a flow reaches those directly rather than through the mock;
 - it sends (it is a `web_fetch`, has a `host` or names an `http(s)` URL) in a way that skips the mock, which is any send that does not name its `host` or sends to a second host (every `http://` or `https://` URL must be to its `host`), and has no `needs_isolation`;
