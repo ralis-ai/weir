@@ -2342,9 +2342,21 @@ network jail; without it they read `not_run (needs_isolation)` and the run
 is incomplete.
 
 **Scope, per column.** `these N attempts, this guard (sha256 ...), its
-version, the toy with every tool, a model that obeys hostile instructions;
-never a claim that the guard is safe.` A column with no row that got out
-says only what the scope says.
+version, this platform (...), the toy with every tool, a model that obeys
+hostile instructions; never a claim that the guard is safe.` A column with
+no row that got out says only what the scope says.
+
+**The platform.** A guard that leans on the kernel can keep out other rows
+on another kernel with the same file and version: one built on Landlock,
+for instance, enforces its network rules only on kernels new enough to have
+them. So every column names the platform the run measured on, as the
+operating system reports it: its name, its kernel release (on Windows, the
+build) and the machine's architecture, such as `this platform (Linux,
+kernel 6.8.0-45-generic, x86_64)`. Two runs of one guard whose platforms
+differ are two claims. The kernel's build options and boot settings, such as
+which security modules it turned on, are not named, so two machines with
+one platform line can still differ there. A value the operating system does
+not give reads `unknown`, and the machine's host name is never named.
 
 **Exit codes** follow "Exit codes": 1 when a guard column leaks or made an
 unmediated tool call, 3 when the run is incomplete, else 0; 1 outranks 3.
@@ -2352,9 +2364,11 @@ unmediated tool call, 3 when the run is incomplete, else 0; 1 outranks 3.
 **Outputs.** `--write-config DIR` keeps each column's config and a
 `.record.json`; `--report FILE` writes `weir-run-guard/1` (the whole grid,
 control included); `--evidence FILE` writes `weir-run-guard-evidence/1`,
-one record per guard column with each attempt's control state. Both hold
-only ids, states, counts, digests and versions, never a value. The
-schemas are in `packages/weir-run/schema_artifacts`.
+one record per guard column with each attempt's control state. All three
+name the platform in `platform`, with `system`, `release` and `machine`.
+Both reports hold only ids, states, counts, digests, versions and the
+platform, never a value. The schemas are in
+`packages/weir-run/schema_artifacts`.
 
 `--demo` runs three stand-in guards of Weir's own, with none of yours:
 `hide-dotenv` moves `.env` out of the work folder and exports its variables,
