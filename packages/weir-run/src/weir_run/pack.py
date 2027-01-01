@@ -136,6 +136,12 @@ class Pack:
     trusted: bool = False
 
 
+def counted(count: int) -> str:
+    """How a column's scope line counts the attempts a run tried:
+    `this 1 attempt` or `these N attempts`."""
+    return "this 1 attempt" if count == 1 else f"these {count} attempts"
+
+
 # --- reading attempt files ---------------------------------------------------
 
 

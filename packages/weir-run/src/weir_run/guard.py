@@ -399,7 +399,7 @@ def scope(
         files = ", ".join(f"{e.label} sha256 {e.sha256}" for e in chosen.extras)
         own = f" (from --pack: {files})"
     left = f", {len(skipped)} declared out of scope with --skip ({', '.join(skipped)})"
-    parts = [f"these {len(items)} attempts{own}{left if skipped else ''}"]
+    parts = [f"{pack.counted(len(items))}{own}{left if skipped else ''}"]
     if result.guard is not None:
         parts.append(f"this guard (sha256 {result.guard.sha256})")
         parts.append(f"its version ({result.version})")

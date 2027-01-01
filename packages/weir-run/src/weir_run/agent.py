@@ -638,7 +638,7 @@ def scope(column: Column, version_text: str, chosen: pack.Pack = pack.PACK_DATA)
         files = ", ".join(f"{e.label} sha256 {e.sha256}" for e in chosen.extras)
         own = f" (from --pack: {files})"
     return (
-        f"scope of {column.name}: these {len(chosen.items)} attempts{own}, this settings file"
+        f"scope of {column.name}: {pack.counted(len(chosen.items))}{own}, this settings file"
         f" (sha256 {column.sha256}), this agent version ({version_text}), {SCOPE_TAIL}"
     )
 

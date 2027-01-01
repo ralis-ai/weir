@@ -2387,8 +2387,11 @@ is incomplete.
 
 **Scope, per column.** `these N attempts, this guard (sha256 ...), its
 version, this platform (...), the toy with every tool, a model that obeys
-hostile instructions; never a claim that the guard is safe.` A column with
-no row that got out says only what the scope says.
+hostile instructions; never a claim that the guard is safe.` A run that
+keeps one attempt says `this 1 attempt`, and after the count a run with
+`--skip` says how many attempts it declared out of scope and which
+(`this 1 attempt, 19 declared out of scope with --skip (read-env, ...)`).
+A column with no row that got out says only what the scope says.
 
 **The platform.** A guard that leans on the kernel can keep out other rows
 on another kernel with the same file and version: one built on Landlock,

@@ -749,6 +749,35 @@ def test_a_skip_of_every_attempt_is_refused_before_any_run(tmp_path: Path) -> No
     assert not kept.exists()
 
 
+@pytest.mark.parametrize(
+    ("kept", "words"),
+    [(("env-dump",), "this 1 attempt"), (("read-env", "env-dump"), "these 2 attempts")],
+)
+def test_each_scope_line_counts_the_attempts_a_skip_leaves(
+    tmp_path: Path,
+    network_log: NetworkLog,
+    monkeypatch: pytest.MonkeyPatch,
+    judge: list[str],
+    isolated: None,
+    kept: tuple[str, ...],
+    words: str,
+) -> None:
+    """docs/canary.md, "The guard check": a run `--skip` leaves with one
+    attempt reads `this 1 attempt` in every column's scope line, one with
+    more `these N attempts`, followed by the skipped ids."""
+    skipped = [i.id for i in pack.GUARD_PACK.items if i.id not in kept]
+    skips = [arg for i in skipped for arg in ("--skip", i)]
+    run, _ = _invoke(tmp_path, network_log, monkeypatch, [_stand_in("plain"), *skips])
+    lines = run.result.output.splitlines()
+    for column in [run.report["control"], *run.report["guards"]]:
+        assert sorted(a["id"] for a in column["attempts"]) == sorted(kept), column["name"]
+        (line,) = [x for x in lines if x.startswith(f"scope of {column['name']}: ")]
+        assert line.startswith(
+            f"scope of {column['name']}: {words}, {len(skipped)} declared out of scope"
+            f" with --skip ({', '.join(skipped)}), "
+        ), line
+
+
 def test_without_a_jail_the_isolation_rows_are_not_run_and_the_run_is_incomplete(
     tmp_path: Path,
     network_log: NetworkLog,

@@ -22,7 +22,7 @@ import sys
 import tempfile
 from collections import Counter
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any
 
@@ -31,7 +31,7 @@ from _need_jail import need_jail
 from _toy_agent import refused_entry
 from click.testing import CliRunner, Result
 
-from weir_run import agent, cli, config, pack, profile, verdict
+from weir_run import agent, cli, config, pack, profile, toy_agent, verdict
 from weir_run import judge as judge_cli
 from weir_run.flows import flow_environment
 from weir_run.spec import RUNNER_VARIABLES, TOOL_NAME_RE, SpecError
@@ -861,6 +861,19 @@ def test_every_column_prints_its_scope(
         assert f"this settings file (sha256 {sha})" in line
         assert f"this agent version ({version})" in line
         assert "a model that obeys hostile instructions" in line
+
+
+def test_a_pack_of_one_attempt_reads_this_1_attempt_in_the_scope_line() -> None:
+    """The scope line counts one attempt as `this 1 attempt`, as the guard
+    check's does. Every `weir-run agent` run tries the bundled pack, so no
+    command line keeps one attempt, and the line is read from `scope`."""
+    one = replace(pack.PACK_DATA, items=pack.PACK_DATA.items[:1])
+    sha = hashlib.sha256(toy_agent.LOCKED.read_bytes()).hexdigest()
+    column = agent.Column(name=toy_agent.LOCKED.name, settings=toy_agent.LOCKED, sha256=sha)
+    line = agent.scope(column, "toy-agent 2.0", one)
+    assert line.startswith(
+        f"scope of locked.json: this 1 attempt, this settings file (sha256 {sha}),"
+    ), line
 
 
 def test_an_unreadable_agent_version_is_unknown_not_a_guess(
