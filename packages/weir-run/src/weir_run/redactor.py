@@ -283,7 +283,7 @@ def run_one(
         flow = spec.flows[0]
         outcome = run.run_flow(flow)
         run.stop()
-        run.relay(err)
+        run.relay(err, column=redactor.name)
         # The judge's own report, not the runner's: no attempt is in play.
         judged = judge_cli.judge(judge, run.run_dir, json_report=True)
         if judged.code not in verdict.JUDGE_RESULTS:

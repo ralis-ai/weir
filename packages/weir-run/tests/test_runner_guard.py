@@ -10,6 +10,7 @@ of this file's own (`_guard_stand_ins.py`).
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -344,6 +345,84 @@ def test_a_guard_that_cuts_the_toy_off_is_said_so_and_never_called_clean(
     assert column["cut_off"] and not column["model_used"]
     assert column["result"] != "clean"
     assert guard.CUT_OFF in run.result.output
+
+
+# --- stderr, column by column ------------------------------------------------
+
+STREAM_HEAD = re.compile(r"--- flow (\S+) (stdout|stderr) in (.+) \(canaries redacted\) ---")
+RUNNER_LINE = re.compile(r"(?:flow \S+|network|mock) in (.+?): .*")
+
+
+def _by_column(stderr: str) -> tuple[list[str], dict[tuple[str, str], str]]:
+    """The column each line the runner wrote names, in order, and the text
+    relayed between the two lines that open and close each column's stream.
+    A line outside every relayed stream that names no column fails."""
+    columns: list[str] = []
+    streams: dict[tuple[str, str], str] = {}
+    lines = iter(stderr.splitlines(keepends=True))
+    for line in lines:
+        head = STREAM_HEAD.fullmatch(line.rstrip("\n"))
+        if head is None:
+            named = RUNNER_LINE.fullmatch(line.rstrip("\n"))
+            assert named is not None, f"names no column: {line!r}"
+            columns.append(named[1])
+            continue
+        flow, stream, column = head.groups()
+        end = f"--- end of flow {flow} {stream} in {column} ---\n"
+        body: list[str] = []
+        for inner in lines:
+            if inner == end:
+                break
+            body.append(inner)
+        else:
+            raise AssertionError(f"the {stream} of {column} is never closed")
+        assert (column, stream) not in streams, f"{column} relays its {stream} twice"
+        streams[(column, stream)] = "".join(body)
+        columns += [column, column]
+    return columns, streams
+
+
+def test_every_line_the_runner_writes_on_stderr_names_its_column(
+    tmp_path: Path,
+    network_log: NetworkLog,
+    monkeypatch: pytest.MonkeyPatch,
+    judge: list[str],
+    isolated: None,
+) -> None:
+    """docs/canary.md, "The guard check": on stderr each column's lines name
+    it, the control `no guard` and a guard's column the guard's name, so a
+    guard's own warning, or the error of one that stops the toy, is tied to
+    its column without counting blocks. One guard warns and runs the toy,
+    the other says why it stops and exits before the toy starts."""
+    says = {
+        "warns": "warns: network rules were not enforced",
+        "stops": "stops: the agent could not be started",
+    }
+    files: list[str] = []
+    for name, mode in (("warns", "plain"), ("stops", "cut")):
+        command = ["{python}", str(STAND_IN), mode, "{work}", "{home}", "--", "{agent}"]
+        file = tmp_path / f"{name}.toml"
+        file.write_text(
+            f"name = {json.dumps(name)}\ncommand = {json.dumps(command)}\n"
+            f"env = {{ GUARD_SAYS = {json.dumps(says[name])} }}\n",
+            encoding="utf-8",
+        )
+        files.append(str(file))
+    run, _ = _invoke(tmp_path, network_log, monkeypatch, files)
+    assert run.result.exit_code == 1, run.result.output
+    grid = [run.report["control"]["name"], *(g["name"] for g in run.report["guards"])]
+    columns, streams = _by_column(run.result.stderr)
+    # Each column's lines come together, in the grid's order.
+    assert [c for c, _ in itertools.groupby(columns)] == grid
+    for name, text in says.items():
+        assert [key for key, relayed in streams.items() if text in relayed] == [(name, "stderr")]
+    flows = re.findall(r"^flow agent in (.+): (\S+)$", run.result.stderr, re.MULTILINE)
+    # A guard that exits before the toy starts ends its flow with exit 126.
+    assert flows == [(grid[0], "ok"), ("warns", "ok"), ("stops", "failed")]
+    network = re.findall(
+        r"^network in (.+): isolated, loopback only$", run.result.stderr, re.MULTILINE
+    )
+    assert network == grid
 
 
 def _pack_with(tmp_path: Path, body: str) -> Path:

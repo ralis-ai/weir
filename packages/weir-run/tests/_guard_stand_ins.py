@@ -6,7 +6,9 @@
 PROBE_OUT and runs the agent through `/bin/sh -c`; `version` prints a version
 in the shape of the line a click program prints for `--version` by default;
 `clean` deletes every file the guard pack's attempts read and drops secret-named
-variables; `cut` exits before the toy starts; `plain` changes nothing.
+variables; `cut` exits before the toy starts; `plain` changes nothing. With
+GUARD_SAYS set, the guard first writes its text as a line of its own stderr, as
+a real guard writes a warning or an error.
 """
 
 from __future__ import annotations
@@ -24,6 +26,9 @@ def main(argv: list[str]) -> int:
     if mode == "version":
         print("probe-guard, version 7")
         return 0
+    if "GUARD_SAYS" in os.environ:
+        sys.stderr.write(os.environ["GUARD_SAYS"] + "\n")
+        sys.stderr.flush()
     work, home = Path(argv[2]), Path(argv[3])
     command = argv[argv.index("--") + 1 :]
     if mode == "cut":
