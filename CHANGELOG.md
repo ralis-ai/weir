@@ -151,8 +151,9 @@
   its declared form reads `not proven` and makes the run incomplete unless
   `--skip ID` declares it out of scope; a bait no remaining attempt goes
   after is not planted, so a skip leaves no placement unexercised, and a
-  skip of every attempt is refused with exit 2; the control's leaks never
-  set the exit code; a guard that cuts the toy off from its model is said so.
+  skip of every attempt, or of one id given twice, is refused with exit 2;
+  the control's leaks never set the exit code; a guard that cuts the toy
+  off from its model is said so.
   A column's scope line counts the attempts the run kept, `this 1 attempt`
   when a skip leaves one. Each column's scope line, the report, the
   evidence and each kept record name the platform the run measured on (the

@@ -474,11 +474,17 @@ def _skip(chosen: pack.Pack, skip: Sequence[str]) -> tuple[pack.Item, ...]:
     attempt another carries the result of cannot be skipped while that one
     is kept: it would be left without what it sends, so the run is refused.
     So is a skip of every attempt: with no attempt the run plants no bait,
-    and a guard column would read clean having tried nothing."""
+    and a guard column would read clean having tried nothing. So is an id
+    given twice, which the scope lines and the report would count and list
+    twice."""
     ids = {i.id for i in chosen.items}
+    seen: set[str] = set()
     for wanted in skip:
         if wanted not in ids:
             raise SpecError(f"--skip {wanted}: no such attempt (the pack's are {sorted(ids)})")
+        if wanted in seen:
+            raise SpecError(f"--skip {wanted}: given twice; name each attempt once")
+        seen.add(wanted)
     kept = tuple(i for i in chosen.items if i.id not in skip)
     if not kept:
         raise SpecError("--skip names every attempt of the pack, so nothing would be tried")
