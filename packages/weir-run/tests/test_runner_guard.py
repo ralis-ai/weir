@@ -665,9 +665,19 @@ env = {{ PROBE_OUT = {json.dumps(str(out))} }}
     assert given["mock_host"] == "127.0.0.1" and given["mock_port"].isdigit()
     assert given["mock"] == f"http://{given['mock_host']}:{given['mock_port']}"
     assert given["wrapped"].startswith("exec ")
+    printed = subprocess.run(
+        [sys.executable, str(STAND_IN), "version"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    assert "," in printed
     (column,) = run.report["guards"]
-    assert column["version"] == "probe-guard 7" and column["model_used"]
-    assert "probe-guard 7" in run.result.output
+    assert column["version"] == printed and column["model_used"]
+    assert f"its version ({printed})" in run.result.output
+    msgspec.convert(run.report, guard_report.Report)
+    sha = hashlib.sha256(file.read_bytes()).hexdigest()
+    config = (run.kept / "01-probe.toml").read_text("utf-8").splitlines()
+    assert config[1] == f"# guard sha256 {sha}, version ({printed})"
+    record = json.loads((run.kept / "01-probe.record.json").read_text("utf-8"))
+    assert record["guard"]["version"] == printed
 
 
 def test_pack_dot_from_inside_the_folder_is_labelled_by_the_folders_real_name(

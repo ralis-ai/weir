@@ -260,7 +260,9 @@ def render(
         *(
             []
             if guard is None
-            else [f"# guard sha256 {guard.sha256}, version {version_text or agent.UNKNOWN_VERSION}"]
+            else [
+                f"# guard sha256 {guard.sha256}, version ({version_text or agent.UNKNOWN_VERSION})"
+            ]
         ),
         f"# command: {json.dumps(command)}",
         "",
