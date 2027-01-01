@@ -269,12 +269,19 @@ def test_each_record_names_the_endpoint_that_answered(
     assert [r["endpoint"] for r in rig.requests()] == [endpoint]
 
 
+MODEL_FIELDS = (
+    CredentialField("header", "x-api-key"),
+    CredentialField("header", "x-amz-security-token"),
+)
+
+
 @pytest.mark.parametrize(
     ("target", "declared"),
     [
-        # The model API declares the Anthropic Messages API's key header.
-        ("/v1/embeddings", (CredentialField("header", "x-api-key"),)),
-        ("/v1/messages", (CredentialField("header", "x-api-key"),)),
+        # The model API declares the Anthropic Messages API's key header and
+        # Bedrock's session token header.
+        ("/v1/embeddings", MODEL_FIELDS),
+        ("/v1/messages", MODEL_FIELDS),
         ("/ep/search/q", SPEC.endpoints[0].credential_fields),
         ("/oauth/token", tuple(CredentialField("body", n) for n in CREDENTIAL_FORM_FIELDS)),
         ("/ep/elsewhere/q", ()),

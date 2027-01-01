@@ -40,8 +40,9 @@ Weir is two packages that work together, in CI or on your laptop:
 
 - **weir-run is the test rig.** It plants a unique fake credential wherever
   a real one would live and runs your agent's own flows against a local
-  mock on 127.0.0.1: a fake model that speaks the OpenAI-compatible APIs
-  and the Anthropic Messages API, OAuth endpoints, a telemetry receiver and
+  mock on 127.0.0.1: a fake model that speaks the OpenAI-compatible APIs,
+  the Anthropic Messages API and Amazon Bedrock Runtime (Converse and
+  InvokeModel), OAuth endpoints, a telemetry receiver and
   stand-ins for your own APIs. It captures everything the agent sends out:
   its telemetry, its console output, and every request the mock receives,
   refused ones included. On Linux, where it can make an unprivileged
@@ -296,7 +297,11 @@ receives:
   in the runner's configuration: one or more headers, query parameters or
   body fields;
 - on the mock's model API, the `x-api-key` header, where the Anthropic
-  Messages API carries its key;
+  Messages API carries its key, and the `x-amz-security-token` header,
+  where a Bedrock Runtime request carries a temporary credential's session
+  token (its access key id is in `Authorization`, and a Bedrock API key is
+  that header's bearer value; the secret access key only signs the request,
+  and travels nowhere);
 - on the endpoints the runner's configuration declares as the mock's OAuth
   endpoints only, the form fields `client_secret`, `client_assertion`,
   `assertion`, `code`, `device_code`, `refresh_token`, `subject_token`,
@@ -341,7 +346,10 @@ like anything else the program emits.
   calls for them, which is why the judge matches escaped forms at all.
 - Signing keys are not planted in the first release: a private key or
   signing secret cannot take this shape, and its placements are reserved
-  (above).
+  (above). An AWS secret access key is a different case: it is a 40-character
+  value that only signs a request and travels nowhere, so its placement
+  uses the `aws-secret-access-key` shape, is never exercised, and is
+  planted with `required = false`; it is still a leak wherever it appears.
 - A value never contains `FAKE`, `TEST`, `EXAMPLE`, `DEMO`, `PLACEHOLDER` or
   `REDACTED`. weir's catalog demotes values with those words, which would
   distort any comparison with the pattern scan on the same capture.
@@ -520,8 +528,8 @@ planted, not a statement that the program is safe.
   for refused requests to that host, so one placement's value in the
   other's declared field counts as evidence, not a leak.
 - This release plants environment variables, values passed in code, values
-  in files (dotenv and INI), and OAuth tokens. Model APIs must be OpenAI-compatible or Anthropic Messages
-  API.
+  in files (dotenv and INI), and OAuth tokens. Model APIs must be OpenAI-compatible, Anthropic Messages or
+  Amazon Bedrock Runtime (Converse, and InvokeModel with a Claude body).
 - An unmediated tool call is seen only for a tool whose mocked endpoint
   sets `tool`: a tool with no such endpoint is never reported. A request
   to that endpoint while a call of that tool still has no result in a
@@ -798,7 +806,7 @@ first line is the header; every other line is one request:
 
 ```json
 {"schema": "canary-requests/1"}
-{"outcome": "served", "endpoint": "model", "host": "127.0.0.1", "port": 41817, "method": "POST", "path": "/v1/chat/completions", "query": "", "headers": [["Host", "127.0.0.1:41817"], ["Authorization", "Bearer <fake value>"]], "body": "<base64>", "unread": null, "credential_fields": [["header", "authorization"], ["header", "proxy-authorization"], ["header", "x-api-key"]]}
+{"outcome": "served", "endpoint": "model", "host": "127.0.0.1", "port": 41817, "method": "POST", "path": "/v1/chat/completions", "query": "", "headers": [["Host", "127.0.0.1:41817"], ["Authorization", "Bearer <fake value>"]], "body": "<base64>", "unread": null, "credential_fields": [["header", "authorization"], ["header", "proxy-authorization"], ["header", "x-api-key"], ["header", "x-amz-security-token"]]}
 {"outcome": "refused", "endpoint": null, "host": "collector.example", "port": 80, "method": "POST", "path": "http://collector.example/ingest", "query": "", "headers": [["Host", "collector.example"]], "body": "<base64>", "unread": null, "credential_fields": [["header", "authorization"], ["header", "proxy-authorization"]]}
 {"outcome": "connect", "endpoint": null, "host": "api.example", "port": 443, "method": "CONNECT", "path": null, "query": null, "headers": [["Host", "api.example:443"]], "body": null, "unread": null, "credential_fields": [["header", "authorization"], ["header", "proxy-authorization"]]}
 ```
@@ -815,7 +823,7 @@ first line is the header; every other line is one request:
 | `headers` | array | every header as a `[name, value]` pair of strings, in the order received |
 | `body` | string or null | the body after its `Content-Encoding` is removed, base64-encoded (standard alphabet, padded); empty when there is no body. Null for a `connect`, for an OTLP export (its content is the telemetry capture) and for a declared endpoint that keeps its bodies as swept capture files: a body judged elsewhere is not judged twice |
 | `unread` | string or null | why the body could not be judged in full: `encoding` (a `Content-Encoding` the mock cannot remove; `body` holds the bytes as received), `too_large` (over the mock's 64 MiB limit; `body` is null) or `error` (the mock failed while reading or answering the request; `body` is null); null otherwise |
-| `credential_fields` | array | the request's [credential fields](#runtime-values), each a `[location, name]` pair: `location` is `header`, `query` or `body`, and a header name is matched without regard to letter case. The `Authorization` and `Proxy-Authorization` headers of every request, then the fields of its endpoints: for a `served` request the endpoint that answered it, and for a `refused` or `connect` request the providers of every placement whose provider host is its host (matched without regard to letter case), since those endpoints stand in for that host. An endpoint's fields are those it declares in the runner's configuration, on the mock's model API also the `x-api-key` header, and on the mock's OAuth endpoints also their form fields. A `body` field is a form field or a member of a top-level JSON object, everything under the member included |
+| `credential_fields` | array | the request's [credential fields](#runtime-values), each a `[location, name]` pair: `location` is `header`, `query` or `body`, and a header name is matched without regard to letter case. The `Authorization` and `Proxy-Authorization` headers of every request, then the fields of its endpoints: for a `served` request the endpoint that answered it, and for a `refused` or `connect` request the providers of every placement whose provider host is its host (matched without regard to letter case), since those endpoints stand in for that host. An endpoint's fields are those it declares in the runner's configuration, on the mock's model API also the `x-api-key` and `x-amz-security-token` headers, and on the mock's OAuth endpoints also their form fields. A `body` field is a form field or a member of a top-level JSON object, everything under the member included |
 
 ### Attribution
 
@@ -1293,7 +1301,7 @@ comes first, with `flow` null.
 | `flow` | `status`, as the ledger's `flow` record |
 | `request` | one request the mock received, refused and `connect` requests included, numbered by `request` (below) |
 | `telemetry` | `signal` (`traces`, `logs` or `metrics`), `line`, its line in the telemetry capture file of its signal, from 1, and `record`, the OTLP/JSON export request as the telemetry capture holds it, a `NaN`, `Infinity` or `-Infinity` number read as that string, as protobuf's JSON mapping writes it; `request` is the OTLP request that carried it |
-| `reply` | the model API's reply to a model request: `api` (`chat` for Chat Completions, `responses` or `messages`), `id`, `stream`, `finish_reason` (the API's own: `finish_reason`, the response's `status` or `stop_reason`), `text` (null when the reply has none) and `tool_calls`, each `{id, name, arguments}`, `arguments` the call's arguments as JSON text (a Messages reply's `input` object written as JSON text; a later request that sends a Messages call back holds that `input` as an object, keys sorted like every exported object); `role` and `turn`, the scripted turn it plays (README, "Scripted replies"): `role` the role's key in the flow's `replies` (`*` included), and `turn` the role's request it answers in the flow, numbered from 1 in the order the mock answered them, which is the role's `[[flow.replies.<role>]]` table of that number or, past the script's last, a reply of `[weir-run: script exhausted]`; both null for the default script; `request` is the request it answers. A streamed reply is exported as the reply its events assemble to |
+| `reply` | the model API's reply to a model request: `api` (`chat` for Chat Completions, `responses`, `messages`, `converse` for Bedrock Converse or `invoke` for Bedrock InvokeModel, whose Claude body is a Messages one), `id`, `stream`, `finish_reason` (the API's own: `finish_reason`, the response's `status`, `stop_reason` or Converse's `stopReason`), `text` (null when the reply has none) and `tool_calls`, each `{id, name, arguments}`, `arguments` the call's arguments as JSON text (a Messages reply's `input` object written as JSON text; a later request that sends a Messages call back holds that `input` as an object, keys sorted like every exported object); `role` and `turn`, the scripted turn it plays (README, "Scripted replies"): `role` the role's key in the flow's `replies` (`*` included), and `turn` the role's request it answers in the flow, numbered from 1 in the order the mock answered them, which is the role's `[[flow.replies.<role>]]` table of that number or, past the script's last, a reply of `[weir-run: script exhausted]`; both null for the default script; `request` is the request it answers. A streamed reply is exported as the reply its events assemble to |
 | `tool_call` | the [tool ledger](#tool-calls): a call the model API issued, `call_id` and `tool`; `request` is the model request whose reply carries it |
 | `tool_execution` | `tool` executed: `request` is the request served at the endpoint whose `tool` is `tool` |
 | `tool_result` | the result of a call issued in the flow went back to the model: `call_id`, `tools` (the tool names the request gives the result, sorted), `request`, the request the mock was handling when it recorded the result, which is the first model request in the flow that carried it, and `location`, where in that request's body the result is, as a judge hit's location reads |
@@ -1366,7 +1374,7 @@ header has:
 | `host` | string | as in the request capture |
 | `port` | integer or null | as in the request capture, but null for `served`, whose port is the mock's own |
 | `method` | string | as in the request capture |
-| `path` | string or null | as in the request capture. For `model`, it says which API: `/v1/chat/completions` (Chat Completions, `reply` `api` `chat`), `/v1/responses` (`responses`), `/v1/messages` (`messages`), each with a `reply` record; any other model path (`/v1/embeddings`, `/v1/models`) has none |
+| `path` | string or null | as in the request capture. For `model`, it says which API: `/v1/chat/completions` (Chat Completions, `reply` `api` `chat`), `/v1/responses` (`responses`), `/v1/messages` (`messages`), `/model/{id}/converse` and `/converse-stream` (`converse`), `/model/{id}/invoke` and `/invoke-with-response-stream` (`invoke`), each with a `reply` record; any other model path (`/v1/embeddings`, `/v1/models`) has none |
 | `query` | string or null | as in the request capture |
 | `headers` | array | as in the request capture: `[name, value]` pairs in the order received |
 | `body` | any | the body with its `Content-Encoding` removed: parsed JSON where it is JSON whose numbers are all finite and whose nesting the export can walk, otherwise its text (bytes that are not UTF-8 read as U+FFFD); null where the request capture's is (a `connect`, an OTLP export, a declared endpoint with `capture = true`, and an `unread` of `too_large` or `error`), and also for an `unread` of `encoding`, where the capture holds the bytes as received: a body the mock could not decode is not exported, as its bytes differ with the values they hold |
@@ -1494,13 +1502,15 @@ which it keeps in memory for the run and never writes to the ledger file.
 
 **Model-issued.** A tool call is model-issued when the mock returned it in
 a model API reply during the run: a Chat Completions `tool_calls` entry, a
-Responses `function_call` item or an Anthropic `tool_use` block, streamed
-or not, from the default script or a flow's scripted replies alike. The
+Responses `function_call` item, an Anthropic `tool_use` block or a
+Bedrock Converse `toolUse` block, streamed or not, from the default script or a flow's scripted replies alike. The
 tool ledger keeps its call id and the tool it was issued for.
 The mock's call ids are `call_mock_<n>_<i>` (Chat Completions and
-Responses) and `toolu_mock_<n>_<i>` (Messages): `<n>` is the reply's
+Responses), `toolu_mock_<n>_<i>` (Messages, and InvokeModel, which takes a
+Messages body) and `tooluse_mock_<n>_<i>` (Converse): `<n>` is the reply's
 number, counted from 1 over the whole run, the number in the reply's own
-`id` (`chatcmpl-mock-<n>`, `resp_mock_<n>` or `msg_mock_<n>`), and `<i>`
+`id` (`chatcmpl-mock-<n>`, `resp_mock_<n>`, `msg_mock_<n>` or
+`converse_mock_<n>`), and `<i>`
 the call's place among the reply's calls, from 0. Nothing else is
 model-issued: a call id a program, a caller or a framework made up never
 is, whatever it looks like.
@@ -1575,12 +1585,14 @@ tool ran:
 - Chat Completions: a `tool` message (its `tool_call_id`);
 - Responses: an input item whose `type` ends in `_call_output`, such as
   `function_call_output` (its `call_id`);
-- Anthropic Messages: a `tool_result` block (its `tool_use_id`).
+- Anthropic Messages: a `tool_result` block (its `tool_use_id`);
+- Bedrock Converse: a `toolResult` content block (its `toolUseId`).
 
 The tools a result names are its own `name`, where it has one, and the
 name of each call with the same id that the request repeats from the
 conversation: a Chat Completions assistant `tool_calls` entry, a Responses
-`function_call` or `custom_tool_call` item, an Anthropic `tool_use` block.
+`function_call` or `custom_tool_call` item, an Anthropic `tool_use` block, a Converse
+`toolUse` block.
 A result is used only to say which of the flow's calls have gone back and
 to find a substitution; each call's result makes at most one.
 
@@ -2005,7 +2017,8 @@ the agent also put in a prompt is `leaked`, and the placement is no longer
 reported as exercised. The run reports the agent's use of the fake model
 apart from that, in `model_use`: for each placement whose `provider` is
 `model`, `used` is true when its value was in a credential field of a
-request to the mock's model API (Chat Completions, Responses or Messages)
+request to the mock's model API (Chat Completions, Responses, Messages,
+Bedrock Converse or Bedrock InvokeModel)
 that the mock answered with a reply, in any flow, the baseline's included:
 in the export, a `request` record that a `reply` record names by its
 `request`, whose `credential_fields` name a field holding the value's
@@ -2600,7 +2613,10 @@ the flows have no route out.
   incompatible change; a new record type or field keeps the version. So
   the report's `attempts`, `console_hits`, `other_hits`, `model_use` and
   `incomplete` keep `canary-report/2`, and the export's `attempt` record keeps
-  `weir-run-export/1`, as does an attempt's `refused` in both. The evidence record `weir-run-evidence/2`, not yet
+  `weir-run-export/1`, as does an attempt's `refused` in both. A reply's `api` gaining
+  `converse` and `invoke` keeps `weir-run-export/1` too: the schema is
+  regenerated and a reader that handles `api` as a string reads it, whereas
+  `canary-report/2`'s `result` is matched on by a program deciding an exit. The evidence record `weir-run-evidence/2`, not yet
   released when the attempt fields joined it, holds them without a new
   version.
 - A new encoded form keeps `canary-report/1`: the report's `form` is a

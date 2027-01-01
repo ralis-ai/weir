@@ -106,6 +106,8 @@ RUNNER_VARIABLES = frozenset(
         "OPENAI_HOST",
         "ANTHROPIC_BASE_URL",
         "ANTHROPIC_HOST",
+        "AWS_ENDPOINT_URL_BEDROCK_RUNTIME",
+        "ANTHROPIC_BEDROCK_BASE_URL",
         "OTEL_EXPORTER_OTLP_ENDPOINT",
         "OTEL_EXPORTER_OTLP_PROTOCOL",
         "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
@@ -173,9 +175,15 @@ class CredentialField:
 
 
 # The credential fields a built-in endpoint always declares, before any the
-# config adds: the Anthropic Messages API sends its key in `x-api-key`.
+# config adds: the Anthropic Messages API sends its key in `x-api-key`, and
+# Bedrock Runtime sends a temporary credential's session token in
+# `x-amz-security-token` (its access key id is in `Authorization`, which every
+# endpoint inspects).
 BUILTIN_FIELDS: dict[str, tuple[CredentialField, ...]] = {
-    "model": (CredentialField("header", "x-api-key"),),
+    "model": (
+        CredentialField("header", "x-api-key"),
+        CredentialField("header", "x-amz-security-token"),
+    ),
 }
 
 

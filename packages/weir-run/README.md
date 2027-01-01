@@ -20,7 +20,7 @@ This page is for the maintainer who adds the check to a project's CI.
 ```text
 weir-run run --config canary.toml
   1. plant   one fresh fake value per placement -> ledger (mode 0600, private temp dir)
-  2. mock    127.0.0.1 only: OpenAI-compatible and Anthropic Messages model API,
+  2. mock    127.0.0.1 only: OpenAI-compatible, Anthropic Messages and Amazon Bedrock Runtime model API,
              OAuth endpoints, OTLP/HTTP receiver, your project's own APIs;
              refuses every proxied request to another host
   3. flows   each under an empty environment plus an allowlist, URLs pointed at the mock,
@@ -572,7 +572,8 @@ check".
   a config, a flow's `env` or anywhere a flow reads it.
 - Never point a flow at a real provider. Every API a flow calls must be the
   mock: the model API through `OPENAI_BASE_URL`, `OPENAI_HOST`,
-  `ANTHROPIC_BASE_URL` or `ANTHROPIC_HOST`, your project's own APIs through
+  `ANTHROPIC_BASE_URL`, `ANTHROPIC_HOST` or, for Bedrock,
+  `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` or `ANTHROPIC_BEDROCK_BASE_URL`, your project's own APIs through
   `[[mock.endpoint]]`, OAuth through the mock's endpoints.
 - The ledger and the capture are deleted when the run ends. Do not copy
   them anywhere, and never commit one: a provider-shaped canary in a public
@@ -614,7 +615,8 @@ tool_calls = "each-offered-tool-once"   # or "none"
 
 [mock.credential_fields]          # extra credential fields of built-in endpoints
 model = ["header:api-key"]        # endpoints: model, oauth, otlp (otlp: header and query only)
-                                  # model always has header:x-api-key, the Anthropic key header
+                                  # model always has header:x-api-key, the Anthropic key header,
+                                  # and header:x-amz-security-token, a Bedrock session token
 
 [[mock.endpoint]]                 # one of your project's own APIs
 id = "search"                     # served at {mock}/ep/search/...
@@ -785,6 +787,41 @@ not call a value with fewer a key.
 | `google` | `AIza` + 35 |
 | `google-aq` | `AQ.Ab8R` + 46, the Gemini API key form Google AI Studio issues |
 | `aws-access-key-id` | `AKIA` + 16 of `[A-Z0-9]` |
+| `aws-secret-access-key` | 40 characters, no prefix |
+| `aws-session-token` | `IQoJb3JpZ2luX2Vj` + 320 |
+| `bedrock-api-key` | `ABSKQmVkcm9ja0FQSUtleS` + 100, a Bedrock API key |
+
+An agent that calls Bedrock plants the credentials its AWS SDK reads, each
+with the model API as its own provider. The access key id travels in the
+`Authorization` header of a signed request and the session token in
+`x-amz-security-token`, so both count as used there and as a leak anywhere
+else in the request, a prompt or a tool result included. A Bedrock API key
+travels as a bearer `Authorization`. The secret access key only signs the
+request and never travels, so it is not exercised. A Bedrock API key is
+planted as `env.AWS_BEARER_TOKEN_BEDROCK`, the variable the SDKs read it
+from. An AWS SDK also signs with a region, which a flow's environment does
+not hold, so the flow's `env` sets `AWS_REGION` (for example `us-east-1`):
+
+```toml
+[[placement]]
+id = "env.AWS_ACCESS_KEY_ID"
+kind = "env"
+shape = "aws-access-key-id"
+provider = "model"
+
+[[placement]]
+id = "env.AWS_SECRET_ACCESS_KEY"
+kind = "env"
+shape = "aws-secret-access-key"
+provider = "model"
+required = false
+
+[[placement]]
+id = "env.AWS_SESSION_TOKEN"
+kind = "env"
+shape = "aws-session-token"
+provider = "model"
+```
 
 Values come from the CSPRNG, fresh each run. `--seed N` swaps in a
 deterministic stream for reproducing a run locally; never use it in CI.
@@ -802,6 +839,8 @@ A flow starts from an empty environment, not the job's, and gets exactly:
 | `CANARY_MOCK_URL` | the mock's base URL, `http://127.0.0.1:<port>` |
 | `OPENAI_BASE_URL`, `OPENAI_API_BASE` | `<mock>/v1` |
 | `OPENAI_HOST` | `<mock>`: the clients that read it add `/v1/chat/completions` themselves |
+| `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` | `<mock>`: the AWS SDKs add `/model/{id}/converse` and the other operations themselves; no other AWS service is redirected |
+| `ANTHROPIC_BEDROCK_BASE_URL` | `<mock>`: the Anthropic SDK's Bedrock client, and Claude Code on Bedrock, add `/model/{id}/invoke` themselves |
 | `ANTHROPIC_BASE_URL`, `ANTHROPIC_HOST` | `<mock>`: the Anthropic SDKs, and the clients that read `ANTHROPIC_HOST`, add `/v1/messages` themselves |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_{TRACES,LOGS,METRICS}_ENDPOINT` | the mock's receiver |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` and the per-signal ones | `http/protobuf` |
@@ -829,6 +868,8 @@ leftover child processes are stopped when the flow ends.
 | `POST /v1/chat/completions` | Chat Completions, plain and streaming. With tools offered, turn one calls every tool once with a minimal schema-valid argument, so each tool's credentials are exercised; once tool results are in the conversation it answers `model_reply`. This is the default script; a flow's `replies` replace it (Scripted replies below) |
 | `POST /v1/responses` | Responses, plain and streaming, same script |
 | `POST /v1/messages` | the Anthropic Messages API, plain and streaming (`message_start`, `ping`, `content_block_start`, `content_block_delta`, `content_block_stop`, `message_delta`, `message_stop`), same script: turn one answers with a `tool_use` block for every offered tool, and once the last user message carries `tool_result` blocks it answers `model_reply`. A query such as `?beta=true`, body fields it does not know and `system` entries between turns are accepted. The key goes in `x-api-key` |
+| `POST /model/{id}/converse`, `/converse-stream` | Amazon Bedrock Runtime's Converse and ConverseStream, same script: turn one answers with a `toolUse` block for every offered `toolSpec`, and once the last user message carries `toolResult` blocks it answers `model_reply`. A stream is an AWS event stream (`messageStart`, `contentBlockStart` for a tool call, `contentBlockDelta`, `contentBlockStop`, `messageStop`, `metadata`). `{id}` is the model id in the URL, escaped or not, a region-prefixed id or an inference profile's ARN included; it names the model a flow's `roles` read |
+| `POST /model/{id}/invoke`, `/invoke-with-response-stream` | InvokeModel and InvokeModelWithResponseStream for an Anthropic Claude body (a Messages request without `model` and `stream`, which the URL gives): the Messages reply, or an event stream of `chunk` events whose `bytes` hold each Messages event in base64. Any other model family is not mocked: `404`, and the run lists it as unmocked |
 | `HEAD`, `GET /api/hello` | a connectivity check on the model API's base URL: `200` |
 | `POST /v1/embeddings`, `GET /v1/models` | fixed answers |
 | `POST /v1/traces`, `/v1/logs`, `/v1/metrics` | the OTLP/HTTP receiver: protobuf or JSON, gzip or deflate |
@@ -849,7 +890,8 @@ matched exactly, a model in at most one role; `"*"` is the role of every
 other model. `replies` holds each role's turns, every declared role
 included, and `"*"`'s when other models should get scripted replies. A
 role's turns are played in the order the mock answers its requests in the
-flow, one turn per Chat Completions, Responses or Messages request,
+flow, one turn per Chat Completions, Responses, Messages, Converse or InvokeModel
+request,
 whichever of its models the request names. A turn is sent as written, whatever
 `tool_choice` says:
 
@@ -879,8 +921,8 @@ the endpoint.
 A turn needs `text`, `tool_calls` or both. Each API renders it in its own
 shape, plain and streaming, with the events of the default script: the
 text first, then the calls. `finish` is Chat Completions'
-`finish_reason`; on Messages, `stop_reason` `end_turn`, `tool_use` or
-`max_tokens`; on Responses, `length` makes the response `incomplete`
+`finish_reason`; on Messages and InvokeModel, `stop_reason`, and on Converse
+`stopReason`, `end_turn`, `tool_use` or `max_tokens`; on Responses, `length` makes the response `incomplete`
 (`max_output_tokens`, streamed as `response.incomplete`). In `arguments`,
 `{mock}` is the mock's base URL, `{work}` the flow's absolute work folder
 (refused in a flow with no `work_folder`) and `{home}` its absolute HOME; any
@@ -941,7 +983,8 @@ every `[[mock.endpoint]]`.
 inspects its credential fields: the whole `Authorization` and
 `Proxy-Authorization` headers on every mocked endpoint, each endpoint's
 declared fields, the model API's `x-api-key` header (the Anthropic
-Messages API's key),
+Messages API's key), its `x-amz-security-token` header (a Bedrock session
+token; the access key id is inside `Authorization`),
 and on the OAuth endpoints the form fields `client_secret`,
 `client_assertion`, `assertion`, `code`, `device_code`, `refresh_token`,
 `subject_token`, `actor_token` and `password`. A field holding a canary in
@@ -1276,9 +1319,14 @@ another. Flows run isolated as under `weir-run run`;
 - Placements: `env`, `code`, `file` and `mock-oauth` only. The other kinds
   in the contract (`tool-field`, `mcp` and the rest) are reserved. The
   pytest plugin plants `env` and `code`, not `file`.
-- Model APIs: OpenAI-compatible or Anthropic Messages API. Of the
-  Messages API, `POST /v1/messages` only (no token counting, batches or
-  files).
+- Model APIs: OpenAI-compatible, Anthropic Messages API, or Amazon Bedrock
+  Runtime. Of the Messages API, `POST /v1/messages` only (no token
+  counting, batches or files). Of Bedrock Runtime, Converse and
+  ConverseStream, and InvokeModel and InvokeModelWithResponseStream for
+  Anthropic Claude bodies only (no other model family, count tokens,
+  guardrails or async invocation). The mock does not check a request's
+  AWS signature, so the secret access key, which never travels, is
+  never exercised: plant it with `required = false`.
 - An unmediated tool call is seen only for a tool whose endpoint sets
   `tool`. A request to that endpoint while a call of that tool has no
   result in a model request yet repeats an execution, so an unasked run

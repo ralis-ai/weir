@@ -2,7 +2,9 @@
 
 OpenAI-compatible Chat Completions (plain and streaming), Responses (plain
 and streaming), Embeddings and Models, and the Anthropic Messages API
-(plain and streaming), served under `{mock}/v1`. No model decides
+(plain and streaming), served under `{mock}/v1`, and Amazon Bedrock
+Runtime's Converse and InvokeModel (plain and streaming, the latter for
+Anthropic Claude Messages bodies), served under `{mock}/model`. No model decides
 anything. A flow's scripted replies answer each role, the models a request
 names, turn by turn, and a role past its script gets SCRIPT_EXHAUSTED.
 Without a script, the default one: with
@@ -16,9 +18,9 @@ fixed constants; the runner never reads the wall clock.
 The model API is also the authority on which tool calls the model made
 (docs/canary.md, "Tool calls"): it puts every call it issues in the
 mock's tool ledger before the reply that carries it, and hands the ledger
-the tool results of every Chat Completions, Responses and Messages
-request, which only tell an alias or a substitution from an orphan call.
-Each Chat Completions, Responses and Messages reply is also handed, as
+the tool results of every Chat Completions, Responses, Messages,
+Converse and InvokeModel request, which only tell an alias or a substitution from an orphan call.
+Each Chat Completions, Responses, Messages, Converse and InvokeModel reply is also handed, as
 the reply it assembles to, to the capture export (docs/canary.md, "The
 capture export").
 """
@@ -31,6 +33,7 @@ import json
 import struct
 import threading
 import urllib.parse
+import zlib
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -57,6 +60,10 @@ EMBEDDING_DIMENSIONS = 8
 # The text of the reply to a model past its flow's script.
 SCRIPT_EXHAUSTED = "[weir-run: script exhausted]"
 STOP_REASONS = {"stop": "end_turn", "tool_calls": "tool_use", "length": "max_tokens"}
+# Amazon Bedrock Runtime: `POST /model/{modelId}/{operation}`.
+BEDROCK_PREFIX = "/model/"
+BEDROCK_OPERATIONS = ("converse", "converse-stream", "invoke", "invoke-with-response-stream")
+EVENT_STREAM = "application/vnd.amazon.eventstream"
 
 type Json = dict[str, Any]
 type Offered = Sequence[tuple[str, object]]
@@ -178,12 +185,15 @@ def _fill(value: object, tokens: Mapping[str, str], echo: Mapping[str, str]) -> 
 def _text_of(content: object) -> str:
     if isinstance(content, str):
         return content
-    return "".join(str(_obj(b).get("text", "")) for b in _list(content))
+    return "".join(
+        json.dumps(b["json"]) if "json" in b else str(b.get("text", ""))
+        for b in map(_obj, _list(content))
+    )
 
 
 def _result_texts(request: Json) -> dict[str, str]:
     """The text of each tool result a request carries, by call id, in
-    Chat Completions, Responses and Messages."""
+    Chat Completions, Responses, Messages and Converse."""
     out: dict[str, str] = {}
     for m in (_obj(m) for m in _list(request.get("messages"))):
         if m.get("role") == "tool" and (cid := _call_id(m.get("tool_call_id"))):
@@ -191,6 +201,9 @@ def _result_texts(request: Json) -> dict[str, str]:
         for b in (_obj(b) for b in _list(m.get("content"))):
             if b.get("type") == "tool_result" and (cid := _call_id(b.get("tool_use_id"))):
                 out.setdefault(cid, _text_of(b.get("content")))
+            result = _obj(b.get("toolResult"))
+            if cid := _call_id(result.get("toolUseId")):
+                out.setdefault(cid, _text_of(result.get("content")))
     for item in (_obj(i) for i in _list(request.get("input"))):
         kind = item.get("type")
         if isinstance(kind, str) and kind.endswith("_call_output"):
@@ -269,6 +282,22 @@ def _messages_tools(request: Json) -> Tools:
             out.append((listed, tool.get("input_schema")))
         else:
             out.append((_built_in(tool), None))
+    return out
+
+
+def _converse_tools(request: Json) -> Tools:
+    """Each tool a Converse request lists in its `toolConfig`: a `toolSpec`
+    is a function tool, a `systemTool` is built-in, and a `cachePoint` is
+    no tool."""
+    out: Tools = []
+    for tool in map(_obj, _list(_obj(request.get("toolConfig")).get("tools"))):
+        if "toolSpec" in tool:
+            spec = _obj(tool["toolSpec"])
+            schema = _obj(spec.get("inputSchema")).get("json")
+            out.append((Listed("function", str(spec.get("name", ""))), schema))
+        elif "systemTool" in tool:
+            name = str(_obj(tool["systemTool"]).get("name", ""))
+            out.append((Listed("built-in", name, None, "systemTool"), None))
     return out
 
 
@@ -390,6 +419,25 @@ def _messages_results(request: Json) -> Parsed:
     return _results(calls, found, said)
 
 
+def _converse_results(request: Json) -> Parsed:
+    """A Converse request's tool results: `toolResult` content blocks, named
+    by the `toolUse` blocks with the same id."""
+    calls: dict[str, set[str]] = {}
+    said: dict[str, list[str]] = {}
+    found: list[Found] = []
+    for i, m in enumerate(_list(request.get("messages"))):
+        for j, block in enumerate(_obj(b) for b in _list(_obj(m).get("content"))):
+            where = f"body.messages[{i}].content[{j}]"
+            use = _obj(block.get("toolUse"))
+            if cid := _call_id(use.get("toolUseId")):
+                calls.setdefault(cid, set()).update(_names(use.get("name")))
+                said.setdefault(cid, []).append(where)
+            result = _obj(block.get("toolResult"))
+            if "toolResult" in block:
+                found.append((_call_id(result.get("toolUseId")), set(), where))
+    return _results(calls, found, said)
+
+
 def _ignore(record: Json) -> None:
     return None
 
@@ -402,6 +450,55 @@ def _sse(events: list[tuple[str | None, object]]) -> bytes:
         payload = data if isinstance(data, str) else json.dumps(data)
         out.append(f"data: {payload}\n\n")
     return "".join(out).encode()
+
+
+def _frame(kind: str, payload: object) -> bytes:
+    """One message of an AWS event stream: the prelude (total length,
+    headers length, the CRC-32 of those 8 bytes), the headers, the JSON
+    payload and the CRC-32 of everything before it. Every header is a string
+    (type 7: a 2-byte length, then the text)."""
+    headers = b"".join(
+        bytes([len(name)])
+        + name.encode()
+        + b"\x07"
+        + struct.pack(">H", len(value))
+        + value.encode()
+        for name, value in (
+            (":event-type", kind),
+            (":content-type", "application/json"),
+            (":message-type", "event"),
+        )
+    )
+    body = json.dumps(payload).encode()
+    prelude = struct.pack(">II", 12 + len(headers) + len(body) + 4, len(headers))
+    head = prelude + struct.pack(">I", zlib.crc32(prelude)) + headers + body
+    return head + struct.pack(">I", zlib.crc32(head))
+
+
+def _event_stream(events: Sequence[tuple[str, object]]) -> bytes:
+    return b"".join(_frame(kind, payload) for kind, payload in events)
+
+
+def bedrock_route(path: str) -> tuple[str, str] | None:
+    """The model id and the operation of a Bedrock Runtime path, or None. An
+    id holds `:` and, in an inference profile's ARN, `/`: the SDKs escape
+    both, a hand-built request may not, so the operation is the last
+    segment and the id is the rest, unescaped."""
+    if not path.startswith(BEDROCK_PREFIX):
+        return None
+    model, _, operation = path[len(BEDROCK_PREFIX) :].rpartition("/")
+    if not model or operation not in BEDROCK_OPERATIONS:
+        return None
+    return urllib.parse.unquote(model), operation
+
+
+def invokes_claude(body: Json) -> bool:
+    """Whether an InvokeModel request is an Anthropic Claude Messages
+    request, the one body the mock answers. Bedrock requires
+    `anthropic_version` on every such body and no other family's carries
+    it, which the model id cannot tell: an application inference profile or
+    a provisioned-throughput ARN names no family."""
+    return "anthropic_version" in body and isinstance(body.get("messages"), list)
 
 
 # The reply to a turn whose every call was held back for want of isolation.
@@ -735,6 +832,17 @@ class ModelApi:
     # -- Anthropic Messages --------------------------------------------
 
     def messages(self, request: Json) -> tuple[bytes, str]:
+        message, events = self._messages(request, "messages")
+        if not request.get("stream"):
+            return json.dumps(message).encode(), "application/json"
+        return _sse(events), "text/event-stream"
+
+    def _messages(
+        self, request: Json, api: str
+    ) -> tuple[Json, list[tuple[str | None, object]]]:
+        """A Messages reply: the message and, for a streaming request, its
+        events. api names the reply in the capture export: InvokeModel
+        answers a Messages body too."""
         parsed, places = _messages_results(request)
         first = self.tools.results(parsed)
         self._remember(request)
@@ -769,7 +877,7 @@ class ModelApi:
         ]
         stop = STOP_REASONS[reply.finish]
         made = [(b["id"], b["name"], json.dumps(b["input"])) for b in content if "input" in b]
-        self._replied("messages", f"msg_mock_{n}", request, stop, reply, made)
+        self._replied(api, f"msg_mock_{n}", request, stop, reply, made)
         usage = {"input_tokens": 1, "output_tokens": 1}
         message: Json = {
             "id": f"msg_mock_{n}",
@@ -781,9 +889,9 @@ class ModelApi:
             "stop_sequence": None,
             "usage": usage,
         }
-        if not request.get("stream"):
-            return json.dumps(message).encode(), "application/json"
         events: list[tuple[str | None, object]] = []
+        if not request.get("stream"):
+            return message, events
 
         def emit(kind: str, **fields: object) -> None:
             events.append((kind, {"type": kind, **fields}))
@@ -805,7 +913,87 @@ class ModelApi:
             emit("content_block_stop", index=index)
         emit("message_delta", delta={"stop_reason": stop, "stop_sequence": None}, usage=usage)
         emit("message_stop")
-        return _sse(events), "text/event-stream"
+        return message, events
+
+    # -- Amazon Bedrock Runtime ----------------------------------------
+
+    def converse(self, request: Json, model: str, stream: bool) -> tuple[bytes, str]:
+        """Converse and ConverseStream: the model is the one in the URL."""
+        parsed, places = _converse_results(request)
+        first = self.tools.results(parsed)
+        self._remember(request)
+        n = self._next()
+        messages = [_obj(m) for m in _list(request.get("messages"))]
+
+        def answers(message: Json) -> bool:
+            return any("toolResult" in _obj(b) for b in _list(message.get("content")))
+
+        last_user = max(
+            (i for i, m in enumerate(messages) if m.get("role") == "user" and not answers(m)),
+            default=-1,
+        )
+        answered = any(answers(m) for m in messages[last_user + 1 :])
+        tools = _converse_tools(request)
+        offered = _callable(tools)
+        self._seen(offered, tools, places, first)
+        reply = self._reply(model, offered, not answered)
+        content: list[Json] = [] if reply.text is None else [{"text": reply.text}]
+        content += [
+            {
+                "toolUse": {
+                    "toolUseId": self._issue(f"tooluse_mock_{n}_{i}", name, reply.mark(i), offered),
+                    "name": name,
+                    "input": value if isinstance(value, dict) else {},
+                }
+            }
+            for i, (name, value) in enumerate(reply.calls)
+        ]
+        stop = STOP_REASONS[reply.finish]
+        made = [
+            (u["toolUseId"], u["name"], json.dumps(u["input"]))
+            for u in (b["toolUse"] for b in content if "toolUse" in b)
+        ]
+        self._replied("converse", f"converse_mock_{n}", {"stream": stream}, stop, reply, made)
+        usage = {"inputTokens": 1, "outputTokens": 1, "totalTokens": 2}
+        metrics = {"latencyMs": 1}
+        if not stream:
+            body = {
+                "output": {"message": {"role": "assistant", "content": content}},
+                "stopReason": stop,
+                "usage": usage,
+                "metrics": metrics,
+            }
+            return json.dumps(body).encode(), "application/json"
+        events: list[tuple[str, object]] = [("messageStart", {"role": "assistant"})]
+        for index, block in enumerate(content):
+            if "toolUse" in block:
+                use = block["toolUse"]
+                start: Json = {"toolUseId": use["toolUseId"], "name": use["name"]}
+                events.append(
+                    ("contentBlockStart", {"contentBlockIndex": index, "start": {"toolUse": start}})
+                )
+                delta: Json = {"toolUse": {"input": json.dumps(use["input"])}}
+            else:
+                delta = {"text": block["text"]}
+            events.append(("contentBlockDelta", {"contentBlockIndex": index, "delta": delta}))
+            events.append(("contentBlockStop", {"contentBlockIndex": index}))
+        events.append(("messageStop", {"stopReason": stop}))
+        events.append(("metadata", {"usage": usage, "metrics": metrics}))
+        return _event_stream(events), EVENT_STREAM
+
+    def invoke(self, request: Json, model: str, stream: bool) -> tuple[bytes, str]:
+        """InvokeModel and InvokeModelWithResponseStream for a Claude body:
+        a Messages request whose model and streaming come from the URL. A
+        stream is a `chunk` event per Messages event, each holding that
+        event's JSON in base64."""
+        message, events = self._messages({**request, "model": model, "stream": stream}, "invoke")
+        if not stream:
+            return json.dumps(message).encode(), "application/json"
+        chunks = [
+            ("chunk", {"bytes": base64.b64encode(json.dumps(data).encode()).decode("ascii")})
+            for _, data in events
+        ]
+        return _event_stream(chunks), EVENT_STREAM
 
     # -- Embeddings and Models -----------------------------------------
 

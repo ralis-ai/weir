@@ -98,7 +98,7 @@ Then ask your coding agent to onboard the repository onto Weir. Other agents, an
 - It finds whole values only, not hashed, split or truncated ones. A long piece of a planted key makes the run incomplete, not clean.
 - It sees only what the agent sends while the test runs.
 - Network isolation is Linux-only and needs unprivileged user namespaces. Elsewhere the report says the network wasn't isolated.
-- The fake model speaks the OpenAI-compatible and Anthropic Messages APIs.
+- The fake model speaks the OpenAI-compatible, Anthropic Messages and Amazon Bedrock Runtime APIs.
 - The status line knows only the keys in your inventory, as whole values. A key that leaves inside a file or by its variable name isn't seen.
 - The inventory covers one project at a time.
 

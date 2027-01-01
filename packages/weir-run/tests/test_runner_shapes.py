@@ -48,8 +48,13 @@ def _catalog_class(name: str) -> dict[str, Any]:
     return next(s for s in sources if s["name"] == name)
 
 
-def test_every_provider_shape_maps_to_a_catalog_class() -> None:
-    assert set(SHAPES) - {"generic"} == set(CLASS_OF_SHAPE)
+# The AWS values the catalog has no class for: a secret access key, a session
+# token and a Bedrock API key are not shapes any catalog pattern matches.
+NO_CATALOG_CLASS = {"aws-secret-access-key", "aws-session-token", "bedrock-api-key"}
+
+
+def test_every_provider_shape_maps_to_a_catalog_class_or_is_named_without_one() -> None:
+    assert set(SHAPES) - {"generic"} == set(CLASS_OF_SHAPE) | NO_CATALOG_CLASS
 
 
 @pytest.mark.parametrize("shape", sorted(CLASS_OF_SHAPE))
