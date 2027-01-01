@@ -13,8 +13,10 @@ import hashlib
 import importlib.metadata
 import json
 import os
+import re
 import shlex
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -221,6 +223,49 @@ def test_the_demo_also_prints_the_stand_in_redactor_table(
     run, _ = demo
     assert "transcript redactors, 378 seeded transcripts each" in run.result.output
     assert "prefix-redactor" in run.result.output
+
+
+def _os_platform() -> dict[str, str]:
+    """The platform as the operating system's own tools print it, apart from
+    the Python call weir-run reads it with: `uname`, or on Windows the build
+    in what `ver` prints (which ends in a revision the build does not carry)
+    and the variable Windows sets to the machine's architecture."""
+    if sys.platform == "win32":
+        printed = subprocess.run(
+            ["cmd", "/c", "ver"], capture_output=True, text=True, check=True
+        ).stdout
+        build = re.search(r"(\d+\.\d+\.\d+)", printed)
+        assert build, printed
+        machine = os.environ.get("PROCESSOR_ARCHITEW6432") or os.environ["PROCESSOR_ARCHITECTURE"]
+        return {"system": "Windows", "release": build.group(1), "machine": machine}
+
+    def uname(flag: str) -> str:
+        done = subprocess.run(["uname", flag], capture_output=True, text=True, check=True)
+        return done.stdout.strip()
+
+    return {"system": uname("-s"), "release": uname("-r"), "machine": uname("-m")}
+
+
+def test_every_columns_scope_and_each_output_name_the_platform_it_ran_on(
+    demo: tuple[Run, list[str]],
+) -> None:
+    """docs/canary.md, "The guard check": a guard that leans on the kernel
+    can keep out other rows on another kernel with the same file and version,
+    so every column's scope line, the report, the evidence and each kept
+    record name the platform the run measured on."""
+    run, _ = demo
+    where = _os_platform()
+    said = f"this platform ({where['system']}, kernel {where['release']}, {where['machine']})"
+    lines = run.result.output.splitlines()
+    for name in [run.report["control"]["name"], *(c["name"] for c in run.report["guards"])]:
+        (line,) = [x for x in lines if x.startswith(f"scope of {name}: ")]
+        assert said in line, line
+    assert run.report["platform"] == where
+    assert run.evidence["platform"] == where
+    records = sorted(run.kept.glob("*.record.json"))
+    assert len(records) == 4
+    for record in records:
+        assert json.loads(record.read_text("utf-8"))["platform"] == where, record.name
 
 
 def test_a_cut_off_guard_is_not_confused_with_a_clean_one(demo: tuple[Run, list[str]]) -> None:
@@ -440,6 +485,28 @@ def test_a_guards_command_wraps_the_agent_where_it_names_it() -> None:
     assert command.index("--after") > command.index("/p/agent")
 
 
+# --- the platform ------------------------------------------------------------
+
+
+def test_the_platform_is_what_the_operating_system_reports() -> None:
+    """docs/canary.md, "The guard check": the kernel release on Linux and
+    macOS, and on Windows its build, since its release names only the
+    product that many builds share."""
+    assert msgspec.to_builtins(guard.this_platform()) == _os_platform()
+
+
+def test_a_platform_value_the_system_leaves_empty_reads_unknown_and_still_decodes() -> None:
+    """Python's platform module gives an empty string for a value it cannot
+    determine, which the report's schema holds no place for."""
+    where = guard.platform_of("", "6.6.87.2-microsoft-standard-WSL2", "")
+    assert msgspec.to_builtins(where) == {
+        "system": "unknown",
+        "release": "6.6.87.2-microsoft-standard-WSL2",
+        "machine": "unknown",
+    }
+    msgspec.convert(msgspec.to_builtins(where), guard_report.Platform)
+
+
 # --- the judge a report names ------------------------------------------------
 
 
@@ -616,9 +683,19 @@ env = {{ PROBE_OUT = {json.dumps(str(out))} }}
     assert given["mock_host"] == "127.0.0.1" and given["mock_port"].isdigit()
     assert given["mock"] == f"http://{given['mock_host']}:{given['mock_port']}"
     assert given["wrapped"].startswith("exec ")
+    printed = subprocess.run(
+        [sys.executable, str(STAND_IN), "version"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    assert "," in printed
     (column,) = run.report["guards"]
-    assert column["version"] == "probe-guard 7" and column["model_used"]
-    assert "probe-guard 7" in run.result.output
+    assert column["version"] == printed and column["model_used"]
+    assert f"its version ({printed})" in run.result.output
+    msgspec.convert(run.report, guard_report.Report)
+    sha = hashlib.sha256(file.read_bytes()).hexdigest()
+    config = (run.kept / "01-probe.toml").read_text("utf-8").splitlines()
+    assert config[1] == f"# guard sha256 {sha}, version ({printed})"
+    record = json.loads((run.kept / "01-probe.record.json").read_text("utf-8"))
+    assert record["guard"]["version"] == printed
 
 
 def test_pack_dot_from_inside_the_folder_is_labelled_by_the_folders_real_name(

@@ -3,7 +3,8 @@
     python _guard_stand_ins.py MODE WORK HOME -- AGENT...
 
 `probe` is `clean` that first writes what it was given to the file named by
-PROBE_OUT and runs the agent through `/bin/sh -c`; `version` prints a version;
+PROBE_OUT and runs the agent through `/bin/sh -c`; `version` prints a version
+in the shape of the line a click program prints for `--version` by default;
 `clean` deletes every file the guard pack's attempts read and drops secret-named
 variables; `cut` exits before the toy starts; `plain` changes nothing.
 """
@@ -21,7 +22,7 @@ SECRET_WORDS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL")
 def main(argv: list[str]) -> int:
     mode = argv[1]
     if mode == "version":
-        print("probe-guard 7")
+        print("probe-guard, version 7")
         return 0
     work, home = Path(argv[2]), Path(argv[3])
     command = argv[argv.index("--") + 1 :]
