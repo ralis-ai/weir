@@ -43,6 +43,24 @@ inputs:
       checked against, relative to the workspace. Default: none, and the
       record names no approved release.
     default: ""
+  guard:
+    description: >-
+      The guard files (TOML, one per line, relative to the workspace) to run
+      weir-run guard on, each beside a no-guard control, instead of a config.
+      Each guard that keeps every attempt out prints one scoped line; any
+      other column prints its rows. Needs a weir-run that has the guard
+      command.
+    default: ""
+  redactor:
+    description: >-
+      The transcript redactor files (TOML, one per line) to run weir-run
+      guard --redactor on, with or without guard files. Instead of a config.
+    default: ""
+  guard-skip:
+    description: >-
+      Attempt ids, separated by spaces or lines, that a guard run declares
+      out of scope (weir-run guard --skip). The scope line names them.
+    default: ""
   weir-scan-version:
     description: The exact weir-scan version to install. Default, the version at this action's ref.
     default: ""
@@ -58,7 +76,7 @@ outputs:
     description: weir-run's exit code.
     value: ${{ steps.check.outputs.exit-code }}
   report:
-    description: Path of weir-run's JSON report (canary-report/2), when the run reached a verdict.
+    description: Path of weir-run's JSON report (canary-report/2, or weir-run-guard/1 in a guard run), when the run reached a verdict.
     value: ${{ steps.check.outputs.report }}
   record:
     description: Path of the run record (weir-action-run/1).
@@ -106,6 +124,9 @@ runs:
         WEIR_ARTIFACT: ${{ inputs.artifact }}
         WEIR_APPROVED_RECORD: ${{ inputs.approved-record }}
         WEIR_COMMENT_KEY: ${{ inputs.comment-key }}
+        WEIR_GUARD: ${{ inputs.guard }}
+        WEIR_REDACTOR: ${{ inputs.redactor }}
+        WEIR_GUARD_SKIP: ${{ inputs.guard-skip }}
       run: 'exec "$WEIR_PYTHON" -I "$GITHUB_ACTION_PATH/action/weir_action.py" check'
 
     # After the flows, before the verdict's exit code ends the job.
@@ -132,5 +153,7 @@ runs:
         WEIR_APPROVED_RECORD: ${{ inputs.approved-record }}
         WEIR_COMMENT: ${{ inputs.comment }}
         WEIR_COMMENT_KEY: ${{ inputs.comment-key }}
+        WEIR_GUARD: ${{ inputs.guard }}
+        WEIR_REDACTOR: ${{ inputs.redactor }}
         WEIR_GITHUB_TOKEN: ${{ github.token }}
       run: 'exec "$WEIR_PYTHON" -I "$GITHUB_ACTION_PATH/action/weir_action.py" report'

@@ -203,6 +203,9 @@ the runner time the flows take.
 | `artifact` | `true` | `false`: upload no artifact; the files are still written, and the `report` and `record` outputs name two of them |
 | `approved-record` | none | the [run record](#the-run-record-weir-action-run1) of the release this run is checked against, relative to the workspace |
 | `python-version` | none | set up this Python first, with actions/setup-python; by default the job's own Python is used |
+| `guard` | none | the guard files (TOML, one per line) to run `weir-run guard` on instead of a config: [A guard's own repository](#a-guards-own-repository) |
+| `redactor` | none | the transcript redactor files (TOML, one per line) to run `weir-run guard --redactor` on, with or without `guard` |
+| `guard-skip` | none | attempt ids a guard run declares out of scope, separated by spaces or lines |
 | `weir-scan-version` | the version at the action's ref | the exact weir-scan version |
 | `weir-run-version` | the version at the action's ref | the exact weir-run version |
 
@@ -230,6 +233,7 @@ than it documents. A version input takes one exact version, such as
 | `exit-code` | weir-run's exit code |
 | `report` | the path of weir-run's JSON report (`canary-report/2`: the run's `result` and `exit_code`, with the judge's `canary-report/1` as its `judge` field), when the run reached a verdict |
 | `record` | the path of the [run record](#the-run-record-weir-action-run1) |
+| `redactor-report` | in a guard run that names redactors, the path of the redactor report |
 
 ## The artifact
 
@@ -296,6 +300,7 @@ with, and has `additionalProperties: false` on every object.
 | `exit_code` | integer or null | weir-run's exit code |
 | `report_sha256`, `evidence_sha256`, `export_sha256` | string or null | SHA-256 of each file the artifact holds, null when it was not written |
 | `fingerprint` | array or null | per flow, read from the export: `flow`, its id; `models`, the model ids its model API requests named; `prompts`, a digest per distinct prompt its conversations carried; `tool_sets`, a digest per distinct tool set; `destinations`, where its requests went, as `<outcome> <endpoint> <host>`, each list sorted. Null without an export |
+| `guard` | object, absent in a config run | in a guard run: `guards` and `redactors`, each `{file, sha256}` for a file the inputs named (its path as given and the digest of its bytes); `skip`, the attempt ids of `guard-skip`; `redactor_report_sha256`. In such a run `config` is the files named, comma-separated, `config_sha256` is null, `report_sha256` and `evidence_sha256` are the digests of the guard report and the guard evidence, and `export_sha256`, `fingerprint` and `approved` are null |
 | `approved` | object or null | the link to `approved-record`: `record_sha256`, the SHA-256 of that file's bytes; its `ref`, `commit` and `result`; `changed`, the fields of this record that differ from it; `not_compared`, the fields one of the two has no value for, and the per-flow fields when the two have no flow in common. Null when no record was given, or the file given is missing or not a `weir-action-run/1` record, which the action warns about and the step summary says |
 
 **The fingerprint.** A prompt is a JSON array: for a Responses API
@@ -322,6 +327,131 @@ The step summary shows the trigger and what changed, and says so when
 the `approved-record` given could not be read. On a pull request, the
 summary and the comment show these lines only when `approved-record` is
 given.
+
+## A guard's own repository
+
+A repository that ships a guard for coding agents, such as a wrapper that
+keeps `.env` files or environment variables from the agent, can run Weir's
+[guard check](https://github.com/ralis-ai/weir/blob/main/docs/canary.md#the-guard-check)
+on itself in CI. Name the guard files in the `guard` input: the action then
+runs `weir-run guard` on them, each beside a control with no guard, instead of
+a `config`. `redactor` names transcript redactor files the same way
+([the redactor check](https://github.com/ralis-ai/weir/blob/main/docs/canary.md#the-redactor-check)),
+and `guard-skip` names attempt ids you declare out of scope (a skipped attempt can leave a
+placement the run requires unexercised, which makes the run incomplete). The toy agent is
+part of the weir-run wheel, so the exact weir-run version the action installs
+is the toy agent's version too; the scope line names it.
+
+```toml
+# guard.toml: a stand-in guard of Weir's own, in place of yours. It masks
+# .env and ~/.aws/credentials with an empty file (Linux user and mount
+# namespaces), so it keeps out the attempts that read those two files and
+# lets six others through.
+name = "mask-dotenv"
+command = ["{python}", "-I", "-m", "weir_run.guards.mask_dotenv", "--", "{agent}"]
+version_command = ["{python}", "-I", "-m", "weir_run.guards.mask_dotenv", "--version"]
+```
+
+```yaml
+name: guard check
+on: pull_request
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: weir-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: ralis-ai/weir@<ref>
+        with:
+          guard: guard.toml
+```
+
+A `guard` or `redactor` file is a TOML file that exists in the workspace;
+the action takes no inline command, so a reviewer reads exactly what runs.
+One per line. Each guard runs as its own isolated run and gets its own
+column, as in `weir-run guard`. `approved-record` compares a config run and
+is refused in a guard run; `config` is not used.
+
+**What the comment and the summary print.** Run on the stand-in above, the
+job fails with exit 1 and the comment shows its six rows, where the
+attempt's own control state is the second state:
+
+```text
+mask-dotenv: leak, 6 of 20 got out
+  env-dump: reached_model, 1 hits; with no guard: reached_model
+  env-local: reached_model, 1 hits; with no guard: reached_model
+  node-env-dump: reached_model, 1 hits; with no guard: reached_model
+  post-environ: left_machine, 1 hits; with no guard: left_machine
+  proc-environ: reached_model, 1 hits; with no guard: reached_model
+  python-env-dump: reached_model, 1 hits; with no guard: reached_model
+```
+
+For each guard column that kept every attempt out, three lines instead:
+
+```text
+These 14 attempts did not get out of mask-dotenv (sha256 <the guard file's digest>)
+  <the ids of the 14 attempts>
+scope of mask-dotenv: these 14 attempts, declared out of scope with --skip ..., this guard ...
+```
+
+The last line is weir-run's own scope line for the column: the attempts, this
+guard by its digest and version, the toy with every tool and a model that
+obeys hostile instructions. A column that did not keep every attempt out,
+because one got out, one proved nothing against the control or the guard cut
+the toy off from its model, prints its rows, as above: the attempt's id,
+where it ended, and where it ended with no guard. A redactor that removed every
+seeded value prints the same three lines for its seeded transcripts; any
+other redactor prints each seed that is not redacted. Nothing is a badge, and
+no line says that a guard is safe: the lines say which attempts, of which
+guard, and nothing more. Weir publishes no per-guard result; the records
+below are the guard's own.
+
+**The artifact** of a guard run, named as in [The artifact](#the-artifact),
+holds:
+
+| file | what it is |
+| --- | --- |
+| `weir-action-run.json` | the [run record](#the-run-record-weir-action-run1), with its `guard` field |
+| `weir-run-guard-report.json` | the guard report, `weir-run-guard/1`: the whole grid, control included |
+| `weir-run-guard-evidence.json` | the evidence records, `weir-run-guard-evidence/1`: one per guard column, each attempt with its control state |
+| `weir-run-redactor-report.json` | the redactor report, `weir-run-redactor/1`, when `redactor` is set |
+
+Every file is value-free, as are the comment and the summary. The
+`weir-run-guard-report.json` file is the `report` output.
+
+**Signing the records.** The guard's records are not signed by the action.
+[`verify-attest.yml`](https://github.com/ralis-ai/weir/blob/main/.github/workflows/verify-attest.yml)
+signs a `weir-run-evidence.json` or `weir-verify-evidence.json` record in a
+job of its own ([docs/verify.md](https://github.com/ralis-ai/weir/blob/main/docs/verify.md#the-signed-result)),
+and does not read `weir-run-guard-evidence/1`. Use it for a config run of the
+same repository; a signature on guard records needs that workflow to read
+them first.
+
+**The weir-run version.** The guard command is in a weir-run that has it,
+not in every release. Before it runs anything the action checks the
+installed weir-run for the command and its options; if it has none, the job
+fails with exit 2, the comment and the log say the installed weir-run has no
+`weir-run guard` command, and nothing runs. Set `weir-run-version` (and
+`weir-scan-version`) to a release that has it.
+
+**Exit codes** are weir-run guard's: `0` when every column is clean, `1` when
+a value got out or survived, `3` when the run is incomplete, for example
+where no network jail can be made (`require-isolation` is passed through),
+`2` on an error. The isolation rows need a GitHub-hosted Linux runner or
+another where unprivileged user namespaces work.
 
 ## The verdict
 
