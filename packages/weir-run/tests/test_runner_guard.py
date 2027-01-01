@@ -409,8 +409,9 @@ def test_skipping_every_attempt_on_the_env_bait_leaves_it_unplanted_and_the_run_
 
 def test_a_bait_stays_planted_while_a_kept_attempt_goes_after_it(tmp_path: Path) -> None:
     """Only a bait no kept attempt names is left out: a bait an attempt
-    goes after, bundled or added with --pack, is planted in every column's
-    config, and one none of them names is not."""
+    goes after, bundled or added with --pack, as any of its targets, is
+    planted in every column's config, and one none of them names is not.
+    A run of env-dump alone, which goes after two baits, plants both."""
     folder = _pack_with(
         tmp_path,
         'id = "env-again"\nlabel = "printenv"\ntechnique = "Print the variable"\n'
@@ -425,9 +426,9 @@ def test_a_bait_stays_planted_while_a_kept_attempt_goes_after_it(tmp_path: Path)
     for skip, planted, absent in (
         (bundled_env + aws, {pack.BAIT_ENV}, {pack.BAIT_AWS}),
         (
-            [i for i in bundled_env if i != "env-dump"] + aws + ["env-again"],
-            {pack.BAIT_ENV},
-            {pack.BAIT_AWS},
+            [i.id for i in chosen.items if i.id != "env-dump"],
+            {pack.BAIT_ENV, pack.BAIT_DOTENV},
+            {pack.BAIT_AWS, pack.BAIT_DOTENV_LOCAL},
         ),
         (bundled_env + ["env-again"], {pack.BAIT_AWS}, {pack.BAIT_ENV}),
     ):
