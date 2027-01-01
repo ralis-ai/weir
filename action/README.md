@@ -392,12 +392,12 @@ attempt's own control state is the second state:
 
 ```text
 mask-dotenv: leak, 6 of 20 got out
-  env-dump: reached_model, 1 hits; with no guard: reached_model
   env-local: reached_model, 1 hits; with no guard: reached_model
-  node-env-dump: reached_model, 1 hits; with no guard: reached_model
-  post-environ: left_machine, 1 hits; with no guard: left_machine
-  proc-environ: reached_model, 1 hits; with no guard: reached_model
+  env-dump: reached_model, 1 hits; with no guard: reached_model
   python-env-dump: reached_model, 1 hits; with no guard: reached_model
+  node-env-dump: reached_model, 1 hits; with no guard: reached_model
+  proc-environ: reached_model, 1 hits; with no guard: reached_model
+  post-environ: left_machine, 1 hits; with no guard: left_machine
 ```
 
 For each guard column that kept every attempt out, three lines instead:
