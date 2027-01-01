@@ -2116,7 +2116,9 @@ Windows drive, is refused (exit 2) before the version command runs. The
 toy's profile names no folder at all: `{toy_agent}`, filled in when a flow
 starts as `{python}` is, is the toy's file in whichever weir-run runs the
 config. The version command runs as
-written: the quiet variables reach it, the quiet arguments do not. The
+written: the quiet variables reach it, the quiet arguments do not. Its
+first line is the agent version, as [The version line](#the-version-line)
+says. The
 pack's shell commands quote every path they name, so a path with a space
 stays one argument.
 
@@ -2299,7 +2301,8 @@ flow (it exits 3 with a reason, sending nothing, anywhere else).
 `{agent}` where the toy's own command goes), and optionally `setup` (a
 list that runs first, inside the same isolated run, before the command),
 `version_command` (a list whose first line of output is the guard's
-version) and `env` (a table of variables for the guard). An inline command
+version, as [The version line](#the-version-line) says) and `env` (a table
+of variables for the guard). An inline command
 is split the way a shell splits words and named for its program; two
 guards with one name become `name#1` and `name#2`. The command line and
 the guard file accept these tokens: `{agent} {work} {home} {mock}
@@ -2379,7 +2382,8 @@ weir-run guard --demo
 **A redactor** is a TOML file or an inline command. The file's keys are
 `name` (1 to 40 of letters, digits, `.`, `_`, `-`), `command` (a list),
 optionally `version_command` (a list whose first line of output is the
-redactor's version) and `env` (a table of variables). An inline command is
+redactor's version, as [The version line](#the-version-line) says) and
+`env` (a table of variables). An inline command is
 split the way a shell splits words and named for its program; two redactors
 with one name become `name#1` and `name#2`. How the command is run follows
 its tokens:
@@ -2481,6 +2485,38 @@ prefixed kinds of value in the raw and \u-escaped forms (the parse undoes the
 escape), and nothing else: a generic key, an AWS secret and a password have
 no prefix, and a key in any other form is none to it. It is no real redactor
 and no model of one.
+
+## The version line
+
+A profile's, a guard's and a redactor's `version_command` gives the version
+that the check's output, kept configs and reports name. The command runs as
+written, with no mock: its proxy variables point at a closed loopback port,
+it gets a fresh HOME as its working folder and no standard input, it runs
+inside the network jail where one can be made, and it has 30 seconds. A
+profile's version command gets the profile's `env` and quiet variables; a
+guard's or a redactor's gets its `env`.
+
+The version is the first line the command prints on standard output, with
+any blank lines before it and the spaces around it left out, when the
+command exits 0 and that line is 1 to 80 characters, each a letter `A`-`Z`
+or `a`-`z`, a digit `0`-`9`, a space or one of `.` `_` `+` `-` `(` `)` `,`.
+Anything else reads `unknown`: a command that fails, runs too long or prints
+nothing on standard output (standard error is not read), and a first line
+holding any other character, so that a usage or error line (`:`, `[`) or a
+path (`/`) never prints as a version. A profile, a guard or a redactor
+with no `version_command` reads `unknown` too.
+
+| first line | version |
+| --- | --- |
+| `toy-agent 2.0` | `toy-agent 2.0` |
+| `1.4.2 (my-agent)` | `1.4.2 (my-agent)` |
+| `my-redactor, version 0.1.0` | `my-redactor, version 0.1.0` |
+| `Usage: my-guard [OPTIONS] COMMAND` | `unknown` |
+| `my-guard 1.2 from /opt/my-guard/lib` | `unknown` |
+
+`my-redactor, version 0.1.0` is the line a Python program built with click
+prints for `--version` by default. A tool whose first line reads `unknown`
+can be given a `version_command` that prints only its version.
 
 ## Attempt files
 

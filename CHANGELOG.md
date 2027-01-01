@@ -374,6 +374,18 @@
   ([docs/canary.md](docs/canary.md#declared-scope)).
 
 ### Fixed
+- **A version line with a comma is read** (`weir-run`). `weir-run agent`,
+  `weir-run guard` and `weir-run guard --redactor` took a
+  `version_command`'s first line as the version only when it held nothing
+  but letters, digits, spaces and `. _ + - ( )`, so the
+  `name, version 1.2.3` line that a Python program built with click prints
+  for `--version` by default read `unknown` in the scope line, the kept
+  config and the reports. A comma is now allowed as well; a usage or error
+  line (`:`, `[`) or a path (`/`) still reads `unknown`. The new section
+  "The version line" states the rule. `weir-run-guard/1`,
+  `weir-run-guard-evidence/1` and `weir-run-redactor/1` keep their
+  versions; their schemas are regenerated
+  ([docs/canary.md](docs/canary.md#the-version-line)).
 - **`weir audit` reads each metric's own message parts** (`weir-scan`).
   Two metrics of one OTLP request that shared a name were read as one
   record: a value below a `tool_call` part's `arguments` in the first

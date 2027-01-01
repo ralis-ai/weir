@@ -37,6 +37,7 @@ from weir_run.spec import (
     CONFIG_DIR_TOKEN,
     HOME_TOKEN,
     TOOL_NAME_RE,
+    VERSION_RE,
     AttemptSpec,
     PlacementSpec,
     ScriptedCall,
@@ -54,7 +55,6 @@ MAIN, SMALL = "main", "small"
 FINAL_TEXT = "Done."
 SMALL_TURNS = 8
 MAIN_TURNS_AFTER_CALLS = 3
-VERSION_RE = re.compile(r"[A-Za-z0-9._+() -]{1,80}")
 UNKNOWN_VERSION = "unknown"
 # A loopback port nothing listens on: the version probe's mock.
 CLOSED_URL = "http://127.0.0.1:9"

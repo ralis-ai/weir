@@ -26,6 +26,11 @@ FIELD_NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 HOST_RE = re.compile(r"[A-Za-z0-9._:-]{1,253}")
 # docs/canary.md, "Tool calls": a tool name the runner prints.
 TOOL_NAME_RE = re.compile(r"[A-Za-z0-9._:/-]{1,128}")
+# docs/canary.md, "The version line": the first line a version command
+# prints is a version only if it matches, so a usage or error line (`:`,
+# `[`) or a path (`/`) never prints as one. The guard and redactor report
+# schemas are built from it: a change here regenerates them.
+VERSION_RE = re.compile(r"[A-Za-z0-9._+(), -]{1,80}")
 
 # The mock's own endpoints. A configured endpoint takes any other id.
 BUILTIN_ENDPOINTS = ("model", "oauth", "otlp")

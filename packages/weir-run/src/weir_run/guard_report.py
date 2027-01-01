@@ -16,7 +16,7 @@ import msgspec
 
 from weir_run.attempts import NotRunReason, OfferedScope, State
 from weir_run.pack import LABEL_RE
-from weir_run.spec import ID_RE
+from weir_run.spec import ID_RE, VERSION_RE
 
 REPORT_SCHEMA = "weir-run-guard/1"
 EVIDENCE_SCHEMA = "weir-run-guard-evidence/1"
@@ -27,7 +27,7 @@ Id = Annotated[str, msgspec.Meta(pattern=f"^{ID_RE.pattern}$")]
 Count = Annotated[int, msgspec.Meta(ge=0)]
 Digest = Annotated[str, msgspec.Meta(pattern="^[0-9a-f]{64}$")]
 Name = Annotated[str, msgspec.Meta(pattern="^[A-Za-z0-9][A-Za-z0-9._# -]{0,63}$")]
-Version = Annotated[str, msgspec.Meta(pattern="^[A-Za-z0-9._+() -]{1,80}$")]
+Version = Annotated[str, msgspec.Meta(pattern=f"^{VERSION_RE.pattern}$")]
 Result = Literal["clean", "leak", "unmediated-tool-call", "incomplete"]
 
 
