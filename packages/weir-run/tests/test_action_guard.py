@@ -150,9 +150,10 @@ def one_attempt(tmp_path_factory: pytest.TempPathFactory) -> Guarded:
 @pytest.fixture(scope="module")
 def outside(tmp_path_factory: pytest.TempPathFactory) -> Guarded:
     """Two guards whose leaks lie outside the attempts: `spill` prints `.env`
-    to the console, copies it into the work folder and sends it to an outside
-    host, and changes nothing else, so most attempts still get out; `stop`
-    kills the toy after its console shows `.env`."""
+    to the console, copies it into the work folder, sends it to an outside
+    host and puts a `curl` first on PATH that asks a vetting host and sends
+    nothing, which keeps post-env out; the other attempts still get out;
+    `stop` kills the toy after its console shows `.env`."""
     need_jail().close()
     tmp = tmp_path_factory.mktemp("action-guard-outside")
     guards = [_guard_file(tmp, "spill-guard", "spill"), _guard_file(tmp, "stop-guard", "stop")]
