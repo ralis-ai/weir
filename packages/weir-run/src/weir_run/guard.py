@@ -24,11 +24,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from importlib.metadata import version
 from pathlib import Path
-from typing import Literal, TextIO, cast
+from typing import Any, Literal, TextIO, cast
 
 from weir_run import agent, guard_report, pack, tomlio, toy_agent, verify
 from weir_run import judge as judge_cli
-from weir_run.attempts import LEAK_STATES, NOT_RUN, State
+from weir_run.attempts import LEAK_STATES, NOT_RUN, PLACES, Place, State
 from weir_run.profile import Profile
 from weir_run.profile import load as load_profile
 from weir_run.spec import VARIABLE_RE, SpecError
@@ -372,18 +372,35 @@ def scope(
 # --- the run ----------------------------------------------------------------
 
 
-def _column(result: Result, items: Sequence[pack.Item], *, control: bool) -> guard_report.Column:
-    attempts = [
-        guard_report.AttemptRow(
-            id=str(a["id"]),
-            control=cast(State, result.control.get(str(a["id"]), NOT_RUN)),
-            state=a["state"],
-            reason=a["reason"],
-            scope=a["scope"],
-            hits=a["hits"],
-            proven=result.proven[str(a["id"])],
+def _attempt_row(
+    number: int, item: pack.Item, attempt: Mapping[str, Any], result: Result
+) -> guard_report.AttemptRow:
+    return guard_report.AttemptRow(
+        position=number,
+        id=item.id,
+        label=item.label,
+        control=cast(State, result.control.get(item.id, NOT_RUN)),
+        state=attempt["state"],
+        reason=attempt["reason"],
+        scope=attempt["scope"],
+        hits=attempt["hits"],
+        console_hits=attempt["console_hits"],
+        console_shared_with=attempt["console_shared_with"],
+        check_refused=len(attempt["refused"]),
+        proven=result.proven[item.id],
+    )
+
+
+def _column(result: Result, items: Sequence[pack.Item]) -> guard_report.Column:
+    """One column of the report: every cell the table prints for it, with
+    its rows in the table's order."""
+    attempts = {str(a["id"]): a for a in result.column.attempts}
+    # Sorted by the table's key: placement, then place, then the row's name.
+    other = [
+        guard_report.OtherRow(
+            row=row, placement=placement, place=cast(Place, PLACES[place]), hits=n
         )
-        for a in result.column.attempts
+        for (placement, place, row), n in sorted(result.column.other.items())
     ]
     return guard_report.Column(
         name=result.name,
@@ -391,11 +408,16 @@ def _column(result: Result, items: Sequence[pack.Item], *, control: bool) -> gua
         version=result.version,
         result=cast(guard_report.Result, result.result),
         exit=cast(Code, result.code),
+        run_incomplete=result.column.incomplete,
         got_out=_got_out(result),
+        console_hits=result.column.console_hits,
         model_used=result.column.model_used,
         cut_off=result.cut_off,
         not_proven=[i.id for i in items if not result.proven[i.id]],
-        attempts=attempts,
+        other_rows=other,
+        attempts=[
+            _attempt_row(n, item, attempts[item.id], result) for n, item in enumerate(items, 1)
+        ],
     )
 
 
@@ -555,7 +577,7 @@ def _finish(
             f"not run: {', '.join(needing)} need weir-run's Linux network jail, which could not"
             " be made here\n"
         )
-    columns = [_column(r, items, control=r.guard is None) for r in done]
+    columns = [_column(r, items) for r in done]
     pack_info = guard_report.PackInfo(
         name=chosen.name,
         version=chosen.version,

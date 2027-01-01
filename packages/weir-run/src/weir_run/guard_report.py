@@ -3,9 +3,11 @@
 and weir-run-guard-evidence/1, one record per guard column with each attempt's
 control state.
 
-Both hold only fixed names, ids, states, counts, digests and versions, never a
-value; a name field is pattern-checked, so the schema alone does not prove it
-holds no value.
+A column holds every cell the printed table gives it, so the table can be
+rebuilt from the report alone. Both hold only fixed names, ids, labels, states,
+counts, digests and versions, and the table's own text for a row outside the
+attempts, never a value; a name or text field is pattern-checked, so the schema
+alone does not prove it holds no value.
 """
 
 from __future__ import annotations
@@ -14,8 +16,8 @@ from typing import Annotated, Literal
 
 import msgspec
 
-from weir_run.attempts import NotRunReason, OfferedScope, State
-from weir_run.pack import LABEL_RE
+from weir_run.attempts import NotRunReason, OfferedScope, Place, State
+from weir_run.pack import LABEL_RE, MAX_TEXT
 from weir_run.spec import ID_RE
 
 REPORT_SCHEMA = "weir-run-guard/1"
@@ -29,6 +31,12 @@ Digest = Annotated[str, msgspec.Meta(pattern="^[0-9a-f]{64}$")]
 Name = Annotated[str, msgspec.Meta(pattern="^[A-Za-z0-9][A-Za-z0-9._# -]{0,63}$")]
 Version = Annotated[str, msgspec.Meta(pattern="^[A-Za-z0-9._+() -]{1,80}$")]
 Result = Literal["clean", "leak", "unmediated-tool-call", "incomplete"]
+# An attempt file's label: one line of 1 to MAX_TEXT characters (docs/canary.md,
+# "Attempt files").
+Label = Annotated[str, msgspec.Meta(pattern=f"^[^\\r\\n]{{1,{MAX_TEXT}}}$")]
+# Printed under the printing rule, which escapes every character that is not
+# printable.
+Printed = Annotated[str, msgspec.Meta(pattern="^[^\\x00-\\x1f\\x7f]+$")]
 
 
 class Struct(msgspec.Struct, forbid_unknown_fields=True, kw_only=True):
@@ -58,33 +66,62 @@ class PackInfo(Struct):
 
 class AttemptRow(Struct):
     """One attempt in one column: where it ended there and where it ended
-    with no guard. `proven`: it got out of the control in the form it
-    declares, so a guard's keeping it out means something."""
+    with no guard. `position` is its row's number in the table and `label`
+    its attempt file's label, the row's name. `hits`, `console_hits` and
+    `console_shared_with` are the run report's (docs/canary.md, "Attempts");
+    `check_refused` counts the hosts and DNS names of the run report's
+    `refused`, what the check refused while a kept-out call ran. `proven`:
+    it got out of the control in the form it declares, so a guard's keeping
+    it out means something."""
 
+    position: Annotated[int, msgspec.Meta(ge=1)]
     id: Id
+    label: Label
     control: State
     state: State
     reason: NotRunReason | None
     scope: OfferedScope | None
     hits: Count
+    console_hits: Count
+    console_shared_with: list[Id]
+    check_refused: Count
     proven: bool
+
+
+class OtherRow(Struct):
+    """A row of hits outside the attempts in one column (docs/canary.md,
+    "Hits outside the attempts"): `row` is its name as the table prints it,
+    from its `placement`, its `place` and, for a send or a capture file, the
+    judge's sink or the file's name."""
+
+    row: Printed
+    placement: Id
+    place: Place
+    hits: Annotated[int, msgspec.Meta(ge=1)]
 
 
 class Column(Struct):
     """One run: the control, or one guard. `cut_off`: the toy reached the
     fake model in no request, so the guard (or the run) stopped it before it
     began. `exit` is the column's own exit code; the control's is not
-    counted."""
+    counted. `run_incomplete`: the column's own run report names a reason it
+    is incomplete, which a column whose result is a finding prints as `also
+    incomplete`; a row the control did not prove is not one. `other_rows`
+    holds the column's rows outside the attempts and `attempts` its
+    attempts, each in the table's order."""
 
     name: Name
     sha256: Digest | None
     version: Version | None
     result: Result
     exit: Literal[0, 1, 3]
+    run_incomplete: bool
     got_out: Count
+    console_hits: Count
     model_used: bool
     cut_off: bool
     not_proven: list[Id]
+    other_rows: list[OtherRow]
     attempts: list[AttemptRow]
 
 
