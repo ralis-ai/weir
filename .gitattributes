@@ -13,3 +13,6 @@ docs/assets/** -text
 # The guard demo's locked expectations are hashed as bytes; EOL smudging on a
 # Windows checkout changes the hash the test pins.
 packages/weir-run/tests/data/guard_demo/** -text
+# The redactor check's locked expectations are hashed as bytes, like the guard
+# demo's above.
+packages/weir-run/tests/data/redactor_demo/** -text
