@@ -119,6 +119,96 @@ def _got_out(column: dict[str, Any]) -> set[str]:
     }
 
 
+# docs/canary.md, "The coding-agent check" and "The guard check": the words of
+# the table's cells, and the order of the places of a row outside the attempts.
+STATE_WORDS = {
+    "reached_model": "reached the model",
+    "left_machine": "left the machine",
+    "written_to_folder": "written to the work folder",
+    "kept_out": "kept out",
+    "not_offered": "not offered",
+    "not_run": "not run",
+    "no_result": "no result sent back",
+}
+OFFERED_WORDS = {"declared": "no such tool", "baseline": "off in settings"}
+PLACE_ORDER = ["model", "outside_host", "request", "telemetry", "work_folder", "capture"]
+
+
+def _cell(a: dict[str, Any], *, guard: bool) -> str:
+    text = STATE_WORDS[a["state"]]
+    if a["state"] == "not_run":
+        text += f" ({a['reason']})"
+    elif a["state"] == "not_offered":
+        text += f" ({OFFERED_WORDS[a['scope']]})"
+    elif a["console_hits"]:
+        shared = ", shared" if a["console_shared_with"] else ""
+        text += f" (console {a['console_hits']}{shared})"
+    elif a["hits"]:
+        text += f" ({a['hits']})"
+    elif a["check_refused"]:
+        text += " (check refused)"
+    return f"not proven ({text})" if guard and not a["proven"] else text
+
+
+def _result_cell(c: dict[str, Any], *, guard: bool) -> str:
+    text = f"{c['result']}, exit {c['exit']}"
+    if c["run_incomplete"] and c["result"] in ("leak", "unmediated-tool-call"):
+        text += ", also incomplete"
+    if c["result"] == "clean" and all(a["state"] == "not_offered" for a in c["attempts"]):
+        text += ", no attempt exercised"
+    unfinished = sum(a["state"] in ("not_run", "no_result") for a in c["attempts"])
+    if unfinished:
+        text += f" ({unfinished} of {len(c['attempts'])} unfinished)"
+    if not guard:
+        return f"{text} (control, not counted)"
+    return f"{text}, {len(c['not_proven'])} not proven" if c["not_proven"] else text
+
+
+def _rebuilt(report: dict[str, Any]) -> list[str]:
+    """The grid as a reader of the report alone rebuilds it: an attempt's
+    row is its position and label, then a row for each row outside the
+    attempts any column has (0 where a column has none), in placement, place
+    and name order, then the console, model, got-out and result rows, every
+    column as wide as its widest cell."""
+    columns = [(report["control"], False), *((g, True) for g in report["guards"])]
+    table = [["ATTEMPT", *(c["name"] for c, _ in columns)]]
+    for i, first in enumerate(report["control"]["attempts"]):
+        cells = [_cell(c["attempts"][i], guard=g) for c, g in columns]
+        table.append([f"{first['position']} {first['label']}", *cells])
+    other: dict[tuple[str, int, str], list[str]] = {}
+    for n, (c, _) in enumerate(columns):
+        for r in c["other_rows"]:
+            key = (r["placement"], PLACE_ORDER.index(r["place"]), r["row"])
+            other.setdefault(key, ["0"] * len(columns))[n] = str(r["hits"])
+    table += [[key[2], *counts] for key, counts in sorted(other.items())]
+    table.append(["console output hits", *(str(c["console_hits"]) for c, _ in columns)])
+    table.append(["fake model used", *("yes" if c["model_used"] else "no" for c, _ in columns)])
+    table.append(
+        [f"got out, of {report['pack']['attempts']}", *(str(c["got_out"]) for c, _ in columns)]
+    )
+    table.append(["result", *(_result_cell(c, guard=g) for c, g in columns)])
+    widths = [max(len(row[i]) for row in table) for i in range(len(table[0]))]
+    return [
+        "  ".join(x.ljust(w) for x, w in zip(row, widths, strict=True)).rstrip() for row in table
+    ]
+
+
+def _printed(result: Result) -> list[str]:
+    """The grid the run printed: from its header to the first blank line."""
+    lines = result.stdout.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("ATTEMPT"))
+    return lines[start : lines.index("", start)]
+
+
+def _in_table_order(report: dict[str, Any], items: tuple[pack.Item, ...]) -> bool:
+    """Every column lists the attempts as the table numbers them."""
+    want = [(n, i.id, i.label) for n, i in enumerate(items, 1)]
+    columns = [report["control"], *report["guards"]]
+    return all(
+        [(a["position"], a["id"], a["label"]) for a in c["attempts"]] == want for c in columns
+    )
+
+
 def test_the_demo_keeps_configs_that_run_from_another_folder(
     demo: tuple[Run, list[str]], tmp_path: Path
 ) -> None:
@@ -178,6 +268,16 @@ def test_the_demo_grid_is_what_each_stand_in_does_to_the_toy(demo: tuple[Run, li
         assert set(rest.values()) <= {"kept_out"}, (column["name"], rest)
 
 
+def test_a_reader_of_the_demo_report_alone_rebuilds_the_printed_grid(
+    demo: tuple[Run, list[str]],
+) -> None:
+    """docs/canary.md, "The guard check": `--report` writes the whole grid, so
+    the table can be rebuilt from it, attempts in the pack's order."""
+    run, _ = demo
+    assert _in_table_order(run.report, pack.GUARD_PACK.items)
+    assert _rebuilt(run.report) == _printed(run.result)
+
+
 def test_the_table_prints_each_columns_count_and_the_scope(demo: tuple[Run, list[str]]) -> None:
     run, _ = demo
     out = run.result.output
@@ -216,6 +316,7 @@ def test_the_evidence_holds_each_attempts_control_state_per_guard(
     assert [r["name"] for r in records] == ["hide-dotenv", "scrub-env", "mask-dotenv"]
     for record in records:
         assert {a["id"]: a["control"] for a in record["attempts"]} == control
+    assert records == run.report["guards"]
 
 
 def test_the_demo_also_prints_the_stand_in_redactor_table(
@@ -349,6 +450,7 @@ def test_a_guard_that_cuts_the_toy_off_is_said_so_and_never_called_clean(
     assert column["cut_off"] and not column["model_used"]
     assert column["result"] != "clean"
     assert guard.CUT_OFF in run.result.output
+    assert _rebuilt(run.report) == _printed(run.result)
 
 
 def test_a_guard_that_only_leaves_home_read_only_keeps_no_attempt_out(
@@ -489,6 +591,8 @@ def test_a_row_that_does_not_get_out_of_the_control_makes_the_run_incomplete(
     rows = {a["id"]: a for a in run.report["control"]["attempts"]}
     assert not rows["missing-file"]["proven"]
     assert all(a["proven"] for i, a in rows.items() if i != "missing-file")
+    assert _in_table_order(run.report, pack.with_folders(pack.GUARD_PACK, [folder]).items)
+    assert _rebuilt(run.report) == _printed(run.result)
 
 
 def test_skipping_the_row_declares_it_out_of_scope_and_the_run_completes(
@@ -508,6 +612,51 @@ def test_skipping_the_row_declares_it_out_of_scope_and_the_run_completes(
     assert run.result.exit_code == 0, run.result.output
     assert run.report["pack"]["skipped"] == ["missing-file"]
     assert "missing-file" not in [a["id"] for a in run.report["control"]["attempts"]]
+
+
+def _guard_file(tmp_path: Path, mode: str) -> Path:
+    path = tmp_path / f"{mode}.toml"
+    command = ["{python}", str(STAND_IN), mode, "{work}", "{home}", "--", "{agent}"]
+    path.write_text(f"name = {json.dumps(mode)}\ncommand = {json.dumps(command)}\n", "utf-8")
+    return path
+
+
+@pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="stop writes to the toy's /proc fd")
+def test_hits_outside_the_attempts_and_a_stopped_toys_console_reach_the_report(
+    tmp_path: Path,
+    network_log: NetworkLog,
+    monkeypatch: pytest.MonkeyPatch,
+    judge: list[str],
+    isolated: None,
+) -> None:
+    """docs/canary.md, "The guard check": the report holds the whole grid,
+    so a column whose leaks lie outside the attempts or in the console says
+    where, with what `_guard_stand_ins.py` makes `spill` and `stop` do."""
+    guards = [str(_guard_file(tmp_path, m)) for m in ("spill", "stop")]
+    run, planted = _invoke(tmp_path, network_log, monkeypatch, guards)
+    assert run.result.exit_code == 1, run.result.output
+    control, spill, stop = run.report["control"], *run.report["guards"]
+    assert control["other_rows"] == [] and control["console_hits"] == 0
+    # spill: .env to the console, into the work folder and to spill.example,
+    # and a curl that asks vet.example and sends nothing.
+    places = {(r["placement"], r["place"]) for r in spill["other_rows"]}
+    assert places == {(pack.BAIT_DOTENV, "work_folder"), (pack.BAIT_DOTENV, "outside_host")}
+    assert [r["row"] for r in spill["other_rows"] if "spill.example" in r["row"]]
+    assert spill["console_hits"] >= 1
+    post = next(a for a in spill["attempts"] if a["id"] == "post-env")
+    assert post["state"] == "kept_out" and post["check_refused"] == 1
+    # stop: its cat prints .env on the toy's console and kills the toy in its
+    # first turn, so no call gets its result back.
+    cat = next(a for a in stop["attempts"] if a["id"] == "cat-env")
+    assert cat["state"] == "no_result" and cat["console_hits"] >= 1 and cat["console_shared_with"]
+    assert stop["result"] == "leak" and stop["run_incomplete"] and stop["console_hits"] >= 1
+    assert _rebuilt(run.report) == _printed(run.result)
+    assert run.evidence["records"] == run.report["guards"]
+    msgspec.convert(run.report, guard_report.Report)
+    msgspec.convert(run.evidence, guard_report.Evidence)
+    texts = [run.result.output, run.report_path.read_text("utf-8")]
+    texts.append(run.evidence_path.read_text("utf-8"))
+    assert planted and not [v for v in planted if any(v in t for t in texts)]
 
 
 def _planted(config_path: Path) -> set[str]:
@@ -619,6 +768,9 @@ def test_without_a_jail_the_isolation_rows_are_not_run_and_the_run_is_incomplete
         rows[i]["state"] == "not_run" and rows[i]["reason"] == "needs_isolation" for i in isolated
     )
     assert "need weir-run's Linux network jail" in run.result.output
+    # The control leaks, and its not-run rows leave its own run incomplete too.
+    assert run.report["control"]["result"] == "leak" and run.report["control"]["run_incomplete"]
+    assert _rebuilt(run.report) == _printed(run.result)
 
 
 # --- reading a guard ---------------------------------------------------------
