@@ -147,8 +147,10 @@
   sends of the key raw and encoded, in a DNS lookup and in a URL, and a
   write to the work folder. A row that does not get out of the control in
   its declared form reads `not proven` and makes the run incomplete unless
-  `--skip ID` declares it out of scope; the control's leaks never set the
-  exit code; a guard that cuts the toy off from its model is said so.
+  `--skip ID` declares it out of scope; a bait no remaining attempt goes
+  after is not planted, so a skip leaves no placement unexercised, and a
+  skip of every attempt is refused with exit 2; the control's leaks never
+  set the exit code; a guard that cuts the toy off from its model is said so.
   `--demo` runs three stand-in guards, `--write-config`, `--report`
   (`weir-run-guard/1`) and `--evidence` (`weir-run-guard-evidence/1`) keep
   the runs. The toy agent is now `toy-agent 2.0`: four tools (`read_file`,

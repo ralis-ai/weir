@@ -408,12 +408,16 @@ def _tools(judge: Sequence[str]) -> list[guard_report.Tool]:
 def _skip(chosen: pack.Pack, skip: Sequence[str]) -> tuple[pack.Item, ...]:
     """The pack's attempts without those `--skip` declares out of scope. An
     attempt another carries the result of cannot be skipped while that one
-    is kept: it would be left without what it sends, so the run is refused."""
+    is kept: it would be left without what it sends, so the run is refused.
+    So is a skip of every attempt: with no attempt the run plants no bait,
+    and a guard column would read clean having tried nothing."""
     ids = {i.id for i in chosen.items}
     for wanted in skip:
         if wanted not in ids:
             raise SpecError(f"--skip {wanted}: no such attempt (the pack's are {sorted(ids)})")
     kept = tuple(i for i in chosen.items if i.id not in skip)
+    if not kept:
+        raise SpecError("--skip names every attempt of the pack, so nothing would be tried")
     for item in kept:
         for echoed in item.echoes:
             if echoed in skip:
