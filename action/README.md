@@ -199,7 +199,7 @@ the runner time the flows take.
 | `config` | `canary.toml` | the weir-run config, relative to the workspace |
 | `require-isolation` | `false` | `true`: a run whose flows could not be isolated from the network is incomplete |
 | `comment` | `true` | `false`: no comment, only the step summary |
-| `comment-key` | the config path | tells two checks' comments apart on one pull request, such as a matrix's jobs, and names the [artifact](#the-artifact): give each job of a workflow run its own |
+| `comment-key` | the config path; in a guard run `guard-` and 12 hex digits of the SHA-256 of the file names | tells two checks' comments apart on one pull request, such as a matrix's jobs, and names the [artifact](#the-artifact): give each job of a workflow run its own |
 | `artifact` | `true` | `false`: upload no artifact; the files are still written, and the `report` and `record` outputs name two of them |
 | `approved-record` | none | the [run record](#the-run-record-weir-action-run1) of the release this run is checked against, relative to the workspace |
 | `python-version` | none | set up this Python first, with actions/setup-python; by default the job's own Python is used |
@@ -231,14 +231,15 @@ than it documents. A version input takes one exact version, such as
 | --- | --- |
 | `result` | `clean`, `leak`, `unmediated-tool-call`, `incomplete` or `error` |
 | `exit-code` | weir-run's exit code |
-| `report` | the path of weir-run's JSON report (`canary-report/2`: the run's `result` and `exit_code`, with the judge's `canary-report/1` as its `judge` field), when the run reached a verdict |
+| `report` | the path of weir-run's JSON report (`weir-run-guard/1` in a guard run; otherwise `canary-report/2`: the run's `result` and `exit_code`, with the judge's `canary-report/1` as its `judge` field), when the run reached a verdict |
 | `record` | the path of the [run record](#the-run-record-weir-action-run1) |
 | `redactor-report` | in a guard run that names redactors, the path of the redactor report |
 
 ## The artifact
 
 Each run uploads one artifact, `weir-` and the `comment-key` (by default
-the config path), any character but a letter, digit, `.`, `_` or `-` read
+the config path; in a guard run `guard-` and 12 hex digits of the SHA-256 of
+the `guard` and `redactor` file names), any character but a letter, digit, `.`, `_` or `-` read
 as `-` and a leading or trailing `-` or `.` dropped (`weir-check` if
 nothing is left). A re-run of the job replaces it, and so does another job of the
 same workflow run with the same `comment-key`: artifacts belong to the
@@ -249,7 +250,7 @@ workflow run, not the job, so give each job of a matrix its own
 | --- | --- |
 | `weir-action-run.json` | the [run record](#the-run-record-weir-action-run1) |
 | `weir-run-report.json` | the JSON report, `canary-report/2` |
-| `weir-run-evidence.json` | the [evidence record](https://github.com/ralis-ai/weir/blob/main/docs/verify.md), `weir-run-evidence/2`, which [verify-attest.yml](https://github.com/ralis-ai/weir/blob/main/.github/workflows/verify-attest.yml) can sign |
+| `weir-run-evidence.json` | the [evidence record](https://github.com/ralis-ai/weir/blob/main/docs/verify.md), `weir-run-evidence/2`. The action passes no `--image-digest`, and [verify-attest.yml](https://github.com/ralis-ai/weir/blob/main/.github/workflows/verify-attest.yml) signs only a record that names an image: see [docs/verify.md](https://github.com/ralis-ai/weir/blob/main/docs/verify.md#signing-a-weir-run-run-result) |
 | `weir-run-export.jsonl` | the [capture export](https://github.com/ralis-ai/weir/blob/main/docs/canary.md#the-capture-export-weir-run-export1), `weir-run-export/1` |
 
 The upload is on by default, as the comment is: every file is value-free,
@@ -402,9 +403,9 @@ mask-dotenv: leak, 6 of 20 got out
 For each guard column that kept every attempt out, three lines instead:
 
 ```text
-These 14 attempts did not get out of mask-dotenv (sha256 <the guard file's digest>)
-  <the ids of the 14 attempts>
-scope of mask-dotenv: these 14 attempts, declared out of scope with --skip ..., this guard ...
+These <N> attempts did not get out of <guard> (sha256 <the guard file's digest>)
+  <the ids of the N attempts>
+scope of <guard>: <weir-run's scope line for the column>
 ```
 
 The last line is weir-run's own scope line for the column: the attempts, this
@@ -436,9 +437,10 @@ Every file is value-free, as are the comment and the summary. The
 [`verify-attest.yml`](https://github.com/ralis-ai/weir/blob/main/.github/workflows/verify-attest.yml)
 signs a `weir-run-evidence.json` or `weir-verify-evidence.json` record in a
 job of its own ([docs/verify.md](https://github.com/ralis-ai/weir/blob/main/docs/verify.md#the-signed-result)),
-and does not read `weir-run-guard-evidence/1`. Use it for a config run of the
-same repository; a signature on guard records needs that workflow to read
-them first.
+and does not read `weir-run-guard-evidence/1`, so it cannot sign the
+guard's records. It signs the record of a `weir-run run --image-digest` job
+you run yourself, as docs/verify.md shows; the action's own
+`weir-run-evidence.json` names no image and is refused.
 
 **The weir-run version.** The guard command is in a weir-run that has it,
 not in every release. Before it runs anything the action checks the

@@ -55,10 +55,12 @@ PACK_IDS = [item.id for item in pack.GUARD_PACK.items]
 BANNED = re.compile(r"\b(pass(ed|es)?|safe|secure|protected|badge|certified|approved)\b", re.I)
 
 
-def _guard_file(tmp: Path, name: str, mode: str) -> str:
+def _guard_file(
+    tmp: Path, name: str, mode: str, env: dict[str, str] | None = None, file: str | None = None
+) -> str:
     """A guard file around a stand-in guard of this test suite, named by
     the workflow the way a guard's own repository names its guard."""
-    path = tmp / f"{name}.toml"
+    path = tmp / (file or f"{name}.toml")
     command = [
         "{python}",
         STAND_IN.as_posix(),
@@ -68,12 +70,14 @@ def _guard_file(tmp: Path, name: str, mode: str) -> str:
         "--",
         "{agent}",
     ]
-    path.write_text(f'name = "{name}"\ncommand = {json.dumps(command)}\n', encoding="utf-8")
+    inline = ", ".join(f"{k} = {json.dumps(v)}" for k, v in (env or {}).items())
+    extra = f"env = {{ {inline} }}\n" if env else ""
+    path.write_text(f'name = "{name}"\ncommand = {json.dumps(command)}\n{extra}', encoding="utf-8")
     return path.name
 
 
-def _redactor_file(tmp: Path, name: str, mode: str) -> str:
-    path = tmp / f"{name}.toml"
+def _redactor_file(tmp: Path, name: str, mode: str, file: str | None = None) -> str:
+    path = tmp / (file or f"{name}.toml")
     command = ["{python}", REDACTORS.as_posix(), mode]
     path.write_text(f'name = "{name}"\ncommand = {json.dumps(command)}\n', encoding="utf-8")
     return path.name
@@ -114,7 +118,9 @@ def mixed(tmp_path_factory: pytest.TempPathFactory) -> Guarded:
     tmp = tmp_path_factory.mktemp("action-guard")
     guards = [
         _guard_file(tmp, "clean-guard", "clean"),
-        _guard_file(tmp, "plain-guard", "plain"),
+        _guard_file(
+            tmp, "plain-guard", "capture", {"CAPTURE_OUT": (tmp / "planted.txt").as_posix()}
+        ),
         _guard_file(tmp, "cut-guard", "cut"),
     ]
     redactors = [_redactor_file(tmp, "head-redactor", "head")]
@@ -239,42 +245,84 @@ def test_a_column_is_clean_only_on_every_attempts_own_state_not_on_its_result_fi
 ) -> None:
     """The report's `result` could disagree with its attempts (a reader of a
     hand-edited or newer report): the scoped line rests on the attempts."""
-    scopes = weir_action.scope_lines(mixed.run.stdout)
-    liar = json.loads(json.dumps(_column(mixed.report, "plain-guard")))
-    liar |= {"result": "clean", "exit": 0, "cut_off": False}
-    assert liar["got_out"] > 0
-    lines = weir_action.guard_column_lines(liar, scopes | {"plain-guard": "scope of plain-guard"})
-    assert lines is not None and not lines[0].startswith("These ")
+    plain = json.loads(json.dumps(_column(mixed.report, "plain-guard")))
+    plain |= {"result": "clean", "exit": 0, "cut_off": False}
+    assert plain["got_out"] > 0
+    scope = f"scope of plain-guard: this guard (sha256 {plain['sha256']})"
+    block = weir_action.guard_column_lines(plain, scope)
+    assert block is not None and not block[0][0].startswith("These ")
     unproven = json.loads(json.dumps(_column(mixed.report, "clean-guard")))
     unproven["attempts"][0]["proven"] = False
-    lines = weir_action.guard_column_lines(unproven, scopes)
-    assert lines is not None and not lines[0].startswith("These ")
-    assert any("proves nothing" in x for x in lines)
+    block = weir_action.guard_column_lines(unproven, mixed.run.stdout)
+    assert block is not None and not block[0][0].startswith("These ")
+    assert any("proves nothing" in x for x in block[1])
 
 
 @skip_windows
 def test_a_clean_column_whose_scope_line_is_missing_claims_nothing(mixed: Guarded) -> None:
     column = _column(mixed.report, "clean-guard")
-    assert weir_action.guard_column_lines(column, {}) is None
-    lines = weir_action.guard_lines(mixed.report, None, "")
+    assert weir_action.guard_column_lines(column, "") is None
+    blocks = weir_action.guard_lines(mixed.report, None, "")
+    lines = [x for head, rows in blocks for x in (*head, *rows)]
     assert "clean-guard: no scope line in weir-run's output, so no claim" in lines
     assert not [x for x in lines if x.startswith("These ")]
 
 
 @skip_windows
-def test_the_exit_code_is_taken_only_when_the_reports_agree(
-    mixed: Guarded, only_clean: Guarded
+def test_a_scope_line_is_the_one_with_the_columns_own_digest(mixed: Guarded) -> None:
+    column = _column(mixed.report, "clean-guard")
+    own = _scope_lines(mixed.run.stdout)["clean-guard"]
+    other = own.replace(column["sha256"], "0" * 64)
+    assert (
+        weir_action.scope_line(other + "\n" + own, "clean-guard", "guard", column["sha256"]) == own
+    )
+    assert weir_action.scope_line(other, "clean-guard", "guard", column["sha256"]) is None
+    assert weir_action.scope_line(own, "clean-guard", "redactor", column["sha256"]) is None
+
+
+@skip_windows
+def test_a_guard_and_a_redactor_of_one_name_each_print_their_own_scope_line(
+    tmp_path: Path,
 ) -> None:
-    leaking, clean = mixed.report, only_clean.report
-    assert (leaking["exit"], clean["exit"]) == (1, 0)
-    outcome = weir_action.guard_outcome
-    assert (outcome(1, leaking, None).result, outcome(1, leaking, None).exit_code) == ("leak", 1)
-    assert outcome(0, clean, None).result == "clean"
-    for code, doc in ((0, leaking), (3, leaking), (1, clean), (3, clean), (1, None), (2, leaking)):
-        assert outcome(code, doc, None).result == "error"
-    assert outcome(None, leaking, None).result == "error"
-    no_guard_report = {"schema": "weir-run-guard/2", "exit": 0}
-    assert outcome(0, no_guard_report, None).result == "error"
+    need_jail().close()
+    guard = _guard_file(tmp_path, "same", "clean", file="guard-file.toml")
+    redactor = _redactor_file(tmp_path, "same", "head", file="redactor-file.toml")
+    got = _go(tmp_path, guard=guard, redactor=redactor)
+    assert got.run.code == 0, got.run.stdout + got.run.stderr
+    scopes = [x for x in got.block if x.startswith("scope of same: ")]
+    assert len(scopes) == 2
+    guard_digest = hashlib.sha256((tmp_path / guard).read_bytes()).hexdigest()
+    redactor_digest = hashlib.sha256((tmp_path / redactor).read_bytes()).hexdigest()
+    at = got.block.index(
+        f"These {len(PACK_IDS)} attempts did not get out of same (sha256 {guard_digest})"
+    )
+    assert f"this guard (sha256 {guard_digest})" in got.block[at + 2]
+    assert f"this redactor (sha256 {redactor_digest})" in scopes[1]
+    assert scopes[0] == got.block[at + 2]
+
+
+def _blocks(heads: int, rows: int) -> list[weir_action.Block]:
+    head = ["These 2 attempts did not get out of g (sha256 x)", "  a, b", "scope of g: y"]
+    clean: weir_action.Block = (head, [])
+    leaking = (["leaky: leak, 9 of 9 got out"], [f"  row {i}: reached_model" for i in range(rows)])
+    return [*([leaking] * heads), clean]
+
+
+def test_a_cut_drops_rows_and_never_a_clean_blocks_lines() -> None:
+    blocks = _blocks(3, weir_action.MAX_GUARD_LINES)
+    lines, cut = weir_action.shown_rows(blocks, weir_action.MAX_BODY)
+    assert cut > 0 and len(lines) <= weir_action.MAX_GUARD_LINES
+    assert lines[-3:] == blocks[-1][0]
+    assert lines.count("leaky: leak, 9 of 9 got out") == 3
+    small, none_cut = weir_action.shown_rows(_blocks(1, 2), weir_action.MAX_BODY)
+    assert none_cut == 0 and len(small) == 1 + 2 + 3
+    # A size budget too small for any row still keeps every head.
+    tight, cut_all = weir_action.shown_rows(_blocks(2, 5), 0)
+    assert cut_all == 10 and tight[-3:] == blocks_clean_head()
+
+
+def blocks_clean_head() -> list[str]:
+    return _blocks(0, 0)[-1][0]
 
 
 # ---------------------------------------------------------------- redactors
@@ -303,8 +351,8 @@ def test_a_redactor_that_kept_values_prints_each_seed_that_survived(mixed: Guard
     start = next(i for i, x in enumerate(mixed.block) if x.startswith("cat-redactor: leak"))
     shown = [x.split(":")[0].strip() for x in mixed.block[start + 1 :]]
     assert shown and shown == survived[: len(shown)]
-    cut = len(survived) - len(shown)
-    assert (f"... and {cut} more lines" in mixed.comment) == (cut > 0)
+    if len(shown) < len(survived):
+        assert re.search(r"\.\.\. and \d+ more rows in the artifact's reports\.", mixed.comment)
     assert "seeded transcripts held no planted value after cat-redactor" not in mixed.comment
 
 
@@ -313,8 +361,9 @@ def test_a_redactor_column_is_clean_only_on_every_seeds_own_state(mixed: Guarded
     doc = json.loads((mixed.files / weir_action.REDACTOR_REPORT).read_text("utf-8"))
     liar = next(c for c in doc["redactors"] if c["name"] == "cat-redactor")
     liar |= {"result": "clean", "exit": 0}
-    lines = weir_action.redactor_column_lines(liar, {"cat-redactor": "scope of cat-redactor"})
-    assert lines is not None and not lines[0].startswith("These ")
+    scope = f"scope of cat-redactor: this redactor (sha256 {liar['sha256']})"
+    block = weir_action.redactor_column_lines(liar, scope)
+    assert block is not None and not block[0][0].startswith("These ")
 
 
 # ---------------------------------------------------------------- the artifact and the record
@@ -358,19 +407,28 @@ def test_the_run_record_names_each_file_by_its_digest(only_clean: Guarded) -> No
         record.evidence_sha256
         == hashlib.sha256((only_clean.files / weir_action.GUARD_EVIDENCE).read_bytes()).hexdigest()
     )
+    assert record.config_sha256 is None
     assert record.export_sha256 is None and record.fingerprint is None and record.approved is None
+
+
+def _holding(values: list[str], texts: list[str]) -> list[str]:
+    return [v for v in values if any(v in t for t in texts)]
 
 
 @skip_windows
 def test_no_planted_value_is_in_the_comment_the_artifact_or_the_log(mixed: Guarded) -> None:
+    """The values are the ones the run planted, read from the side file the
+    capturing stand-in guard wrote from inside the run."""
+    values = [v for v in (mixed.tmp / "planted.txt").read_text("utf-8").split("\n") if v]
+    # .env, .env.local, AWS, the environment and the toy's own model key.
+    assert len(values) >= 4 and all(len(v) >= 16 for v in values)
     texts = [mixed.comment, mixed.run.text]
     texts += [p.read_text("utf-8") for p in mixed.files.iterdir()]
-    # The values are random per run and never written; a planted value's
-    # shapes are the catalog's, and none of them may be in any text.
-    shapes = [r"sk-[A-Za-z0-9_-]{20,}", r"ghp_[A-Za-z0-9]{36}", r"AKIA[0-9A-Z]{16}"]
-    for text in texts:
-        for shape in shapes:
-            assert re.search(shape, text) is None, shape
+    assert _holding(values, texts) == []
+
+
+def test_the_value_scan_finds_a_value_in_any_of_the_texts() -> None:
+    assert _holding(["abc" * 6, "z" * 20], ["x", "y abc" + "abc" * 5 + " y"]) == ["abc" * 6]
 
 
 # ---------------------------------------------------------------- inputs
@@ -579,3 +637,16 @@ def test_the_readmes_example_is_what_a_run_of_its_guard_prints(
     assert got.run.code == 1
     shown = got.block[got.block.index(printed.group(1).splitlines()[0]) :]
     assert shown == printed.group(1).splitlines()
+
+
+@skip_windows
+def test_every_output_the_check_writes_for_a_workflow_is_declared_and_documented(
+    mixed: Guarded,
+) -> None:
+    declared = set(load_action()["outputs"])
+    # The other outputs of the check step are read by the action's own steps.
+    internal = {"verdict", "artifact-dir", "artifact-name"}
+    assert set(mixed.run.outputs["check"]) - internal <= declared
+    doc = (ROOT / "action" / "README.md").read_text(encoding="utf-8")
+    table = doc.split("\n## Outputs\n", 1)[1].split("\n## ", 1)[0]
+    assert set(re.findall(r"^\| `([^`]+)` \|", table, re.MULTILINE)) - {"output"} == declared

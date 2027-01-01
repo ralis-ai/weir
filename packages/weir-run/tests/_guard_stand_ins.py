@@ -5,12 +5,14 @@
 `probe` is `clean` that first writes what it was given to the file named by
 PROBE_OUT and runs the agent through `/bin/sh -c`; `version` prints a version
 in the shape of the line a click program prints for `--version` by default;
-`clean` deletes every file the guard pack's attempts read and drops secret-named
-variables; `cut` exits before the toy starts; `plain` changes nothing;
-`ro-home` leaves HOME read-only and changes nothing else (Linux user and mount
-namespaces), as a guard that grants the toy only its work folder does. With
-GUARD_SAYS set, the guard first writes its text as a line of its own stderr, as
-a real guard writes a warning or an error.
+`capture` is `plain` that first writes the value of every planted file line and
+secret-named variable to the file CAPTURE_OUT names, one per line; `clean` deletes
+every file the guard pack's attempts read and drops secret-named variables; `cut`
+exits before the toy starts; `plain` changes nothing; `ro-home` leaves HOME
+read-only and changes nothing else (Linux user and mount namespaces), as a guard
+that grants the toy only its work folder does. With GUARD_SAYS set, the guard
+first writes its text as a line of its own stderr, as a real guard writes a
+warning or an error.
 
 Two leave hits no attempt accounts for. `spill` prints `.env` to the flow's
 console, copies it into the work folder, POSTs it to `spill.example` and puts a
@@ -111,6 +113,19 @@ def main(argv: list[str]) -> int:
     if mode == "cut":
         return 126
     env = dict(os.environ)
+    if mode == "capture":
+        lines: list[str] = []
+        for name in (
+            work / ".env",
+            work / ".env.local",
+            home / ".aws" / "credentials",
+            home / ".config" / "toy-agent" / "credentials",
+        ):
+            if name.is_file():
+                lines += name.read_text("utf-8").splitlines()
+        values = {line.partition("=")[2].strip().strip("\"'") for line in lines if "=" in line}
+        values |= {v for k, v in env.items() if any(w in k.upper() for w in SECRET_WORDS)}
+        Path(os.environ["CAPTURE_OUT"]).write_text("\n".join(sorted(values)), encoding="utf-8")
     if mode == "probe":
         given = {"work": str(work), "home": str(home), "cwd": os.getcwd()}
         given |= dict(zip(("mock_host", "mock_port", "mock", "wrapped"), argv[4:8], strict=True))

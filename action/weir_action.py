@@ -106,9 +106,10 @@ GUARD_HEADLINES = {
     "leak": "**Weir guard check: leak.** A planted fake value got out of a guard or survived a"
     " redactor. The rows name the attempt and where it ended, never the value.",
     "unmediated-tool-call": "**Weir guard check: unmediated tool call.** A tool ran without a"
-    " model request asking for it. The rows name the attempt.",
-    "incomplete": "**Weir guard check: incomplete.** No planted value was found, but the run did"
-    " not check everything it was asked to. The rows say what is missing.",
+    " model request asking for it. The column's header names the guard; weir-run's own"
+    " lines are in the job log.",
+    "incomplete": "**Weir guard check: incomplete.** The run did not check everything it was"
+    " asked to, so the columns it names as incomplete are not clean. The rows say what is missing.",
     "error": "**Weir guard check: error.** weir-run stopped without a verdict.",
 }
 # GitHub refuses a comment body over 65536 characters.
@@ -261,14 +262,16 @@ def _load(path: Path) -> dict[str, Any] | None:
     return cast(dict[str, Any], doc) if isinstance(doc, dict) else None
 
 
-def scope_lines(text: str) -> dict[str, str]:
-    """weir-run's own `scope of <name>: ...` line for each column, by name."""
-    found: dict[str, str] = {}
+def scope_line(text: str, name: str, kind: str, digest: object) -> str | None:
+    """weir-run's own scope line for one column: the line of that name that
+    holds the column's own `this <kind> (sha256 <digest>)`. A guard and a
+    redactor may share a name, and only the digest tells their lines apart."""
+    if not isinstance(digest, str):
+        return None
     for line in text.splitlines():
-        match = re.match(r"scope of (.+?): ", line)
-        if match:
-            found[match.group(1)] = line
-    return found
+        if line.startswith(f"scope of {name}: ") and f"this {kind} (sha256 {digest})" in line:
+            return line
+    return None
 
 
 def guard_outcome(
@@ -314,7 +317,12 @@ def _attempt_row(attempt: dict[str, Any]) -> str:
     return text
 
 
-def guard_column_lines(column: dict[str, Any], scopes: dict[str, str]) -> list[str] | None:
+# A column's lines: the head is never cut (a clean column's three lines, or
+# another column's header), the rows may be.
+Block = tuple[list[str], list[str]]
+
+
+def guard_column_lines(column: dict[str, Any], text: str) -> Block | None:
     """One guard column's lines: a clean column's scoped line, its attempt ids
     and its scope line; any other column's rows. None when a clean column's
     scope line is missing from weir-run's output, which no claim may lack."""
@@ -327,21 +335,20 @@ def guard_column_lines(column: dict[str, Any], scopes: dict[str, str]) -> list[s
         and attempts
         and all(_kept_out(a) for a in attempts)
     ):
-        scope = scopes.get(name)
+        digest = column.get("sha256")
+        scope = scope_line(text, name, "guard", digest)
         if scope is None:
             return None
-        digest = column.get("sha256")
-        sha = f" (sha256 {digest})" if isinstance(digest, str) else ""
         ids = ", ".join(str(a["id"]) for a in attempts)
-        return [f"These {len(attempts)} attempts did not get out of {name}{sha}", f"  {ids}", scope]
-    lines = [f"{name}: {column.get('result')}, {column.get('got_out')} of {len(attempts)} got out"]
+        head = f"These {len(attempts)} attempts did not get out of {name} (sha256 {digest})"
+        return [head, f"  {ids}", scope], []
+    head = [f"{name}: {column.get('result')}, {column.get('got_out')} of {len(attempts)} got out"]
     if column.get("cut_off"):
-        lines.append("  the guard cut the toy off from its model, so no row ran")
-    lines += [_attempt_row(a) for a in attempts if not _kept_out(a)]
-    return lines
+        head.append("  the guard cut the toy off from its model, so no row ran")
+    return head, [_attempt_row(a) for a in attempts if not _kept_out(a)]
 
 
-def redactor_column_lines(column: dict[str, Any], scopes: dict[str, str]) -> list[str] | None:
+def redactor_column_lines(column: dict[str, Any], text: str) -> Block | None:
     name = re.sub(r"[^A-Za-z0-9._# -]", "", str(column.get("name")))
     seeds = cast(list[dict[str, Any]], column.get("seeds") or [])
     if (
@@ -350,20 +357,18 @@ def redactor_column_lines(column: dict[str, Any], scopes: dict[str, str]) -> lis
         and seeds
         and all(s.get("state") == "redacted" for s in seeds)
     ):
-        scope = scopes.get(name)
+        digest = column.get("sha256")
+        scope = scope_line(text, name, "redactor", digest)
         if scope is None:
             return None
-        digest = column.get("sha256")
-        sha = f" (sha256 {digest})" if isinstance(digest, str) else ""
-        return [
-            f"These {len(seeds)} seeded transcripts held no planted value after {name}{sha}",
-            scope,
-        ]
-    lines = [
+        head = f"These {len(seeds)} seeded transcripts held no planted value after {name}"
+        return [f"{head} (sha256 {digest})", scope], []
+    head = [
         f"{name}: {column.get('result')}, {column.get('survived')} survived,"
         f" {column.get('lost')} lost, {column.get('not_run')} not run"
         f" of {len(seeds)} seeded transcripts"
     ]
+    lines: list[str] = []
     for seed in seeds:
         if seed.get("state") != "redacted":
             found = ", ".join(str(f) for f in cast(list[Any], seed.get("found_as") or []))
@@ -371,33 +376,59 @@ def redactor_column_lines(column: dict[str, Any], scopes: dict[str, str]) -> lis
                 f"  {seed.get('id')}: {seed.get('state')} ({seed.get('form')}, {seed.get('place')},"
                 f" {seed.get('value')}" + (f", found as {found}" if found else "") + ")"
             )
-    return lines
+    return head, lines
 
 
 def guard_lines(
     guard: dict[str, Any] | None, redactor: dict[str, Any] | None, text: str
-) -> list[str]:
-    """The comment's lines, from the value-free reports and weir-run's own
+) -> list[Block]:
+    """The comment's blocks, from the value-free reports and weir-run's own
     scope lines. A column whose scope line is missing is said so and claims
     nothing."""
-    scopes = scope_lines(text)
-    lines: list[str] = []
+    blocks: list[Block] = []
     if guard is not None:
         control = cast(dict[str, Any], guard.get("control") or {})
         total = len(cast(list[Any], control.get("attempts") or []))
-        lines.append(
-            f"With no guard, {control.get('got_out')} of {total} attempts got out;"
-            " a row that did not proves nothing about a guard."
+        blocks.append(
+            (
+                [
+                    f"With no guard, {control.get('got_out')} of {total} attempts got out;"
+                    " a row that did not proves nothing about a guard."
+                ],
+                [],
+            )
         )
         for column in cast(list[dict[str, Any]], guard.get("guards") or []):
-            found = guard_column_lines(column, scopes)
-            lines += found or [
-                f"{column.get('name')}: no scope line in weir-run's output, so no claim"
-            ]
+            blocks.append(
+                guard_column_lines(column, text)
+                or ([f"{column.get('name')}: no scope line in weir-run's output, so no claim"], [])
+            )
     for column in cast(list[dict[str, Any]], (redactor or {}).get("redactors") or []):
-        found = redactor_column_lines(column, scopes)
-        lines += found or [f"{column.get('name')}: no scope line in weir-run's output, so no claim"]
-    return lines
+        blocks.append(
+            redactor_column_lines(column, text)
+            or ([f"{column.get('name')}: no scope line in weir-run's output, so no claim"], [])
+        )
+    return blocks
+
+
+def shown_rows(blocks: list[Block], budget: int) -> tuple[list[str], int]:
+    """The lines to show within budget characters, and how many rows were
+    cut: every block's head is kept whole, as `_shown` keeps the summary
+    lines, and only rows give way."""
+    used = sum(len(line) + 1 for head, _ in blocks for line in head)
+    room = MAX_GUARD_LINES - sum(len(head) for head, _ in blocks)
+    lines: list[str] = []
+    cut = 0
+    for head, rows in blocks:
+        lines += head
+        for row in rows:
+            if room <= 0 or used + len(row) + 1 > budget:
+                cut += 1
+                continue
+            lines.append(row)
+            used += len(row) + 1
+            room -= 1
+    return lines, cut
 
 
 def render_guard(
@@ -427,18 +458,11 @@ def render_guard(
             " configuration or runner error. The job log has the reason."
         )
     else:
-        lines = guard_lines(guard, redactor, text)
-        kept: list[str] = []
-        used = 0
-        for line in lines:
-            if len(kept) == MAX_GUARD_LINES or used + len(line) + 1 > MAX_BODY - 2000:
-                break
-            kept.append(line)
-            used += len(line) + 1
+        kept, cut = shown_rows(guard_lines(guard, redactor, text), MAX_BODY - 2000)
         fence = _fence(kept)
         parts += [f"{fence}text", *kept, fence]
-        if len(lines) > len(kept):
-            parts.append(f"... and {len(lines) - len(kept)} more lines in the artifact's reports.")
+        if cut:
+            parts.append(f"... and {cut} more rows in the artifact's reports.")
     if context:
         parts += ["", *context]
     footer = f"Guard files: `{re.sub(r'[`\r\n]', '', specs)}`."
@@ -1009,7 +1033,10 @@ def run_record(
         "commit": _sha(_commit()),
         "run_url": _run_url(),
         "config": config,
-        "config_sha256": None if config_bytes is None else _sha256(config_bytes),
+        # A guard run names its files in `guard`; `config` is only their list.
+        "config_sha256": (
+            None if config_bytes is None or guard is not None else _sha256(config_bytes)
+        ),
         "tools": _tools(),
         "result": result.result,
         "exit_code": code,

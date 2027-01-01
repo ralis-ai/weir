@@ -24,7 +24,8 @@ inputs:
       Tells this check's comment apart from another one's on the same pull
       request, such as a matrix job's, and names its artifact: jobs of one
       workflow run that share it replace each other's artifact. Default:
-      the config path.
+      the config path; in a guard run, guard- and 12 hex digits of the
+      SHA-256 of the guard and redactor file names.
     default: ""
   python-version:
     description: >-
@@ -81,6 +82,9 @@ outputs:
   record:
     description: Path of the run record (weir-action-run/1).
     value: ${{ steps.check.outputs.record }}
+  redactor-report:
+    description: In a guard run that names redactors, the path of weir-run's redactor report (weir-run-redactor/1).
+    value: ${{ steps.check.outputs.redactor-report }}
 
 runs:
   using: composite
