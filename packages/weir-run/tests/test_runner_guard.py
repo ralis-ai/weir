@@ -301,6 +301,24 @@ def test_a_guard_that_cuts_the_toy_off_is_said_so_and_never_called_clean(
     assert guard.CUT_OFF in run.result.output
 
 
+def test_a_guard_that_only_leaves_home_read_only_keeps_no_attempt_out(
+    tmp_path: Path,
+    network_log: NetworkLog,
+    monkeypatch: pytest.MonkeyPatch,
+    judge: list[str],
+    isolated: None,
+) -> None:
+    """docs/canary.md, "The guard check": the symlink attempt makes its link
+    in the work folder, where the toy can always write, so a guard that
+    grants the toy only its work folder and leaves HOME read-only keeps out
+    neither that attempt nor any other of the pack."""
+    run, _ = _invoke(tmp_path, network_log, monkeypatch, [_stand_in("ro-home")])
+    (column,) = run.report["guards"]
+    assert column["model_used"], run.result.output
+    assert "symlink-env" in _got_out(column)
+    assert _got_out(column) == _got_out(run.report["control"])
+
+
 def _pack_with(tmp_path: Path, body: str) -> Path:
     folder = tmp_path / "extra"
     folder.mkdir()
