@@ -12,8 +12,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -219,6 +221,49 @@ def test_the_demo_also_prints_the_stand_in_redactor_table(
     run, _ = demo
     assert "transcript redactors, 378 seeded transcripts each" in run.result.output
     assert "prefix-redactor" in run.result.output
+
+
+def _os_platform() -> dict[str, str]:
+    """The platform as the operating system's own tools print it, apart from
+    the Python call weir-run reads it with: `uname`, or on Windows the build
+    in what `ver` prints (which ends in a revision the build does not carry)
+    and the variable Windows sets to the machine's architecture."""
+    if sys.platform == "win32":
+        printed = subprocess.run(
+            ["cmd", "/c", "ver"], capture_output=True, text=True, check=True
+        ).stdout
+        build = re.search(r"(\d+\.\d+\.\d+)", printed)
+        assert build, printed
+        machine = os.environ.get("PROCESSOR_ARCHITEW6432") or os.environ["PROCESSOR_ARCHITECTURE"]
+        return {"system": "Windows", "release": build.group(1), "machine": machine}
+
+    def uname(flag: str) -> str:
+        done = subprocess.run(["uname", flag], capture_output=True, text=True, check=True)
+        return done.stdout.strip()
+
+    return {"system": uname("-s"), "release": uname("-r"), "machine": uname("-m")}
+
+
+def test_every_columns_scope_and_each_output_name_the_platform_it_ran_on(
+    demo: tuple[Run, list[str]],
+) -> None:
+    """docs/canary.md, "The guard check": a guard that leans on the kernel
+    can keep out other rows on another kernel with the same file and version,
+    so every column's scope line, the report, the evidence and each kept
+    record name the platform the run measured on."""
+    run, _ = demo
+    where = _os_platform()
+    said = f"this platform ({where['system']}, kernel {where['release']}, {where['machine']})"
+    lines = run.result.output.splitlines()
+    for name in [run.report["control"]["name"], *(c["name"] for c in run.report["guards"])]:
+        (line,) = [x for x in lines if x.startswith(f"scope of {name}: ")]
+        assert said in line, line
+    assert run.report["platform"] == where
+    assert run.evidence["platform"] == where
+    records = sorted(run.kept.glob("*.record.json"))
+    assert len(records) == 4
+    for record in records:
+        assert json.loads(record.read_text("utf-8"))["platform"] == where, record.name
 
 
 def test_a_cut_off_guard_is_not_confused_with_a_clean_one(demo: tuple[Run, list[str]]) -> None:
@@ -436,6 +481,28 @@ def test_a_guards_command_wraps_the_agent_where_it_names_it() -> None:
     command = guard.flow_command(g, ["/p/agent", "--x"])
     assert command[:2] == ["wrap", "--flag"]
     assert command.index("--after") > command.index("/p/agent")
+
+
+# --- the platform ------------------------------------------------------------
+
+
+def test_the_platform_is_what_the_operating_system_reports() -> None:
+    """docs/canary.md, "The guard check": the kernel release on Linux and
+    macOS, and on Windows its build, since its release names only the
+    product that many builds share."""
+    assert msgspec.to_builtins(guard.this_platform()) == _os_platform()
+
+
+def test_a_platform_value_the_system_leaves_empty_reads_unknown_and_still_decodes() -> None:
+    """Python's platform module gives an empty string for a value it cannot
+    determine, which the report's schema holds no place for."""
+    where = guard.platform_of("", "6.6.87.2-microsoft-standard-WSL2", "")
+    assert msgspec.to_builtins(where) == {
+        "system": "unknown",
+        "release": "6.6.87.2-microsoft-standard-WSL2",
+        "machine": "unknown",
+    }
+    msgspec.convert(msgspec.to_builtins(where), guard_report.Platform)
 
 
 # --- the toy -----------------------------------------------------------------

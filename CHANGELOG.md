@@ -149,6 +149,10 @@
   its declared form reads `not proven` and makes the run incomplete unless
   `--skip ID` declares it out of scope; the control's leaks never set the
   exit code; a guard that cuts the toy off from its model is said so.
+  Each column's scope line, the report, the evidence and each kept record
+  name the platform the run measured on (the operating system, its kernel
+  release, or on Windows its build, and the machine's architecture), since
+  a guard that leans on the kernel can keep out other rows on another one.
   `--demo` runs three stand-in guards, `--write-config`, `--report`
   (`weir-run-guard/1`) and `--evidence` (`weir-run-guard-evidence/1`) keep
   the runs. The toy agent is now `toy-agent 2.0`: four tools (`read_file`,

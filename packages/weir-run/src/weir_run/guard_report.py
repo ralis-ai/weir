@@ -1,11 +1,11 @@
 """What `weir-run guard --report` and `--evidence` write (docs/canary.md,
 "The guard check"): weir-run-guard/1, the whole grid with the control column,
 and weir-run-guard-evidence/1, one record per guard column with each attempt's
-control state.
+control state. Both name the platform the columns ran on.
 
-Both hold only fixed names, ids, states, counts, digests and versions, never a
-value; a name field is pattern-checked, so the schema alone does not prove it
-holds no value.
+Both hold only fixed names, ids, states, counts, digests, versions and the
+platform, never a value; a name field is pattern-checked, so the schema alone
+does not prove it holds no value.
 """
 
 from __future__ import annotations
@@ -38,6 +38,20 @@ class Struct(msgspec.Struct, forbid_unknown_fields=True, kw_only=True):
 class Tool(Struct):
     name: Annotated[str, msgspec.Meta(pattern="^[a-z0-9][a-z0-9.-]{0,39}$")]
     version: Annotated[str, msgspec.Meta(pattern="^[0-9][0-9A-Za-z.+-]{0,63}$")]
+
+
+class Platform(Struct):
+    """The machine every column of one run ran on, as its operating system
+    reports it: `system` (such as `Linux`, `Darwin` or `Windows`), `release`
+    (the kernel release; on Windows the build, such as `10.0.22631`) and
+    `machine` (such as `x86_64` or `arm64`). A guard that leans on the kernel
+    can keep out other rows on another kernel, so this is part of the claim.
+    A value the operating system does not give reads `unknown`. It never
+    names the machine's host name."""
+
+    system: Version
+    release: Version
+    machine: Version
 
 
 class Added(Struct):
@@ -93,6 +107,7 @@ class Report(Struct):
     tools: list[Tool]
     pack: PackInfo
     toy_version: Version
+    platform: Platform
     exit: Literal[0, 1, 3]
     control: Column
     guards: list[Column]
@@ -105,6 +120,7 @@ class Evidence(Struct):
     tools: list[Tool]
     pack: PackInfo
     toy_version: Version
+    platform: Platform
     exit: Literal[0, 1, 3]
     records: list[Column]
 

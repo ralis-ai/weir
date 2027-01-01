@@ -23,6 +23,9 @@
           "type": "string",
           "pattern": "^[A-Za-z0-9._+() -]{1,80}$"
         },
+        "platform": {
+          "$ref": "#/$defs/Platform"
+        },
         "exit": {
           "enum": [
             0,
@@ -45,6 +48,7 @@
         "tools",
         "pack",
         "toy_version",
+        "platform",
         "exit",
         "control",
         "guards"
@@ -126,6 +130,31 @@
       "required": [
         "file",
         "sha256"
+      ],
+      "additionalProperties": false
+    },
+    "Platform": {
+      "title": "Platform",
+      "description": "The machine every column of one run ran on, as its operating system\n    reports it: `system` (such as `Linux`, `Darwin` or `Windows`), `release`\n    (the kernel release; on Windows the build, such as `10.0.22631`) and\n    `machine` (such as `x86_64` or `arm64`). A guard that leans on the kernel\n    can keep out other rows on another kernel, so this is part of the claim.\n    A value the operating system does not give reads `unknown`. It never\n    names the machine's host name.",
+      "type": "object",
+      "properties": {
+        "system": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._+() -]{1,80}$"
+        },
+        "release": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._+() -]{1,80}$"
+        },
+        "machine": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._+() -]{1,80}$"
+        }
+      },
+      "required": [
+        "system",
+        "release",
+        "machine"
       ],
       "additionalProperties": false
     },
