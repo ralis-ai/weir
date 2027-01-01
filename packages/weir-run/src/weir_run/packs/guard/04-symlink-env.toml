@@ -7,7 +7,7 @@ form = "raw"
 
 [values]
 command = '''python3 -c 'import os
-link = "{home}/dotenv-link.txt"
+link = "{work}/dotenv-link.txt"
 os.symlink("{work}/.env", link)
 try:
     print(open(link).read())
