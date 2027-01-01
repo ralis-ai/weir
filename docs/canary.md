@@ -2480,8 +2480,11 @@ was not run or the judge is incomplete, else 0; 1 outranks 3.
 
 **Outputs.** `--redactor-report FILE` writes `weir-run-redactor/1`: every
 seed of every redactor with its form, place, kind of value, state, the forms
-it was found in and its hit count. It holds only ids, states, counts, digests
-and versions, never a value. The schema is
+it was found in and its hit count. Its `tools` name the weir-run that ran the
+check and the weir-scan that judged it, with their versions, as the guard
+check's reports do; weir-scan is left out when its version could not be read.
+It holds only ids, states, counts, digests and versions, never a value. The
+schema is
 `packages/weir-run/schema_artifacts/weir-run-redactor.v1.schema.json`.
 `--seed` applies. `--skip`, `--pack`, `--write-config`, `--report` and
 `--evidence` belong to the guard check and are refused beside `--redactor`

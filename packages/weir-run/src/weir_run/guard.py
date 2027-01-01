@@ -399,10 +399,13 @@ def _column(result: Result, items: Sequence[pack.Item], *, control: bool) -> gua
     )
 
 
-def _tools(judge: Sequence[str]) -> list[guard_report.Tool]:
-    tools = [guard_report.Tool(name="weir-run", version=version("weir-run"))]
-    found = verify.tool_version([*judge, "--version"])
-    return tools + ([guard_report.Tool(name="weir-scan", version=found)] if found else [])
+def report_tools(judge: Sequence[str]) -> list[guard_report.Tool]:
+    """The tools a report names: this weir-run, and the judge when its
+    `weir --version` prints a version. The version is read in the judge's
+    own environment, since a weir-scan in a user site starts in no other."""
+    found = verify.tool_version([*judge, "--version"], judge_cli.environment())
+    weir_run = guard_report.Tool(name="weir-run", version=version("weir-run"))
+    return [weir_run] + ([guard_report.Tool(name="weir-scan", version=found)] if found else [])
 
 
 def _skip(chosen: pack.Pack, skip: Sequence[str]) -> tuple[pack.Item, ...]:
@@ -563,7 +566,7 @@ def _finish(
         skipped=list(skip),
         added=[guard_report.Added(file=e.label, sha256=e.sha256) for e in chosen.extras],
     )
-    tools = _tools(judge)
+    tools = report_tools(judge)
     if report is not None:
         doc = guard_report.Report(
             schema=guard_report.REPORT_SCHEMA,
