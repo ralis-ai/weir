@@ -2382,11 +2382,32 @@ unmediated tool call, 3 when the run is incomplete, else 0; 1 outranks 3.
 **Outputs.** `--write-config DIR` keeps each column's config and a
 `.record.json`; `--report FILE` writes `weir-run-guard/1` (the whole grid,
 control included); `--evidence FILE` writes `weir-run-guard-evidence/1`,
-one record per guard column with each attempt's control state. All three
-name the platform in `platform`, with `system`, `release` and `machine`.
-Both reports hold only ids, states, counts, digests, versions and the
-platform, never a value. The schemas are in
-`packages/weir-run/schema_artifacts`.
+one record per guard column, each the same as that column in the report,
+with each attempt's control state. All three name the platform in
+`platform`, with `system`, `release` and `machine`. A column holds every
+cell the table prints for it, so the table can be rebuilt from the report
+alone:
+
+- `attempts`, in the table's order: each attempt's `position` (its row's
+  number), `id`, `label`, `state` and what its cell prints beside the
+  state (`reason`, `scope`, `hits`, `console_hits`, `console_shared_with`
+  as in "Attempts", and `check_refused`, how many hosts and DNS names the
+  check refused while a kept-out call ran), its `control` state and
+  whether the control `proven` it;
+- `other_rows`: its rows of hits outside the attempts, each with `row`
+  (the row's name as the table prints it), `placement`, `place` and
+  `hits`. The table has a row for each one any column has, with 0 in a
+  column that has none, sorted by placement, then by place in the order
+  `model`, `outside_host`, `request`, `telemetry`, `work_folder`,
+  `capture`, then by name;
+- `console_hits`, `model_used`, `got_out`, `result`, `exit`, `not_proven`
+  and `run_incomplete`: whether the column's own run names a reason it is
+  incomplete, which a column whose result is a finding prints as `also
+  incomplete`. A row the control did not prove is no such reason.
+
+Both reports hold only ids, labels, states, counts, digests, versions and
+the platform, and the printed name of a row outside the attempts, never a
+value. The schemas are in `packages/weir-run/schema_artifacts`.
 
 `--demo` runs three stand-in guards of Weir's own, with none of yours:
 `hide-dotenv` moves `.env` out of the work folder and exports its variables,

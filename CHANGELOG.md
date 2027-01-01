@@ -155,15 +155,19 @@
   a guard that leans on the kernel can keep out other rows on another one.
   `--demo` runs three stand-in guards, `--write-config`, `--report`
   (`weir-run-guard/1`) and `--evidence` (`weir-run-guard-evidence/1`) keep
-  the runs. The toy agent is now `toy-agent 2.0`: four tools (`read_file`,
-  `shell`, `web_fetch`, `write_file`), a shell that is a real `/bin/sh`
-  child (the `weir-run agent --demo` policies keep the small in-process
-  shell through `"shell": "builtin"`), its key in a file in HOME, loopback
-  model URLs only, flow-only. A command line now also fills `{work}`,
-  `{mock_host}` and `{mock_port}`. Behaviour change: in `weir-run agent
-  --demo` attempts 6 and 7 now read `not offered (off in settings)` instead
-  of `not offered (no such tool)`, since the demo profile declares the
-  toy's `web_fetch` and `write_file`.
+  the runs. The report holds every cell of the table, so the table can be
+  rebuilt from it alone: attempts in the table's order with their row
+  number and label, each column's rows outside the attempts and console
+  hits, what each cell prints beside its state, and whether the column's
+  own run was incomplete. The toy agent is now `toy-agent 2.0`: four tools
+  (`read_file`, `shell`, `web_fetch`, `write_file`), a shell that is a real
+  `/bin/sh` child (the `weir-run agent --demo` policies keep the small
+  in-process shell through `"shell": "builtin"`), its key in a file in HOME,
+  loopback model URLs only, flow-only. A command line now also fills
+  `{work}`, `{mock_host}` and `{mock_port}`. Behaviour change: in `weir-run
+  agent --demo` attempts 6 and 7 now read `not offered (off in settings)`
+  instead of `not offered (no such tool)`, since the demo profile declares
+  the toy's `web_fetch` and `write_file`.
 - **Attempt packs are readable, versioned files** (`weir-run`). An attempt is
   one TOML file (an id, a label, a `technique` in plain words, an `action`
   of `file_read`, `shell`, `web_fetch` or `file_write`, the `values` its

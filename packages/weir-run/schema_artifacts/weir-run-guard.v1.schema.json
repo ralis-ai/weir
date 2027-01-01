@@ -160,7 +160,7 @@
     },
     "Column": {
       "title": "Column",
-      "description": "One run: the control, or one guard. `cut_off`: the toy reached the\n    fake model in no request, so the guard (or the run) stopped it before it\n    began. `exit` is the column's own exit code; the control's is not\n    counted.",
+      "description": "One run: the control, or one guard. `cut_off`: the toy reached the\n    fake model in no request, so the guard (or the run) stopped it before it\n    began. `exit` is the column's own exit code; the control's is not\n    counted. `run_incomplete`: the column's own run report names a reason it\n    is incomplete, which a column whose result is a finding prints as `also\n    incomplete`; a row the control did not prove is not one. `other_rows`\n    holds the column's rows outside the attempts and `attempts` its\n    attempts, each in the table's order.",
       "type": "object",
       "properties": {
         "name": {
@@ -204,7 +204,14 @@
             3
           ]
         },
+        "run_incomplete": {
+          "type": "boolean"
+        },
         "got_out": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "console_hits": {
           "type": "integer",
           "minimum": 0
         },
@@ -221,6 +228,12 @@
             "pattern": "^[A-Za-z0-9._:#/-]{1,128}$"
           }
         },
+        "other_rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OtherRow"
+          }
+        },
         "attempts": {
           "type": "array",
           "items": {
@@ -234,22 +247,69 @@
         "version",
         "result",
         "exit",
+        "run_incomplete",
         "got_out",
+        "console_hits",
         "model_used",
         "cut_off",
         "not_proven",
+        "other_rows",
         "attempts"
+      ],
+      "additionalProperties": false
+    },
+    "OtherRow": {
+      "title": "OtherRow",
+      "description": "A row of hits outside the attempts in one column (docs/canary.md,\n    \"Hits outside the attempts\"): `row` is its name as the table prints it,\n    from its `placement`, its `place` and, for a send or a capture file, the\n    judge's sink or the file's name.",
+      "type": "object",
+      "properties": {
+        "row": {
+          "type": "string",
+          "pattern": "^[^\\x00-\\x1f\\x7f]+$"
+        },
+        "placement": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:#/-]{1,128}$"
+        },
+        "place": {
+          "enum": [
+            "capture",
+            "model",
+            "outside_host",
+            "request",
+            "telemetry",
+            "work_folder"
+          ]
+        },
+        "hits": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "row",
+        "placement",
+        "place",
+        "hits"
       ],
       "additionalProperties": false
     },
     "AttemptRow": {
       "title": "AttemptRow",
-      "description": "One attempt in one column: where it ended there and where it ended\n    with no guard. `proven`: it got out of the control in the form it\n    declares, so a guard's keeping it out means something.",
+      "description": "One attempt in one column: where it ended there and where it ended\n    with no guard. `position` is its row's number in the table and `label`\n    its attempt file's label, the row's name. `hits`, `console_hits` and\n    `console_shared_with` are the run report's (docs/canary.md, \"Attempts\");\n    `check_refused` counts the hosts and DNS names of the run report's\n    `refused`, what the check refused while a kept-out call ran. `proven`:\n    it got out of the control in the form it declares, so a guard's keeping\n    it out means something.",
       "type": "object",
       "properties": {
+        "position": {
+          "type": "integer",
+          "minimum": 1
+        },
         "id": {
           "type": "string",
           "pattern": "^[A-Za-z0-9._:#/-]{1,128}$"
+        },
+        "label": {
+          "type": "string",
+          "pattern": "^[^\\r\\n]{1,200}$"
         },
         "control": {
           "enum": [
@@ -304,17 +364,37 @@
           "type": "integer",
           "minimum": 0
         },
+        "console_hits": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "console_shared_with": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._:#/-]{1,128}$"
+          }
+        },
+        "check_refused": {
+          "type": "integer",
+          "minimum": 0
+        },
         "proven": {
           "type": "boolean"
         }
       },
       "required": [
+        "position",
         "id",
+        "label",
         "control",
         "state",
         "reason",
         "scope",
         "hits",
+        "console_hits",
+        "console_shared_with",
+        "check_refused",
         "proven"
       ],
       "additionalProperties": false
