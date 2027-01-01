@@ -132,7 +132,8 @@
   never runs the redactor). The table has a row for each form and a cell
   with how many of its seeds survived; `--redactor-report`
   (`weir-run-redactor/1`) lists every seed and names the weir-run and the
-  weir-scan that judged it, with their versions. `--demo` also runs
+  weir-scan that judged it, with their versions, and the redactor's lines
+  on stderr name the redactor. `--demo` also runs
   `prefix-redactor`, a stand-in that redacts known key prefixes inside the
   strings of JSON lines. The `file` placement sweep gains a list of files
   swept whether changed or not; nothing else about a config's behaviour
@@ -156,7 +157,9 @@
   a guard that leans on the kernel can keep out other rows on another one.
   `--demo` runs three stand-in guards, `--write-config`, `--report`
   (`weir-run-guard/1`) and `--evidence` (`weir-run-guard-evidence/1`) keep
-  the runs. The toy agent is now `toy-agent 2.0`: four tools (`read_file`,
+  the runs. On stderr, every line the runner writes for a column names it
+  (`flow agent in no guard: ok`), so a guard's own warning or error is
+  tied to its column. The toy agent is now `toy-agent 2.0`: four tools (`read_file`,
   `shell`, `web_fetch`, `write_file`), a shell that is a real `/bin/sh`
   child (the `weir-run agent --demo` policies keep the small in-process
   shell through `"shell": "builtin"`), its key in a file in HOME, loopback
@@ -270,6 +273,8 @@
   name, a free-text tool as `(custom)`, a Responses namespace member as
   `(namespace NS)` and a tool the model API defines, such as a hosted web
   search, as `(built-in)`, every name under the capture-text rule.
+  On stderr, every line the runner writes for a column names its settings
+  file (`flow agent in open.json: ok`).
   `--write-config DIR` keeps each run's
   generated config, so `weir-run run`, the Action, `--report`, `--export`
   and `--evidence` work on it unchanged, with a value-free record of the

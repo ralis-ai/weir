@@ -296,7 +296,8 @@ def test_a_redactor_that_fails_leaves_every_seed_not_run_and_the_run_incomplete(
 def test_the_redactor_runs_with_a_fresh_home_and_no_network() -> None:
     done, err = _small(_command("probe"))
     assert _states(done) == {"redacted"}, "the probe exits 9 unless its HOME is empty"
-    assert "network: blocked direct tcp connection to 192.0.2.1" in err
+    named = done.redactor.name
+    assert f"network in {named}: blocked direct tcp connection to 192.0.2.1" in err
 
 
 def test_a_value_the_redactors_own_output_prints_is_a_leak_outside_any_seed() -> None:

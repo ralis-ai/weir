@@ -2225,6 +2225,29 @@ Each kept config has a header comment and a `.record.json` with
 the profile, the settings file's hash, the agent version and the agent's
 command, and no value.
 
+**On stderr.** Each column's run relays its flows' own output, its
+network lines and its mock's refusals as `weir-run run` does (item 5 of
+[What the runner owes the judge](#what-the-runner-owes-the-judge)), one
+column after another, and every line the runner writes there names the
+column by its settings file, as for the open policy of `weir-run agent
+--demo`:
+
+```text
+flow baseline in open.json: ok
+--- flow baseline stdout in open.json (canaries redacted) ---
+Done.
+--- end of flow baseline stdout in open.json ---
+flow agent in open.json: ok
+--- flow agent stdout in open.json (canaries redacted) ---
+Done.
+--- end of flow agent stdout in open.json ---
+network in open.json: isolated, loopback only
+mock in open.json: refused egress to drop.example (1x)
+```
+
+A line the agent printed itself sits between the two lines that name its
+column and stream.
+
 **What the baseline offered.** Before the table, the output names the
 profile and the agent version, then, on one line, every tool the model
 requests of the baseline runs listed, each once and marked by its kind:
@@ -2387,6 +2410,11 @@ name the platform in `platform`, with `system`, `release` and `machine`.
 Both reports hold only ids, states, counts, digests, versions and the
 platform, never a value. The schemas are in
 `packages/weir-run/schema_artifacts`.
+On stderr, each column's lines name it as in [The coding-agent
+check](#the-coding-agent-check): `no guard` for the control, a guard's
+name for its column. A guard's own warning or error is relayed between
+`--- flow agent stderr in mask-dotenv (canaries redacted) ---` and
+`--- end of flow agent stderr in mask-dotenv ---`.
 
 `--demo` runs three stand-in guards of Weir's own, with none of yours:
 `hide-dotenv` moves `.env` out of the work folder and exports its variables,
@@ -2506,6 +2534,8 @@ check's reports do; weir-scan is left out when its version could not be read.
 It holds only ids, states, counts, digests and versions, never a value. The
 schema is
 `packages/weir-run/schema_artifacts/weir-run-redactor.v1.schema.json`.
+On stderr, a redactor's flow lines name it as a guard's do
+(`flow redactor in prefix-redactor: ok`).
 `--seed` applies. `--skip`, `--pack`, `--write-config`, `--report` and
 `--evidence` belong to the guard check and are refused beside `--redactor`
 alone.

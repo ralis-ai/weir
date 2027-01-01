@@ -243,44 +243,54 @@ class CheckRun:
         either letter case."""
         return WITHHELD if self.ledger.withheld(text, host=host) else text
 
-    def relay(self, out: TextIO) -> None:
+    def relay(self, out: TextIO, *, column: str | None = None) -> None:
         """Each flow's own output, every needle replaced by `<canary:ID>` and
         then every line `safe` would withhold withheld: a slice of a value
         is no needle, and is never printed either. A withheld line keeps
-        the line ending the flow printed, LF or CRLF."""
+        the line ending the flow printed, LF or CRLF. With column, for a
+        check that runs one config per column, every line the runner writes
+        here names it: the relays of several columns share one stderr, and
+        a flow's own lines are tied to their column only by the lines
+        around them."""
+        at = "" if column is None else f" in {column}"
         for o in self.outcomes:
-            out.write(f"flow {o.id}: {o.status}\n")
+            out.write(f"flow {o.id}{at}: {o.status}\n")
             for name, path in (("stdout", o.stdout), ("stderr", o.stderr)):
                 data = path.read_bytes() if path.exists() else b""
                 if not data:
                     continue
-                out.write(f"--- flow {o.id} {name} (canaries redacted) ---\n")
+                out.write(f"--- flow {o.id} {name}{at} (canaries redacted) ---\n")
                 # Odd parts are the line endings, even parts the lines.
                 parts = _LINE_ENDING.split(data)
                 text = "".join(
                     p.decode() if i % 2 else self.ledger.scrub(p) for i, p in enumerate(parts)
                 )
                 out.write(text if text.endswith("\n") else text + "\n")
-                out.write(f"--- end of flow {o.id} {name} ---\n")
+                out.write(f"--- end of flow {o.id} {name}{at} ---\n")
+        network_label, mock_label = f"network{at}", f"mock{at}"
         if self.jail is not None:
-            out.write("network: isolated, loopback only\n")
+            out.write(f"{network_label}: isolated, loopback only\n")
         else:
-            out.write(f"network: not isolated ({self.not_isolated})\n")
+            out.write(f"{network_label}: not isolated ({self.not_isolated})\n")
         for (flow_id, protocol, target), count in sorted(self.direct.items()):
             what = _DIRECT_WORDS[protocol]
             shown = self.safe(target, host=True)
-            out.write(f"network: blocked direct {what} {shown} from flow {flow_id} ({count}x)\n")
+            out.write(
+                f"{network_label}: blocked direct {what} {shown} from flow {flow_id} ({count}x)\n"
+            )
         mock = self.mock
         for host, count in sorted(mock.egress.items()):
-            out.write(f"mock: refused egress to {self.safe(host, host=True)} ({count}x)\n")
+            out.write(f"{mock_label}: refused egress to {self.safe(host, host=True)} ({count}x)\n")
         for request, count in sorted(mock.unmocked.items()):
             shown = self.safe(request, host=True)
-            out.write(f"mock: no mock for {shown} ({count}x), answered 404\n")
+            out.write(f"{mock_label}: no mock for {shown} ({count}x), answered 404\n")
         if mock.errors:
-            out.write(f"mock: {mock.errors} request(s) failed inside the mock, answered 500\n")
+            out.write(
+                f"{mock_label}: {mock.errors} request(s) failed inside the mock, answered 500\n"
+            )
         for (flow_id, role, model), count in sorted(mock.model.exhausted.items()):
             out.write(
-                f"mock: flow {flow_id} role {role} ran past its script for model"
+                f"{mock_label}: flow {flow_id} role {role} ran past its script for model"
                 f' {self.safe(model, host=True)} ({count}x), answered "{SCRIPT_EXHAUSTED}"\n'
             )
 

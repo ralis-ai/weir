@@ -1206,7 +1206,10 @@ flow runs when the one it finds does not. Details:
   included, in either letter case, reads `[withheld]`. The judge's report
   withholds by the same whole-value rule but matches letter case exactly,
   so a host the flow lowercased itself can still appear among its blocked
-  destinations.
+  destinations. `weir-run agent` and `weir-run guard` run one config per
+  column, and every line the runner writes here names its column (`flow
+  agent in no guard: ok`, `network in no guard: isolated, loopback only`);
+  a flow's own lines sit between two that name it.
 - **stdout:** the judge's text report: one `LEAK` line per hit, the
   not-exercised placements, the blocked destinations, the incomplete
   reasons, the coverage line, the network line and, for a run that
