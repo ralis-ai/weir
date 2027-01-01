@@ -131,7 +131,8 @@
   passes) or `not run` (the redactor failed, or no jail was made, which
   never runs the redactor). The table has a row for each form and a cell
   with how many of its seeds survived; `--redactor-report`
-  (`weir-run-redactor/1`) lists every seed. `--demo` also runs
+  (`weir-run-redactor/1`) lists every seed and names the weir-run and the
+  weir-scan that judged it, with their versions. `--demo` also runs
   `prefix-redactor`, a stand-in that redacts known key prefixes inside the
   strings of JSON lines. The `file` placement sweep gains a list of files
   swept whether changed or not; nothing else about a config's behaviour
@@ -429,7 +430,8 @@
   own, and on Windows always, `weir-run run`, `weir-run agent` and
   `weir-run verify` stopped with exit 2 before any flow, saying the weir
   had no `weir canary judge` command. Every judge call, and the
-  `weir --version` an evidence record names, now gets `HOME` (`APPDATA`
+  `weir --version` an evidence record or a guard or redactor report names,
+  now gets `HOME` (`APPDATA`
   and `USERPROFILE` on Windows), and `PYTHONUSERBASE` and
   `PYTHONNOUSERSITE` when set, beside `PATH`, the locale and, on Windows,
   `SYSTEMROOT`; no other variable of the job reaches the judge. Without
