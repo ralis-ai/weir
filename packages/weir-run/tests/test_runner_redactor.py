@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import codecs
 import hashlib
+import importlib.metadata
 import io
 import json
 import re
@@ -202,6 +203,17 @@ def test_the_report_and_its_committed_schema_decode_and_are_not_stale(stand_in: 
     column = stand_in.report["redactors"][0]
     assert column["survived"] + column["redacted"] == len(ALL)
     assert column["survived"] == sum(1 for s in stand_in.seeds.values() if s["state"] == "survived")
+
+
+def test_the_report_names_weir_run_and_the_weir_scan_that_judged_it(stand_in: Full) -> None:
+    """Every seed's state and the forms it was found in come from the judge,
+    so another weir-scan can read one redactor's seeds otherwise: the report
+    names it, as the guard check's reports do."""
+    tools = [(t["name"], t["version"]) for t in stand_in.report["tools"]]
+    assert tools == [
+        ("weir-run", importlib.metadata.version("weir-run")),
+        ("weir-scan", importlib.metadata.version("weir-scan")),
+    ]
 
 
 def test_no_planted_value_is_in_the_output_or_the_report(stand_in: Full, tmp_path: Path) -> None:

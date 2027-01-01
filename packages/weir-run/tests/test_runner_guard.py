@@ -10,6 +10,7 @@ of this file's own (`_guard_stand_ins.py`).
 from __future__ import annotations
 
 import hashlib
+import importlib.metadata
 import itertools
 import json
 import os
@@ -26,6 +27,7 @@ import msgspec
 import pytest
 from _need_jail import need_jail
 from _network import NetworkLog
+from _user_site import runner_home, user_site
 from click.testing import CliRunner, Result
 
 from weir_run import cli, guard, guard_report, isolation, ledger, pack, spec, toy_agent
@@ -600,6 +602,22 @@ def test_a_platform_value_the_system_leaves_empty_reads_unknown_and_still_decode
         "machine": "unknown",
     }
     msgspec.convert(msgspec.to_builtins(where), guard_report.Platform)
+
+
+# --- the judge a report names ------------------------------------------------
+
+
+def test_a_judge_in_a_user_site_is_named_with_its_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`pip install --user weir-run` puts weir-scan in the same user site,
+    and its `weir` imports weir only through the variables that place a
+    user site. The guard and redactor reports name the judge that judged
+    them, so its version is read in the environment it judges in."""
+    base, env = user_site(tmp_path)
+    runner_home(monkeypatch, env["HOME"])
+    tools = {t.name: t.version for t in guard.report_tools([base, "-m", "weir"])}
+    assert tools.get("weir-scan") == importlib.metadata.version("weir-scan")
 
 
 # --- the toy -----------------------------------------------------------------

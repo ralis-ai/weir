@@ -19,7 +19,6 @@ import hashlib
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
-from importlib.metadata import version
 from pathlib import Path
 from typing import Literal, TextIO, cast
 
@@ -442,7 +441,7 @@ def run_redactors(
     if report is not None:
         doc = redactor_report.Report(
             schema=redactor_report.REPORT_SCHEMA,
-            tools=[guard_report.Tool(name="weir-run", version=version("weir-run"))],
+            tools=guard.report_tools(judge),
             exit=cast(Code, code),
             redactors=[_column(r) for r in done],
         )
