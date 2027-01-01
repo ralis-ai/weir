@@ -612,12 +612,11 @@ def _modified(path: Path) -> int | None:
         return None
 
 
-def writes_records(python: str) -> bool:
-    """Whether this weir-run has `--evidence` and `--export`: weir-run 0.4.0
-    and earlier have neither."""
+def _has_options(python: str, command: str, options: list[str]) -> bool:
+    """Whether this weir-run's `command --help` exits 0 and lists every option."""
     try:
         done = subprocess.run(
-            [python, "-P", "-m", "weir_run.cli", "run", "--help"],
+            [python, "-P", "-m", "weir_run.cli", command, "--help"],
             capture_output=True,
             text=True,
             timeout=120,
@@ -625,7 +624,13 @@ def writes_records(python: str) -> bool:
         )
     except (OSError, subprocess.SubprocessError):
         return False
-    return done.returncode == 0 and "--evidence" in done.stdout and "--export" in done.stdout
+    return done.returncode == 0 and all(option in done.stdout for option in options)
+
+
+def writes_records(python: str) -> bool:
+    """Whether this weir-run has `--evidence` and `--export`: weir-run 0.4.0
+    and earlier have neither."""
+    return _has_options(python, "run", ["--evidence", "--export"])
 
 
 def guard_specs(name: str) -> list[str]:
@@ -682,18 +687,8 @@ def weir_guard_command(
 def has_guard(python: str, redactors: bool) -> bool:
     """Whether this weir-run has `weir-run guard` with the options the
     action passes: a release of weir-run before the guard check has none."""
-    try:
-        done = subprocess.run(
-            [python, "-P", "-m", "weir_run.cli", "guard", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
     needed = ["--report", "--evidence", "--skip"] + (["--redactor-report"] if redactors else [])
-    return done.returncode == 0 and all(option in done.stdout for option in needed)
+    return _has_options(python, "guard", needed)
 
 
 def guard_key(specs: list[str]) -> str:

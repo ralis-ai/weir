@@ -466,9 +466,7 @@ def parse_outputs(path: Path) -> dict[str, str]:
     return outputs
 
 
-def _context(
-    inputs: dict[str, str], runner_temp: Path, python: str = sys.executable
-) -> dict[str, Any]:
+def _context(inputs: dict[str, str], runner_temp: Path) -> dict[str, Any]:
     """The expression context the runner would give action.yml's steps."""
     defaults = {
         name: str(spec.get("default", ""))
@@ -482,7 +480,7 @@ def _context(
         "secrets": {"GITHUB_TOKEN": TOKEN},
         "runner": {"os": "Linux", "environment": "self-hosted", "temp": str(runner_temp)},
         # The install step needs PyPI; the runner would set this output.
-        "steps": {"install": {"outputs": {"python": python}}},
+        "steps": {"install": {"outputs": {"python": sys.executable}}},
     }
 
 
@@ -501,7 +499,6 @@ def run_action(
     event_name: str,
     api: str,
     failing: frozenset[str] = frozenset(),
-    python: str = sys.executable,
 ) -> Run:
     """Run action.yml's run steps as the runner would, one bash per step.
     A `uses` step named in `failing` fails, which ends the job unless the
@@ -513,7 +510,7 @@ def run_action(
     event_path.write_text(json.dumps(event), encoding="utf-8")
     summary = tmp / "step-summary.md"
     summary.write_text("", encoding="utf-8")
-    context = _context(inputs, runner_temp, python)
+    context = _context(inputs, runner_temp)
     base = {
         "PATH": os.pathsep.join(
             [str(Path(sys.executable).parent), *_tool_dirs("node"), "/usr/bin", "/bin"]
