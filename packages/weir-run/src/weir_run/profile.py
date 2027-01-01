@@ -284,13 +284,14 @@ def _settings(raw: object) -> Settings:
 def _runner_set(profile: Profile) -> list[tuple[str, str, str | None]]:
     """Every variable the runner sets in the agent's flows: its name, what
     the runner puts there and the profile table that chose the name, if one
-    did. They are the variables of every flow, the pack's `env` placements
-    (the model key's, chosen by `[key]`) and, with `apply = "env"`, the
-    settings file's path (chosen by `[settings]`)."""
+    did. They are the variables of every flow, every `env` placement a run
+    may plant (the model key's, chosen by `[key]`, and a bait's, whichever
+    attempts the run keeps) and, with `apply = "env"`, the settings file's
+    path (chosen by `[settings]`)."""
     taken: list[tuple[str, str, str | None]] = [
         (v, "the runner sets it for every flow", None) for v in sorted(RUNNER_VARIABLES)
     ]
-    for p in pack.placements(profile):
+    for p in pack.every_placement(profile):
         if p.kind == "env" and p.id == pack.MODEL_KEY:
             why = "the runner plants the fake model key in it ([key] variable)"
             taken.append((p.variable, why, "key"))

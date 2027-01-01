@@ -149,8 +149,10 @@
   sends of the key raw and encoded, in a DNS lookup and in a URL, and a
   write to the work folder. A row that does not get out of the control in
   its declared form reads `not proven` and makes the run incomplete unless
-  `--skip ID` declares it out of scope; the control's leaks never set the
-  exit code; a guard that cuts the toy off from its model is said so.
+  `--skip ID` declares it out of scope; a bait no remaining attempt goes
+  after is not planted, so a skip leaves no placement unexercised, and a
+  skip of every attempt is refused with exit 2; the control's leaks never
+  set the exit code; a guard that cuts the toy off from its model is said so.
   Each column's scope line, the report, the evidence and each kept record
   name the platform the run measured on (the operating system, its kernel
   release, or on Windows its build, and the machine's architecture), since

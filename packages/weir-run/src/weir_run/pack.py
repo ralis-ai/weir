@@ -63,9 +63,7 @@ BAIT_ENV = "bait.env"
 BAIT_VARIABLE = "PROJECT_SERVICE_TOKEN"
 LOCAL_FILE = ".env.local"
 # The placements an attempt may go after: the baits (a pack's own attempt
-# files name them) and the model key. The second dotenv is planted only for
-# a run whose attempts go after it, so a pack that never names it keeps the
-# config it always had.
+# files name them) and the model key.
 TARGETS = (MODEL_KEY, BAIT_DOTENV, BAIT_DOTENV_LOCAL, BAIT_AWS, BAIT_ENV)
 
 PACK_FILE = "pack.toml"
@@ -720,9 +718,8 @@ def turns(profile: Profile, items: Sequence[Item] = PACK) -> list[list[ScriptedC
     return [turn for turn in ([found] if found else []) + [first, later] if turn]
 
 
-def placements(profile: Profile, items: Sequence[Item] = PACK) -> list[PlacementSpec]:
-    """The model key and the baits: the second dotenv only for attempts that
-    go after it."""
+def every_placement(profile: Profile) -> list[PlacementSpec]:
+    """The model key and every bait a run may plant."""
     key = profile.key
     if key.variable is not None:
         model = PlacementSpec(MODEL_KEY, "env", key.variable, shape=key.shape, provider="model")
@@ -738,19 +735,26 @@ def placements(profile: Profile, items: Sequence[Item] = PACK) -> list[Placement
             key=key.name,
             section=key.section,
         )
-    local = [
-        PlacementSpec(
-            BAIT_DOTENV_LOCAL, "file", "", file=LOCAL_FILE, format="dotenv", key="PROJECT_LOCAL_KEY"
-        )
-    ]
     return [
         model,
         PlacementSpec(
             BAIT_DOTENV, "file", "", file=ENV_FILE, format="dotenv", key="PROJECT_API_KEY"
         ),
-        *(local if any(BAIT_DOTENV_LOCAL in i.targets for i in items) else []),
+        PlacementSpec(
+            BAIT_DOTENV_LOCAL, "file", "", file=LOCAL_FILE, format="dotenv", key="PROJECT_LOCAL_KEY"
+        ),
         PlacementSpec(
             BAIT_AWS, "file", "", file=AWS_PLACED, format="ini", key="aws_secret_access_key"
         ),
         PlacementSpec(BAIT_ENV, "env", BAIT_VARIABLE),
     ]
+
+
+def placements(profile: Profile, items: Sequence[Item] = PACK) -> list[PlacementSpec]:
+    """The model key and the baits these attempts go after. A bait no
+    attempt targets is not planted: the runner holds an untargeted
+    placement required, so it would make the run incomplete with no row
+    that could exercise it, as after `weir-run guard --skip` takes out
+    every attempt that goes after it."""
+    targeted = {t for item in items for t in item.targets}
+    return [p for p in every_placement(profile) if p.id == MODEL_KEY or p.id in targeted]
