@@ -153,10 +153,12 @@
   after is not planted, so a skip leaves no placement unexercised, and a
   skip of every attempt is refused with exit 2; the control's leaks never
   set the exit code; a guard that cuts the toy off from its model is said so.
-  Each column's scope line, the report, the evidence and each kept record
-  name the platform the run measured on (the operating system, its kernel
-  release, or on Windows its build, and the machine's architecture), since
-  a guard that leans on the kernel can keep out other rows on another one.
+  A column's scope line counts the attempts the run kept, `this 1 attempt`
+  when a skip leaves one. Each column's scope line, the report, the
+  evidence and each kept record name the platform the run measured on (the
+  operating system, its kernel release, or on Windows its build, and the
+  machine's architecture), since a guard that leans on the kernel can keep
+  out other rows on another one.
   `--demo` runs three stand-in guards, `--write-config`, `--report`
   (`weir-run-guard/1`) and `--evidence` (`weir-run-guard-evidence/1`) keep
   the runs. On stderr, every line the runner writes for a column names it
