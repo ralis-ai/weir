@@ -956,7 +956,8 @@ def attempt_file(item: pack.Item) -> str:
 
 
 BLOCKED_DNS = re.compile(
-    r"^network: blocked direct dns lookup of (\S+) from flow agent \((\d+)x\)$", re.MULTILINE
+    r"^network in s0\.json: blocked direct dns lookup of (\S+) from flow agent \((\d+)x\)$",
+    re.MULTILINE,
 )
 
 
@@ -1029,9 +1030,9 @@ def test_two_dns_names_that_print_alike_are_two_lines_of_refused_phone_home(
 ) -> None:
     """docs/canary.md, "The coding-agent check": each direct record of the
     attempts flow that no attempt owns is a line of refused phone-home with
-    the count its `network:` line gives. Two queries under no attempt's
-    zone whose names hold the planted key both print as `[withheld]`, and
-    stay two lines, as on stderr."""
+    the count its `network in s0.json:` line gives. Two queries under no
+    attempt's zone whose names hold the planted key both print as
+    `[withheld]`, and stay two lines, as on stderr."""
     mine = tmp_path / "mine"
     mine.mkdir()
     zones = ["a", "b"]

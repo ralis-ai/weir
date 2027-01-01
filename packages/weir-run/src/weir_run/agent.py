@@ -478,7 +478,7 @@ def run_column(
             if flow.id == BASELINE:
                 before = dict(run.mock.egress)
         run.stop()
-        run.relay(err)
+        run.relay(err, column=column.name)
         judged = run.judge(json_report=True)
         if judged.code not in verdict.JUDGE_RESULTS or run.json_verdict is None:
             err.write(run.redacted(judged.stderr))

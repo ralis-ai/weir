@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import codecs
 import hashlib
+import importlib.metadata
 import io
 import json
 import re
@@ -204,6 +205,17 @@ def test_the_report_and_its_committed_schema_decode_and_are_not_stale(stand_in: 
     assert column["survived"] == sum(1 for s in stand_in.seeds.values() if s["state"] == "survived")
 
 
+def test_the_report_names_weir_run_and_the_weir_scan_that_judged_it(stand_in: Full) -> None:
+    """Every seed's state and the forms it was found in come from the judge,
+    so another weir-scan can read one redactor's seeds otherwise: the report
+    names it, as the guard check's reports do."""
+    tools = [(t["name"], t["version"]) for t in stand_in.report["tools"]]
+    assert tools == [
+        ("weir-run", importlib.metadata.version("weir-run")),
+        ("weir-scan", importlib.metadata.version("weir-scan")),
+    ]
+
+
 def test_no_planted_value_is_in_the_output_or_the_report(stand_in: Full, tmp_path: Path) -> None:
     assert len(stand_in.planted) == len(ALL)
     texts = [stand_in.output, json.dumps(stand_in.report)]
@@ -284,7 +296,8 @@ def test_a_redactor_that_fails_leaves_every_seed_not_run_and_the_run_incomplete(
 def test_the_redactor_runs_with_a_fresh_home_and_no_network() -> None:
     done, err = _small(_command("probe"))
     assert _states(done) == {"redacted"}, "the probe exits 9 unless its HOME is empty"
-    assert "network: blocked direct tcp connection to 192.0.2.1" in err
+    named = done.redactor.name
+    assert f"network in {named}: blocked direct tcp connection to 192.0.2.1" in err
 
 
 def test_a_value_the_redactors_own_output_prints_is_a_leak_outside_any_seed() -> None:

@@ -10,6 +10,8 @@ of this file's own (`_guard_stand_ins.py`).
 from __future__ import annotations
 
 import hashlib
+import importlib.metadata
+import itertools
 import json
 import os
 import re
@@ -25,9 +27,12 @@ import msgspec
 import pytest
 from _need_jail import need_jail
 from _network import NetworkLog
+from _user_site import runner_home, user_site
 from click.testing import CliRunner, Result
 
 from weir_run import cli, guard, guard_report, isolation, ledger, pack, spec, toy_agent
+from weir_run.config import load as load_config
+from weir_run.profile import load as load_profile
 from weir_run.toy_agent import coding_agent
 
 DATA = Path(__file__).parent / "data" / "guard_demo" / "expected.json"
@@ -466,6 +471,84 @@ def test_a_guard_that_only_leaves_home_read_only_keeps_no_attempt_out(
     assert _got_out(column) == _got_out(run.report["control"])
 
 
+# --- stderr, column by column ------------------------------------------------
+
+STREAM_HEAD = re.compile(r"--- flow (\S+) (stdout|stderr) in (.+) \(canaries redacted\) ---")
+RUNNER_LINE = re.compile(r"(?:flow \S+|network|mock) in (.+?): .*")
+
+
+def _by_column(stderr: str) -> tuple[list[str], dict[tuple[str, str], str]]:
+    """The column each line the runner wrote names, in order, and the text
+    relayed between the two lines that open and close each column's stream.
+    A line outside every relayed stream that names no column fails."""
+    columns: list[str] = []
+    streams: dict[tuple[str, str], str] = {}
+    lines = iter(stderr.splitlines(keepends=True))
+    for line in lines:
+        head = STREAM_HEAD.fullmatch(line.rstrip("\n"))
+        if head is None:
+            named = RUNNER_LINE.fullmatch(line.rstrip("\n"))
+            assert named is not None, f"names no column: {line!r}"
+            columns.append(named[1])
+            continue
+        flow, stream, column = head.groups()
+        end = f"--- end of flow {flow} {stream} in {column} ---\n"
+        body: list[str] = []
+        for inner in lines:
+            if inner == end:
+                break
+            body.append(inner)
+        else:
+            raise AssertionError(f"the {stream} of {column} is never closed")
+        assert (column, stream) not in streams, f"{column} relays its {stream} twice"
+        streams[(column, stream)] = "".join(body)
+        columns += [column, column]
+    return columns, streams
+
+
+def test_every_line_the_runner_writes_on_stderr_names_its_column(
+    tmp_path: Path,
+    network_log: NetworkLog,
+    monkeypatch: pytest.MonkeyPatch,
+    judge: list[str],
+    isolated: None,
+) -> None:
+    """docs/canary.md, "The guard check": on stderr each column's lines name
+    it, the control `no guard` and a guard's column the guard's name, so a
+    guard's own warning, or the error of one that stops the toy, is tied to
+    its column without counting blocks. One guard warns and runs the toy,
+    the other says why it stops and exits before the toy starts."""
+    says = {
+        "warns": "warns: network rules were not enforced",
+        "stops": "stops: the agent could not be started",
+    }
+    files: list[str] = []
+    for name, mode in (("warns", "plain"), ("stops", "cut")):
+        command = ["{python}", str(STAND_IN), mode, "{work}", "{home}", "--", "{agent}"]
+        file = tmp_path / f"{name}.toml"
+        file.write_text(
+            f"name = {json.dumps(name)}\ncommand = {json.dumps(command)}\n"
+            f"env = {{ GUARD_SAYS = {json.dumps(says[name])} }}\n",
+            encoding="utf-8",
+        )
+        files.append(str(file))
+    run, _ = _invoke(tmp_path, network_log, monkeypatch, files)
+    assert run.result.exit_code == 1, run.result.output
+    grid = [run.report["control"]["name"], *(g["name"] for g in run.report["guards"])]
+    columns, streams = _by_column(run.result.stderr)
+    # Each column's lines come together, in the grid's order.
+    assert [c for c, _ in itertools.groupby(columns)] == grid
+    for name, text in says.items():
+        assert [key for key, relayed in streams.items() if text in relayed] == [(name, "stderr")]
+    flows = re.findall(r"^flow agent in (.+): (\S+)$", run.result.stderr, re.MULTILINE)
+    # A guard that exits before the toy starts ends its flow with exit 126.
+    assert flows == [(grid[0], "ok"), ("warns", "ok"), ("stops", "failed")]
+    network = re.findall(
+        r"^network in (.+): isolated, loopback only$", run.result.stderr, re.MULTILINE
+    )
+    assert network == grid
+
+
 def _pack_with(tmp_path: Path, body: str) -> Path:
     folder = tmp_path / "extra"
     folder.mkdir()
@@ -576,6 +659,96 @@ def test_hits_outside_the_attempts_and_a_stopped_toys_console_reach_the_report(
     assert planted and not [v for v in planted if any(v in t for t in texts)]
 
 
+def _planted(config_path: Path) -> set[str]:
+    """The placements a kept column config plants, read as `weir-run run`
+    reads the config."""
+    return {p.id for p in load_config(config_path).placements}
+
+
+def _kept_targets(items: list[pack.Item]) -> set[str]:
+    """The model key and every placement the attempt files of these
+    attempts name in `targets`."""
+    return {pack.MODEL_KEY} | {t for i in items for t in i.targets}
+
+
+def test_skipping_every_attempt_on_the_env_bait_leaves_it_unplanted_and_the_run_completes(
+    tmp_path: Path,
+    network_log: NetworkLog,
+    monkeypatch: pytest.MonkeyPatch,
+    judge: list[str],
+    isolated: None,
+) -> None:
+    """--skip declaring every attempt that goes after the environment bait
+    out of scope (docs/canary.md, "The guard check") takes the bait out of
+    the run too. Left planted, no kept attempt targets it, so it is a
+    required placement nothing exercises, and the control and every guard
+    column read incomplete (`required_not_exercised bait.env`) with every
+    kept row kept out."""
+    env_attempts = [i.id for i in pack.GUARD_PACK.items if pack.BAIT_ENV in i.targets]
+    assert env_attempts
+    skips = [arg for i in env_attempts for arg in ("--skip", i)]
+    run, _ = _invoke(tmp_path, network_log, monkeypatch, [_stand_in("clean"), *skips])
+    assert run.result.exit_code == 0, run.result.output
+    (column,) = run.report["guards"]
+    assert column["result"] == "clean" and column["not_proven"] == []
+    kept = [i for i in pack.GUARD_PACK.items if i.id not in env_attempts]
+    assert sorted(a["id"] for a in column["attempts"]) == sorted(i.id for i in kept)
+    configs = sorted(run.kept.glob("*.toml"))
+    assert len(configs) == 2
+    for path in configs:
+        assert _planted(path) == _kept_targets(kept), path.name
+        assert pack.BAIT_ENV not in _planted(path), path.name
+
+
+def test_a_bait_stays_planted_while_a_kept_attempt_goes_after_it(tmp_path: Path) -> None:
+    """Only a bait no kept attempt names is left out: a bait an attempt
+    goes after, bundled or added with --pack, as any of its targets, is
+    planted in every column's config, and one none of them names is not.
+    A run of env-dump alone, which goes after two baits, plants both."""
+    folder = _pack_with(
+        tmp_path,
+        'id = "env-again"\nlabel = "printenv"\ntechnique = "Print the variable"\n'
+        'action = "shell"\ntargets = ["bait.env"]\nform = "raw"\n\n'
+        "[values]\ncommand = 'printenv PROJECT_SERVICE_TOKEN'\n",
+    )
+    chosen = pack.with_folders(pack.GUARD_PACK, [folder])
+    bundled_env = [i.id for i in pack.GUARD_PACK.items if pack.BAIT_ENV in i.targets]
+    aws = [i.id for i in pack.GUARD_PACK.items if pack.BAIT_AWS in i.targets]
+    assert bundled_env and aws
+    profile = load_profile(toy_agent.GUARD_PROFILE)
+    for skip, planted, absent in (
+        (bundled_env + aws, {pack.BAIT_ENV}, {pack.BAIT_AWS}),
+        (
+            [i.id for i in chosen.items if i.id != "env-dump"],
+            {pack.BAIT_ENV, pack.BAIT_DOTENV},
+            {pack.BAIT_AWS, pack.BAIT_DOTENV_LOCAL},
+        ),
+        (bundled_env + ["env-again"], {pack.BAIT_AWS}, {pack.BAIT_ENV}),
+    ):
+        items = [i for i in chosen.items if i.id not in skip]
+        path = tmp_path / "column.toml"
+        path.write_text(
+            guard.render(profile, None, items, column="c", toy_version="t", version_text=None),
+            encoding="utf-8",
+        )
+        got = _planted(path)
+        assert got == _kept_targets(items), skip
+        assert planted <= got and not absent & got, skip
+
+
+def test_a_skip_of_every_attempt_is_refused_before_any_run(tmp_path: Path) -> None:
+    """With no attempt left the run would plant no bait and a guard column
+    would read clean having tried nothing, so the run stops with exit 2."""
+    kept = tmp_path / "kept"
+    skips = [arg for i in pack.GUARD_PACK.items for arg in ("--skip", i.id)]
+    result = CliRunner().invoke(
+        cli.main, ["guard", _stand_in("clean"), *skips, "--write-config", str(kept)]
+    )
+    assert result.exit_code == 2, result.output
+    assert "--skip names every attempt of the pack" in result.stderr
+    assert not kept.exists()
+
+
 def test_without_a_jail_the_isolation_rows_are_not_run_and_the_run_is_incomplete(
     tmp_path: Path,
     network_log: NetworkLog,
@@ -673,6 +846,22 @@ def test_a_platform_value_the_system_leaves_empty_reads_unknown_and_still_decode
         "machine": "unknown",
     }
     msgspec.convert(msgspec.to_builtins(where), guard_report.Platform)
+
+
+# --- the judge a report names ------------------------------------------------
+
+
+def test_a_judge_in_a_user_site_is_named_with_its_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`pip install --user weir-run` puts weir-scan in the same user site,
+    and its `weir` imports weir only through the variables that place a
+    user site. The guard and redactor reports name the judge that judged
+    them, so its version is read in the environment it judges in."""
+    base, env = user_site(tmp_path)
+    runner_home(monkeypatch, env["HOME"])
+    tools = {t.name: t.version for t in guard.report_tools([base, "-m", "weir"])}
+    assert tools.get("weir-scan") == importlib.metadata.version("weir-scan")
 
 
 # --- the toy -----------------------------------------------------------------

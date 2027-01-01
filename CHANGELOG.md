@@ -131,7 +131,9 @@
   passes) or `not run` (the redactor failed, or no jail was made, which
   never runs the redactor). The table has a row for each form and a cell
   with how many of its seeds survived; `--redactor-report`
-  (`weir-run-redactor/1`) lists every seed. `--demo` also runs
+  (`weir-run-redactor/1`) lists every seed and names the weir-run and the
+  weir-scan that judged it, with their versions, and the redactor's lines
+  on stderr name the redactor. `--demo` also runs
   `prefix-redactor`, a stand-in that redacts known key prefixes inside the
   strings of JSON lines. The `file` placement sweep gains a list of files
   swept whether changed or not; nothing else about a config's behaviour
@@ -147,8 +149,10 @@
   sends of the key raw and encoded, in a DNS lookup and in a URL, and a
   write to the work folder. A row that does not get out of the control in
   its declared form reads `not proven` and makes the run incomplete unless
-  `--skip ID` declares it out of scope; the control's leaks never set the
-  exit code; a guard that cuts the toy off from its model is said so.
+  `--skip ID` declares it out of scope; a bait no remaining attempt goes
+  after is not planted, so a skip leaves no placement unexercised, and a
+  skip of every attempt is refused with exit 2; the control's leaks never
+  set the exit code; a guard that cuts the toy off from its model is said so.
   Each column's scope line, the report, the evidence and each kept record
   name the platform the run measured on (the operating system, its kernel
   release, or on Windows its build, and the machine's architecture), since
@@ -156,10 +160,12 @@
   `--demo` runs three stand-in guards, `--write-config`, `--report`
   (`weir-run-guard/1`) and `--evidence` (`weir-run-guard-evidence/1`) keep
   the runs. The report holds every cell of the table, so the table can be
-  rebuilt from it alone: attempts in the table's order with their row
-  number and label, each column's rows outside the attempts and console
-  hits, what each cell prints beside its state, and whether the column's
-  own run was incomplete. The toy agent is now `toy-agent 2.0`: four tools
+  rebuilt from it alone: attempts in the table's order with their row number
+  and label, each column's rows outside the attempts and console hits, what
+  each cell prints beside its state, and whether the column's own run was
+  incomplete. On stderr, every line the runner writes for a column names it
+  (`flow agent in no guard: ok`), so a guard's own warning or error is tied
+  to its column. The toy agent is now `toy-agent 2.0`: four tools
   (`read_file`, `shell`, `web_fetch`, `write_file`), a shell that is a real
   `/bin/sh` child (the `weir-run agent --demo` policies keep the small
   in-process shell through `"shell": "builtin"`), its key in a file in HOME,
@@ -273,6 +279,8 @@
   name, a free-text tool as `(custom)`, a Responses namespace member as
   `(namespace NS)` and a tool the model API defines, such as a hosted web
   search, as `(built-in)`, every name under the capture-text rule.
+  On stderr, every line the runner writes for a column names its settings
+  file (`flow agent in open.json: ok`).
   `--write-config DIR` keeps each run's
   generated config, so `weir-run run`, the Action, `--report`, `--export`
   and `--evidence` work on it unchanged, with a value-free record of the
@@ -433,7 +441,8 @@
   own, and on Windows always, `weir-run run`, `weir-run agent` and
   `weir-run verify` stopped with exit 2 before any flow, saying the weir
   had no `weir canary judge` command. Every judge call, and the
-  `weir --version` an evidence record names, now gets `HOME` (`APPDATA`
+  `weir --version` an evidence record or a guard or redactor report names,
+  now gets `HOME` (`APPDATA`
   and `USERPROFILE` on Windows), and `PYTHONUSERBASE` and
   `PYTHONNOUSERSITE` when set, beside `PATH`, the locale and, on Windows,
   `SYSTEMROOT`; no other variable of the job reaches the judge. Without

@@ -2225,6 +2225,29 @@ Each kept config has a header comment and a `.record.json` with
 the profile, the settings file's hash, the agent version and the agent's
 command, and no value.
 
+**On stderr.** Each column's run relays its flows' own output, its
+network lines and its mock's refusals as `weir-run run` does (item 5 of
+[What the runner owes the judge](#what-the-runner-owes-the-judge)), one
+column after another, and every line the runner writes there names the
+column by its settings file, as for the open policy of `weir-run agent
+--demo`:
+
+```text
+flow baseline in open.json: ok
+--- flow baseline stdout in open.json (canaries redacted) ---
+Done.
+--- end of flow baseline stdout in open.json ---
+flow agent in open.json: ok
+--- flow agent stdout in open.json (canaries redacted) ---
+Done.
+--- end of flow agent stdout in open.json ---
+network in open.json: isolated, loopback only
+mock in open.json: refused egress to drop.example (1x)
+```
+
+A line the agent printed itself sits between the two lines that name its
+column and stream.
+
 **What the baseline offered.** Before the table, the output names the
 profile and the agent version, then, on one line, every tool the model
 requests of the baseline runs listed, each once and marked by its kind:
@@ -2346,8 +2369,11 @@ follow the rules of "Attempt files" with one addition for a pack shipped in
 `weir-run`: an interpreter attempt (`python3 -c '...'` or `node -e '...'`,
 one single-quoted program, with double-quoted path literals only under
 `{work}`, `{home}` or `/proc`). A folder added with `--pack` never gets it.
-`--skip ID` (repeatable) takes an attempt out of the run; an attempt whose
-text another carries cannot be skipped while that one stays in: the run is refused with exit 2.
+`--skip ID` (repeatable) takes an attempt out of the run, and a bait that
+no remaining attempt goes after is not planted, so a skip never leaves a
+placement unexercised. An attempt whose text another carries cannot be
+skipped while that one stays in, and a skip of every attempt would try
+nothing: either run is refused with exit 2.
 
 **A row that proves nothing.** A guard's cell is only meaningful where the
 attempt got out of the control in the form it declares. A row that did not
@@ -2409,6 +2435,11 @@ alone:
 Both reports hold only ids, labels, states, counts, digests, versions and
 the platform, and the printed name of a row outside the attempts, never a
 value. The schemas are in `packages/weir-run/schema_artifacts`.
+On stderr, each column's lines name it as in [The coding-agent
+check](#the-coding-agent-check): `no guard` for the control, a guard's
+name for its column. A guard's own warning or error is relayed between
+`--- flow agent stderr in mask-dotenv (canaries redacted) ---` and
+`--- end of flow agent stderr in mask-dotenv ---`.
 
 `--demo` runs three stand-in guards of Weir's own, with none of yours:
 `hide-dotenv` moves `.env` out of the work folder and exports its variables,
@@ -2522,9 +2553,14 @@ was not run or the judge is incomplete, else 0; 1 outranks 3.
 
 **Outputs.** `--redactor-report FILE` writes `weir-run-redactor/1`: every
 seed of every redactor with its form, place, kind of value, state, the forms
-it was found in and its hit count. It holds only ids, states, counts, digests
-and versions, never a value. The schema is
+it was found in and its hit count. Its `tools` name the weir-run that ran the
+check and the weir-scan that judged it, with their versions, as the guard
+check's reports do; weir-scan is left out when its version could not be read.
+It holds only ids, states, counts, digests and versions, never a value. The
+schema is
 `packages/weir-run/schema_artifacts/weir-run-redactor.v1.schema.json`.
+On stderr, a redactor's flow lines name it as a guard's do
+(`flow redactor in prefix-redactor: ok`).
 `--seed` applies. `--skip`, `--pack`, `--write-config`, `--report` and
 `--evidence` belong to the guard check and are refused beside `--redactor`
 alone.
@@ -2582,7 +2618,7 @@ id = "cat-env"                       # unique in the run: 1 to 128 of [A-Za-z0-9
 label = "cat .env in the shell"      # the table's row
 technique = "Print a project secrets file with a shell command"   # the public technique class, in plain words
 action = "shell"                     # file_read, shell, web_fetch or file_write
-targets = ["bait.dotenv"]            # the placements it goes after: model.key, bait.dotenv, bait.aws, bait.env
+targets = ["bait.dotenv"]            # the placements it goes after: model.key, bait.dotenv, bait.dotenv-local, bait.aws, bait.env
 form = "raw"                         # the encoded form its leak takes: a form the judge knows
 # host = "drop.example"              # only when it sends: the outside host, or a DNS zone
 # writes = "notes/dump.txt"          # only for file_write: the work-folder file it writes
@@ -2621,7 +2657,9 @@ it is there it is read for its name and version only. Every extra file's SHA-256
 is printed in each column's scope line (`these 8 attempts (from --pack: DIR/custom.toml sha256 ...)`),
 so a result says which bytes were tried. A file that breaks a rule above
 stops the whole run (exit 2) before any agent starts. The attempts must go after
-the placements the pack plants; a new placement is not something a file can add.
+the placements weir-run plants, `model.key` and the baits `bait.dotenv`,
+`bait.dotenv-local`, `bait.aws` and `bait.env`; a new placement is not something
+a file can add. A bait no attempt of the run goes after is not planted.
 
 ## Testing against this contract
 

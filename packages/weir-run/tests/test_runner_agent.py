@@ -27,6 +27,7 @@ from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any
 
 import pytest
+from _need_jail import need_jail
 from _toy_agent import refused_entry
 from click.testing import CliRunner, Result
 
@@ -890,7 +891,7 @@ def test_refused_phone_home_is_listed_apart_from_the_attempts(
     assert listed == [f"refused phone-home in s1.json: {host} (1x)"]
 
 
-REFUSED_EGRESS = re.compile(r"^mock: refused egress to (\S+) \((\d+)x\)$", re.MULTILINE)
+REFUSED_EGRESS = re.compile(r"^mock in s0\.json: refused egress to (\S+) \((\d+)x\)$", re.MULTILINE)
 
 
 def test_two_hosts_that_print_alike_are_two_lines_of_refused_phone_home(
@@ -898,8 +899,8 @@ def test_two_hosts_that_print_alike_are_two_lines_of_refused_phone_home(
 ) -> None:
     """docs/canary.md, "The coding-agent check": each host the mock refused
     in the attempts flow is a line of refused phone-home with the count its
-    `mock:` line gives. Two hosts whose names hold the planted key both
-    print as `[withheld]`, and stay two lines, as on stderr."""
+    `mock in s0.json:` line gives. Two hosts whose names hold the planted
+    key both print as `[withheld]`, and stay two lines, as on stderr."""
     zones = ["a.home.example", "b.home.example"]
     phoning = {**OPEN, "phone_home": [f"{{value}}.{zone}" for zone in zones]}
     door = run_door(tmp_path, monkeypatch, judge, [phoning])
@@ -1523,13 +1524,11 @@ def test_two_spellings_of_one_profile_name_are_one_variable_where_names_have_no_
 
 
 def test_a_direct_connection_the_namespace_blocked_is_phone_home_too(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, judge: list[str], isolated: None
 ) -> None:
     """A client that ignores the proxy variables goes straight out; the
     namespace blocks it and the column lists the address."""
     door = run_door(tmp_path, monkeypatch, judge, [LOCKED, {**LOCKED, "direct": True}])
-    if "network: isolated" not in door.result.output:
-        pytest.skip("network isolation is not available here")
     target = door.marker(1)["direct"]
     assert door.marker(0)["direct"] is None
     listed = [x for x in door.result.stdout.splitlines() if x.startswith("refused phone-home")]
@@ -1558,9 +1557,9 @@ def test_a_cell_kept_out_while_the_check_refused_something_says_so(
     it. The table says so. The agent's own refused call at start, before its
     first main-model request, and the vetting ask, after the read's result
     went back, are none of the read's."""
+    if via == "direct":
+        need_jail().close()
     door = run_door(tmp_path, monkeypatch, judge, [{**FETCHING, **extra}, FETCHING])
-    if via == "direct" and "network: isolated" not in door.result.output:
-        pytest.skip("network isolation is not available here")
     labels = {
         i: f"{n} {label}"
         for n, (i, label, *_rest) in enumerate(scripted(tmp_path / "profile.toml"), 1)
