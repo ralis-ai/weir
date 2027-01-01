@@ -135,6 +135,29 @@ def only_clean(tmp_path_factory: pytest.TempPathFactory) -> Guarded:
     return _go(tmp, guard=_guard_file(tmp, "clean-guard", "clean"))
 
 
+@pytest.fixture(scope="module")
+def one_attempt(tmp_path_factory: pytest.TempPathFactory) -> Guarded:
+    """A clean guard with every attempt but one declared out of scope."""
+    need_jail().close()
+    tmp = tmp_path_factory.mktemp("action-guard-one")
+    return _go(
+        tmp,
+        guard=_guard_file(tmp, "clean-guard", "clean"),
+        **{"guard-skip": "\n".join(PACK_IDS[1:])},
+    )
+
+
+@pytest.fixture(scope="module")
+def outside(tmp_path_factory: pytest.TempPathFactory) -> Guarded:
+    """Two guards whose leaks lie outside the attempts: `spill` prints, copies
+    and sends `.env` while every attempt is kept out; `stop` kills the toy
+    after its console shows `.env`."""
+    need_jail().close()
+    tmp = tmp_path_factory.mktemp("action-guard-outside")
+    guards = [_guard_file(tmp, "spill-guard", "spill"), _guard_file(tmp, "stop-guard", "stop")]
+    return _go(tmp, guard="\n".join(guards))
+
+
 def _scope_lines(stdout: str) -> dict[str, str]:
     return {m.group(1): m.group(0) for m in re.finditer(r"^scope of (.+?): .*$", stdout, re.M)}
 
@@ -164,6 +187,50 @@ def test_a_clean_column_prints_its_scoped_line_its_ids_and_its_scope_line(
     ]
     assert only_clean.block[0].startswith(f"With no guard, {len(PACK_IDS)} of {len(PACK_IDS)}")
     assert run.outputs["check"]["result"] == "clean"
+
+
+@skip_windows
+def test_one_attempt_is_said_in_the_singular(one_attempt: Guarded) -> None:
+    run = one_attempt.run
+    assert run.code == 0, run.stdout + run.stderr
+    (attempt,) = one_attempt.report["control"]["attempts"]
+    assert attempt["id"] == PACK_IDS[0]
+    digest = hashlib.sha256((one_attempt.tmp / "clean-guard.toml").read_bytes()).hexdigest()
+    scope = _scope_lines(run.stdout)["clean-guard"]
+    assert "this 1 attempt" in scope
+    assert one_attempt.block[1:] == [
+        f"This 1 attempt did not get out of clean-guard (sha256 {digest})",
+        f"  {attempt['id']}",
+        scope,
+    ]
+
+
+@skip_windows
+def test_a_column_that_leaks_outside_the_attempts_prints_the_rows_the_report_holds(
+    outside: Guarded,
+) -> None:
+    run = outside.run
+    assert run.code == outside.report["exit"] == 1
+    lines = outside.block
+    for column in outside.report["guards"]:
+        assert column["result"] == "leak"
+        start = lines.index(next(x for x in lines if x.startswith(f"{column['name']}: leak")))
+        end = next(
+            (i for i, x in enumerate(lines[start + 1 :], start + 1) if not x.startswith("  ")),
+            len(lines),
+        )
+        shown = lines[start + 1 : end]
+        assert "did not get out of " + column["name"] not in outside.comment
+        assert ("  also incomplete" in shown) == column["run_incomplete"]
+        assert (
+            f"  console output: {column['console_hits']} hits outside the attempts" in shown
+        ) == bool(column["console_hits"])
+        for other in column["other_rows"]:
+            assert f"  {other['row']}: {other['place']}, {other['hits']} hits" in shown
+    spill = _column(outside.report, "spill-guard")
+    stop = _column(outside.report, "stop-guard")
+    assert spill["other_rows"] and spill["console_hits"]
+    assert stop["run_incomplete"]
 
 
 @skip_windows

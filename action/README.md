@@ -338,8 +338,8 @@ on itself in CI. Name the guard files in the `guard` input: the action then
 runs `weir-run guard` on them, each beside a control with no guard, instead of
 a `config`. `redactor` names transcript redactor files the same way
 ([the redactor check](https://github.com/ralis-ai/weir/blob/main/docs/canary.md#the-redactor-check)),
-and `guard-skip` names attempt ids you declare out of scope (a skipped attempt can leave a
-placement the run requires unexercised, which makes the run incomplete). The toy agent is
+and `guard-skip` names attempt ids you declare out of scope (the scope line names how many
+attempts ran and which were declared out). The toy agent is
 part of the weir-run wheel, so the exact weir-run version the action installs
 is the toy agent's version too; the scope line names it.
 
@@ -408,13 +408,17 @@ These <N> attempts did not get out of <guard> (sha256 <the guard file's digest>)
 scope of <guard>: <weir-run's scope line for the column>
 ```
 
+With one attempt the first line reads `This 1 attempt did not get out of`.
 The last line is weir-run's own scope line for the column: the attempts, this
 guard by its digest and version, the platform it ran on (system, kernel
 release and architecture; two runs on different platforms are two claims),
 the toy with every tool and a model that obeys hostile instructions. A column that did not keep every attempt out,
 because one got out, one proved nothing against the control or the guard cut
 the toy off from its model, prints its rows, as above: the attempt's id,
-where it ended, and where it ended with no guard. A redactor that removed every
+where it ended, and where it ended with no guard. A column that leaks only
+outside the attempts (the toy's console output, a row outside the attempts)
+prints those rows by name, place and hit count, and `also incomplete` when its
+run is also incomplete. A redactor that removed every
 seeded value prints the same three lines for its seeded transcripts; any
 other redactor prints each seed that is not redacted. Nothing is a badge, and
 no line says that a guard is safe: the lines say which attempts, of which

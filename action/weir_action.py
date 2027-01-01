@@ -340,12 +340,24 @@ def guard_column_lines(column: dict[str, Any], text: str) -> Block | None:
         if scope is None:
             return None
         ids = ", ".join(str(a["id"]) for a in attempts)
-        head = f"These {len(attempts)} attempts did not get out of {name} (sha256 {digest})"
+        count = len(attempts)
+        lead = "This 1 attempt did not" if count == 1 else f"These {count} attempts did not"
+        head = f"{lead} get out of {name} (sha256 {digest})"
         return [head, f"  {ids}", scope], []
     head = [f"{name}: {column.get('result')}, {column.get('got_out')} of {len(attempts)} got out"]
     if column.get("cut_off"):
         head.append("  the guard cut the toy off from its model, so no row ran")
-    return head, [_attempt_row(a) for a in attempts if not _kept_out(a)]
+    if column.get("run_incomplete") and column.get("result") != "incomplete":
+        head.append("  also incomplete")
+    # weir-run counts a hit outside every attempt as a leak, so such a column
+    # can show 0 got out; its rows name the place and never the value.
+    rows = [_attempt_row(a) for a in attempts if not _kept_out(a)]
+    if column.get("console_hits"):
+        rows.append(f"  console output: {column['console_hits']} hits outside the attempts")
+    for other in cast(list[dict[str, Any]], column.get("other_rows") or []):
+        row = re.sub(r"[`\r\n]", "", str(other.get("row")))
+        rows.append(f"  {row}: {other.get('place')}, {other.get('hits')} hits")
+    return head, rows
 
 
 def redactor_column_lines(column: dict[str, Any], text: str) -> Block | None:
