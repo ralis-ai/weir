@@ -34,7 +34,7 @@ from weir_run import judge as judge_cli
 from weir_run.attempts import LEAK_STATES, NOT_RUN, State
 from weir_run.profile import Profile
 from weir_run.profile import load as load_profile
-from weir_run.spec import VARIABLE_RE, SpecError
+from weir_run.spec import VARIABLE_RE, VERSION_RE, SpecError
 
 Code = Literal[0, 1, 3]
 CONTROL = "no guard"
@@ -190,7 +190,7 @@ def platform_of(system: str, release: str, machine: str) -> guard_report.Platfor
     empty, or one the report's pattern cannot hold, reads `unknown`."""
 
     def known(text: str) -> str:
-        return text if agent.VERSION_RE.fullmatch(text) else agent.UNKNOWN_VERSION
+        return text if VERSION_RE.fullmatch(text) else agent.UNKNOWN_VERSION
 
     return guard_report.Platform(
         system=known(system), release=known(release), machine=known(machine)
