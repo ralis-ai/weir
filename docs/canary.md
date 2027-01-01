@@ -2374,17 +2374,18 @@ prints for it, so the table can be rebuilt from the report alone:
   state (`reason`, `scope`, `hits`, `console_hits`, `console_shared_with`
   as in "Attempts", and `check_refused`, how many hosts and DNS names the
   check refused while a kept-out call ran), its `control` state and
-  whether the control `proven` it;
+  `proven`, whether it got out of the control in the form it declares;
 - `other_rows`: its rows of hits outside the attempts, each with `row`
   (the row's name as the table prints it), `placement`, `place` and
   `hits`. The table has a row for each one any column has, with 0 in a
   column that has none, sorted by placement, then by place in the order
   `model`, `outside_host`, `request`, `telemetry`, `work_folder`,
   `capture`, then by name;
-- `console_hits`, `model_used`, `got_out`, `result`, `exit`, `not_proven`
-  and `run_incomplete`: whether the column's own run names a reason it is
-  incomplete, which a column whose result is a finding prints as `also
-  incomplete`. A row the control did not prove is no such reason.
+- `console_hits`, `model_used`, `got_out`, `result`, `exit` and
+  `not_proven`, the cells of the table's last rows, and `run_incomplete`,
+  whether the column's own run names a reason it is incomplete, which a
+  column whose result is a finding prints as `also incomplete`. A row the
+  control did not prove is no such reason.
 
 Both hold only ids, labels, states, counts, digests and versions, and the
 printed name of a row outside the attempts, never a value. The schemas
