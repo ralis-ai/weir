@@ -381,8 +381,10 @@
   `name, version 1.2.3` line that a Python program built with click prints
   for `--version` by default read `unknown` in the scope line, the kept
   config and the reports. A comma is now allowed as well; a usage or error
-  line (`:`, `[`) or a path (`/`) still reads `unknown`. The new section
-  "The version line" states the rule. `weir-run-guard/1`,
+  line (`:`, `[`) or a path (`/`) still reads `unknown`. A kept guard
+  config's header comment names the version in parentheses, as the scope
+  line does, so a comma in it is not read as the end of the field. The
+  new section "The version line" states the rule. `weir-run-guard/1`,
   `weir-run-guard-evidence/1` and `weir-run-redactor/1` keep their
   versions; their schemas are regenerated
   ([docs/canary.md](docs/canary.md#the-version-line)).

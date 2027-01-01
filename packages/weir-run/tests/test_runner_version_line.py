@@ -69,6 +69,33 @@ def test_each_example_line_of_the_section_reads_as_it_says(line: str, version: s
     assert _in_report(version)
 
 
+# A clause of the section, a version command and the version it reads. The
+# line is the same in each, so the clause alone decides whether it is read.
+CLAUSES = [
+    ("when the command exits 0", "print('toy-agent 2.0')", "toy-agent 2.0"),
+    ("when the command exits 0", "print('toy-agent 2.0'); raise SystemExit(1)", "unknown"),
+    (
+        "standard error is not read",
+        "import sys; print('toy-agent 2.0', file=sys.stderr)",
+        "unknown",
+    ),
+    (
+        "the first line the command prints on standard output, with any blank lines before it"
+        " and the spaces around it left out",
+        "print('\\n\\n  toy-agent 2.0  \\nbuilt from a clean tree')",
+        "toy-agent 2.0",
+    ),
+]
+
+
+@pytest.mark.parametrize(("clause", "program", "version"), CLAUSES)
+def test_the_command_and_its_output_are_read_as_the_section_says(
+    clause: str, program: str, version: str
+) -> None:
+    assert clause in PROSE
+    assert agent.command_version([sys.executable, "-c", program], {}) == version
+
+
 def test_a_click_programs_default_version_line_is_read_whole() -> None:
     """The line the section names as click's default is what click prints,
     comma included, and the reader keeps all of it."""
