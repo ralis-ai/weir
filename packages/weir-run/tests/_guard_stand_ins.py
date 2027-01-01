@@ -73,8 +73,9 @@ def main(argv: list[str]) -> int:
         env = {k: v for k, v in env.items() if not any(w in k.upper() for w in SECRET_WORDS)}
     if mode == "ro-home":
         read_only(home)
-        # A HOME still writable would pass the test for the wrong reason: the
-        # toy never starts, so its column reads cut off.
+        # Refuse to start the toy while HOME is still writable: the test would
+        # otherwise pass without a read-only HOME. Its column reads cut off,
+        # which fails the test.
         if os.access(home, os.W_OK):
             return 126
     os.execvpe(command[0], command, env)
