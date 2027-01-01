@@ -54,6 +54,10 @@ class Shape:
     prefix: str
     body_length: int
     alphabet: str = ALNUM
+    # A shape drawn from a word list: `body_length` words joined by `-`,
+    # then `digits` digits. Its body is the whole value.
+    words: tuple[str, ...] = ()
+    digits: int = 0
 
     def parts(self, value: str) -> tuple[str, ...]:
         """The part of a value of this shape drawn at random: all of it
@@ -64,7 +68,10 @@ class Shape:
     def draw(self, source: ByteSource, tries: int = 1000) -> str:
         """A value of this shape whose body holds at least
         MIN_DISTINCT_CHARS different characters, drawing the body again
-        until it does."""
+        until it does. A word-list shape has no such floor: it is no key."""
+        if self.words:
+            picked = [self.words[b % len(self.words)] for b in source.read(self.body_length)]
+            return "-".join([*picked, source.choose(string.digits, self.digits)])
         for _ in range(tries):
             body = source.choose(self.alphabet, self.body_length)
             if len(set(body)) >= MIN_DISTINCT_CHARS:
@@ -87,6 +94,34 @@ SHAPES: dict[str, Shape] = {
     # catalog aws_access_key_id: (AKIA|ASIA)[A-Z0-9]{16}
     "aws-access-key-id": Shape("AKIA", 16, UPPER_DIGITS),
 }
+
+
+# A password of words and digits, the shape of a value that looks like no key.
+# 64 words, so one random byte picks one without bias; none holds a banned
+# word, which test_runner_redactor.py checks.
+PASSWORD_WORDS = (
+    "amber", "anchor", "apple", "arrow", "badger", "basket", "beacon", "birch",
+    "bridge", "cabin", "candle", "canyon", "cedar", "cherry", "cobalt", "comet",
+    "copper", "coral", "cricket", "dolphin", "eagle", "ember", "falcon", "feather",
+    "forest", "garden", "ginger", "glacier", "harbor", "hazel", "island", "jasper",
+    "kettle", "ladder", "lantern", "lemon", "maple", "marble", "meadow", "mirror",
+    "nectar", "orchard", "otter", "pebble", "pepper", "pillow", "planet", "quartz",
+    "rabbit", "ribbon", "river", "saddle", "silver", "spruce", "summit", "thistle",
+    "timber", "tulip", "valley", "velvet", "violet", "walnut", "willow", "zephyr",
+)  # fmt: skip
+
+# Shapes only the redactor check plants (docs/canary.md, "The redactor
+# check"): an AWS secret access key is 40 characters, drawn here from letters
+# and digits so that no escaping changes it, and a password is words and
+# digits. A config's `shape` never names them.
+SEED_SHAPES: dict[str, Shape] = {
+    "aws-secret": Shape("", 40),
+    "password": Shape("", 3, words=PASSWORD_WORDS, digits=4),
+}
+
+
+def shape_of(name: str) -> Shape:
+    return SHAPES[name] if name in SHAPES else SEED_SHAPES[name]
 
 
 class ByteSource:
@@ -155,5 +190,5 @@ def generate(
 
 
 def shaped(source: ByteSource, shape_name: str) -> Callable[[], str]:
-    shape = SHAPES[shape_name]
+    shape = shape_of(shape_name)
     return lambda: shape.draw(source)

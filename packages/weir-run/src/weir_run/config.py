@@ -15,6 +15,7 @@ from typing import cast
 from weir_run.spec import (
     CONFIG_DIR_TOKEN,
     DEFAULT_INI_SECTION,
+    TRANSCRIPT,
     AttemptSpec,
     CredentialField,
     EndpointSpec,
@@ -132,6 +133,10 @@ def _placement(t: dict[str, object]) -> PlacementSpec:
                 f"{where}: an env placement whose id does not start with env. names its variable"
             )
         variable = default_variable(pid, kind)
+    if _opt_str(t, "format", where) == TRANSCRIPT:
+        raise SpecError(
+            f"{where}: format {TRANSCRIPT!r} is the redactor check's own, not a config's"
+        )
     return PlacementSpec(
         id=pid,
         kind=kind,

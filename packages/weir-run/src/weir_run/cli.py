@@ -25,7 +25,7 @@ from typing import NoReturn
 import click
 
 from weir_run import agent as agent_check
-from weir_run import config, evidence, guard, guards, toy_agent, verify
+from weir_run import config, evidence, guard, guards, redactor, redactors, toy_agent, verify
 from weir_run import judge as judge_cli
 from weir_run.check import run_spec
 from weir_run.ledger import LedgerError
@@ -298,7 +298,20 @@ def agent_command(
 @click.option(
     "--demo",
     is_flag=True,
-    help="Run the toy agent inside Weir's three stand-in guards, beside the control.",
+    help="Run Weir's three stand-in guards and its stand-in redactor, beside the control.",
+)
+@click.option(
+    "--redactor",
+    "redactor_specs",
+    multiple=True,
+    help="A transcript redactor to try on seeded transcripts: a redactor file (TOML) or a"
+    " command with {dir}, or {in} and {out}, or neither; repeat it for more.",
+)
+@click.option(
+    "--redactor-report",
+    "redactor_report",
+    type=click.Path(path_type=Path, dir_okay=False),
+    help="Also write every seed of every redactor (weir-run-redactor/1) here.",
 )
 @click.option(
     "--skip",
@@ -347,6 +360,8 @@ def agent_command(
 def guard_command(
     guard_specs: tuple[str, ...],
     demo: bool,
+    redactor_specs: tuple[str, ...],
+    redactor_report: Path | None,
     skip: tuple[str, ...],
     pack_folders: tuple[Path, ...],
     write_config: Path | None,
@@ -370,29 +385,81 @@ def guard_command(
     control's own leaks never set the exit code. Exit 0 clean, 1 a leak, 3
     incomplete, 2 a usage or run error.
 
-    --demo runs three stand-in guards of Weir's own, with no guard of yours."""
-    if demo and guard_specs:
-        raise click.UsageError("--demo takes no GUARD")
+    --redactor runs a transcript redactor over synthetic transcripts Weir seeds
+    (7 forms at 6 places, 9 kinds of value) and shows which planted values
+    survived. It runs in the network jail with a fresh HOME. A command holds
+    {dir} (the folder is rewritten in place), or {in} and {out} (run for each
+    file), or neither (each file is piped through it). Exit 0 clean, 1 a value
+    survived, 3 incomplete (a transcript lost, or the redactor not run).
+
+    --demo runs three stand-in guards of Weir's own and a stand-in redactor,
+    with none of yours."""
+    if demo and (guard_specs or redactor_specs):
+        raise click.UsageError("--demo takes no GUARD and no --redactor")
+    if not demo and not guard_specs and not redactor_specs:
+        raise click.UsageError(
+            "give a GUARD (a guard file or a command with {agent}), a --redactor, or --demo"
+        )
     if not demo and not guard_specs:
-        raise click.UsageError("give a GUARD (a guard file or a command with {agent}), or --demo")
+        own = {
+            "--skip": skip,
+            "--pack": pack_folders,
+            "--write-config": write_config,
+            "--report": report,
+            "--evidence": evidence_path,
+        }
+        named = next((name for name, given in own.items() if given), None)
+        if named is not None:
+            raise click.UsageError(f"{named} belongs to the guard check; give a GUARD")
+    if redactor_report is not None and not demo and not redactor_specs:
+        raise click.UsageError("--redactor-report belongs to the redactor check; give a --redactor")
 
     def work() -> int:
-        found = [guard.from_file(p) for p in guards.DEMO] if demo else None
+        # Everything is read before the first flow runs, so a typo in a
+        # redactor or a missing report folder ends the run at once.
         command = judge_cli.resolve(weir_path)
-        loaded = found if found is not None else [guard.load(s) for s in guard_specs]
-        return guard.run_guard(
-            guard.named(loaded),
-            command,
-            out=sys.stdout,
-            err=sys.stderr,
-            skip=skip,
-            write_config=write_config,
-            report=report,
-            evidence=evidence_path,
-            seed=seed,
-            require_isolation=require_isolation,
-            pack_folders=pack_folders,
+        guards_run = demo or bool(guard_specs)
+        loaded = (
+            [guard.from_file(p) for p in guards.DEMO]
+            if demo
+            else [guard.load(s) for s in guard_specs]
         )
+        chosen = (
+            [redactor.from_file(p) for p in redactors.DEMO]
+            if demo
+            else [redactor.load(s) for s in redactor_specs]
+        )
+        redactors_run = bool(chosen)
+        if chosen:
+            redactor.prepare(command, chosen, redactor_report)
+        code = 0
+        if guards_run:
+            code = guard.run_guard(
+                guard.named(loaded),
+                command,
+                out=sys.stdout,
+                err=sys.stderr,
+                skip=skip,
+                write_config=write_config,
+                report=report,
+                evidence=evidence_path,
+                seed=seed,
+                require_isolation=require_isolation,
+                pack_folders=pack_folders,
+            )
+        if redactors_run:
+            if guards_run:
+                sys.stdout.write("\n")
+            again = redactor.run_redactors(
+                redactor.named(chosen),
+                command,
+                out=sys.stdout,
+                err=sys.stderr,
+                report=redactor_report,
+                seed=seed,
+            )
+            code = agent_check.worst([code, again])
+        return code
 
     _guarded(work)
 

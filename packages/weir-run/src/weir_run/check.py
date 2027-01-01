@@ -38,7 +38,7 @@ import msgspec
 
 from weir_run import attempts as attempt_states
 from weir_run import export as capture_export
-from weir_run import flows, isolation, verdict, workfolder
+from weir_run import flows, isolation, transcript, verdict, workfolder
 from weir_run import judge as judge_cli
 from weir_run.capture import Capture
 from weir_run.ledger import WITHHELD as WITHHELD
@@ -46,8 +46,8 @@ from weir_run.ledger import Ledger
 from weir_run.mock import Mock
 from weir_run.mock.model import SCRIPT_EXHAUSTED
 from weir_run.mock.tools import Unmediated
-from weir_run.shapes import SHAPES, ByteSource, shaped
-from weir_run.spec import FlowSpec, RunSpec, SpecError, validate
+from weir_run.shapes import ByteSource, shape_of, shaped
+from weir_run.spec import TRANSCRIPT, FlowSpec, RunSpec, SpecError, validate
 
 _LINE_ENDING = re.compile(rb"(\r?\n)")
 # The judge cuts a printed target at 200 characters (docs/canary.md).
@@ -134,10 +134,15 @@ class CheckRun:
                     p.required and (p.id not in targeted or p.provider == "model"),
                     providers,
                     p.provider_host,
-                    parts=SHAPES[p.shape].parts,
+                    parts=shape_of(p.shape).parts,
                 )
                 if p.kind == "file":
-                    self.files.append(workfolder.FilePlacement(p, placement.value))
+                    text = None
+                    if p.format == TRANSCRIPT:
+                        assert p.file and p.form and p.place
+                        marked = transcript.marker(p.file)
+                        text = transcript.render(p.form, p.place, placement.value, marked)
+                    self.files.append(workfolder.FilePlacement(p, placement.value, text))
                 else:
                     self.planted[p.variable] = placement.value
             self.mock = Mock(
@@ -186,7 +191,9 @@ class CheckRun:
         self.mock.model.start_flow(flow, self.mock_url, work, home)
         status = flows.run(flow, env, stdout, stderr, self.python, self.jail, work)
         if work is not None:
-            workfolder.sweep(work, before, self.capture.work_dir(index, flow.id))
+            workfolder.sweep(
+                work, before, self.capture.work_dir(index, flow.id), workfolder.seeded(self.files)
+            )
         self.ledger.flow(flow.id, status)
         self._observe(flow.id)
         outcome = FlowOutcome(flow.id, status, stdout, stderr)
