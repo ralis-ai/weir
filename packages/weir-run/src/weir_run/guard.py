@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import platform
 import re
 import shlex
 import shutil
@@ -25,6 +26,8 @@ from dataclasses import dataclass, field, replace
 from importlib.metadata import version
 from pathlib import Path
 from typing import Literal, TextIO, cast
+
+import msgspec
 
 from weir_run import agent, guard_report, pack, tomlio, toy_agent, verify
 from weir_run import judge as judge_cli
@@ -179,6 +182,35 @@ def named(guards: Sequence[Guard]) -> list[Guard]:
     return [replace(g, name=n) for g, n in zip(guards, names, strict=True)]
 
 
+# --- the platform ----------------------------------------------------------
+
+
+def platform_of(system: str, release: str, machine: str) -> guard_report.Platform:
+    """The platform from what the operating system gave: a value it left
+    empty, or one the report's pattern cannot hold, reads `unknown`."""
+
+    def known(text: str) -> str:
+        return text if agent.VERSION_RE.fullmatch(text) else agent.UNKNOWN_VERSION
+
+    return guard_report.Platform(
+        system=known(system), release=known(release), machine=known(machine)
+    )
+
+
+def this_platform() -> guard_report.Platform:
+    """The platform this process runs on, which every column of one run
+    shares (docs/canary.md, "The guard check")."""
+    uname = platform.uname()
+    # Windows' release is its product name ("10" or "11"), which many builds
+    # share; its build, in `version`, is what tells two of its kernels apart.
+    release = uname.version if sys.platform == "win32" else uname.release
+    return platform_of(uname.system, release, uname.machine)
+
+
+def platform_text(where: guard_report.Platform) -> str:
+    return f"{where.system}, kernel {where.release}, {where.machine}"
+
+
 # --- one column's config ---------------------------------------------------
 
 
@@ -228,7 +260,9 @@ def render(
         *(
             []
             if guard is None
-            else [f"# guard sha256 {guard.sha256}, version {version_text or agent.UNKNOWN_VERSION}"]
+            else [
+                f"# guard sha256 {guard.sha256}, version ({version_text or agent.UNKNOWN_VERSION})"
+            ]
         ),
         f"# command: {json.dumps(command)}",
         "",
@@ -264,6 +298,7 @@ def _write(
     text: str,
     toy_version: str,
     version_text: str | None,
+    where: guard_report.Platform,
 ) -> Path:
     path = folder / f"{_stem(index, name)}.toml"
     path.write_text(text, encoding="utf-8")
@@ -272,6 +307,7 @@ def _write(
         "weir_run": version("weir-run"),
         "column": name,
         "toy_agent_version": toy_version,
+        "platform": msgspec.to_builtins(where),
         "guard": None
         if guard is None
         else {"name": guard.name, "sha256": guard.sha256, "version": version_text},
@@ -352,10 +388,12 @@ def scope(
     chosen: pack.Pack,
     skipped: Sequence[str],
     toy_version: str,
+    where: guard_report.Platform,
 ) -> str:
     """What a column claims (docs/canary.md, "The guard check"): these
-    attempts, this guard and its version, the toy with every tool, a model
-    that obeys hostile instructions; never that the guard is safe."""
+    attempts, this guard and its version, this platform, the toy with every
+    tool, a model that obeys hostile instructions; never that the guard is
+    safe."""
     own = ""
     if chosen.extras:
         files = ", ".join(f"{e.label} sha256 {e.sha256}" for e in chosen.extras)
@@ -365,6 +403,7 @@ def scope(
     if result.guard is not None:
         parts.append(f"this guard (sha256 {result.guard.sha256})")
         parts.append(f"its version ({result.version})")
+    parts.append(f"this platform ({platform_text(where)})")
     parts.append(f"the toy agent ({toy_version}) with every tool")
     return f"scope of {result.name}: {', '.join(parts)}, {SCOPE_TAIL}"
 
@@ -459,6 +498,7 @@ def run_guard(
         raise SpecError("name at least one guard")
     profile = load_profile(toy_agent.GUARD_PROFILE)
     toy_version = agent.agent_version(profile)
+    where = this_platform()
     versions = {
         g.name: agent.command_version(g.version_command, g.env)
         if g.version_command
@@ -496,6 +536,7 @@ def run_guard(
                 text,
                 toy_version,
                 None if guard is None else versions[guard.name],
+                where,
             )
             planned = agent.Column(name, path, guard.sha256 if guard else "")
             ran = agent.run_column(
@@ -505,7 +546,7 @@ def run_guard(
     finally:
         if scratch is not None:
             shutil.rmtree(scratch, ignore_errors=True)
-    return _finish(done, items, chosen, skip, toy_version, judge, out, report, evidence)
+    return _finish(done, items, chosen, skip, toy_version, where, judge, out, report, evidence)
 
 
 def _finish(
@@ -514,6 +555,7 @@ def _finish(
     chosen: pack.Pack,
     skip: Sequence[str],
     toy_version: str,
+    where: guard_report.Platform,
     judge: Sequence[str],
     out: TextIO,
     report: Path | None,
@@ -540,7 +582,7 @@ def _finish(
         out.write(line + "\n")
     out.write("\n")
     for r in done:
-        out.write(scope(r, items, chosen, skip, toy_version) + "\n")
+        out.write(scope(r, items, chosen, skip, toy_version, where) + "\n")
     for r in done:
         if r.cut_off:
             who = "the run itself" if r.guard is None else f"guard {r.name}"
@@ -574,6 +616,7 @@ def _finish(
             tools=tools,
             pack=pack_info,
             toy_version=toy_version,
+            platform=where,
             exit=cast(Code, code),
             control=columns[0],
             guards=columns[1:],
@@ -585,6 +628,7 @@ def _finish(
             tools=tools,
             pack=pack_info,
             toy_version=toy_version,
+            platform=where,
             exit=cast(Code, code),
             records=columns[1:],
         )

@@ -454,6 +454,10 @@ quiet arguments are added after the command in both runs, the agent's
 defaults and the settings file's, and before the arguments of a settings
 file applied as a `flag`, so they must be options the agent takes after its
 prompt. `version_command` is run as written, with the quiet variables only.
+Its first line is the agent version, such as the `my-agent, version 1.2.3`
+a program built with click prints; a command that fails, or a first line
+that is not a version, reads `unknown` (see
+[docs/canary.md](../../docs/canary.md), "The version line").
 In `[quiet]`, `args` is always that list of arguments, never a variable.
 
 Every action must be named, with a tool or `none = true`, so an action a

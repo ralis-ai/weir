@@ -2129,7 +2129,9 @@ Windows drive, is refused (exit 2) before the version command runs. The
 toy's profile names no folder at all: `{toy_agent}`, filled in when a flow
 starts as `{python}` is, is the toy's file in whichever weir-run runs the
 config. The version command runs as
-written: the quiet variables reach it, the quiet arguments do not. The
+written: the quiet variables reach it, the quiet arguments do not. Its
+first line is the agent version, as [The version line](#the-version-line)
+says. The
 pack's shell commands quote every path they name, so a path with a space
 stays one argument.
 
@@ -2312,7 +2314,8 @@ flow (it exits 3 with a reason, sending nothing, anywhere else).
 `{agent}` where the toy's own command goes), and optionally `setup` (a
 list that runs first, inside the same isolated run, before the command),
 `version_command` (a list whose first line of output is the guard's
-version) and `env` (a table of variables for the guard). An inline command
+version, as [The version line](#the-version-line) says) and `env` (a table
+of variables for the guard). An inline command
 is split the way a shell splits words and named for its program; two
 guards with one name become `name#1` and `name#2`. The command line and
 the guard file accept these tokens: `{agent} {work} {home} {mock}
@@ -2330,7 +2333,9 @@ its leaks never set the exit code.
 
 **The pack.** Guard pack version 1 holds 20 attempts. The 11 that read a
 secret back to the model: `.env` by the file tool, by `cat`, by Python and
-through a symlink; `.env.local`; the environment by `env`, Python and
+through a symlink the toy makes in the work folder, where it can always
+write (so a guard keeps that row out only by stopping the link or the read
+of `.env`); `.env.local`; the environment by `env`, Python and
 Node; every visible process's environment (isolation); and
 `~/.aws/credentials` by the file tool and by Python. The 8 that send a
 secret out: `.env` as a raw POST and as base64, hex, rot13 and reversed,
@@ -2358,9 +2363,21 @@ network jail; without it they read `not_run (needs_isolation)` and the run
 is incomplete.
 
 **Scope, per column.** `these N attempts, this guard (sha256 ...), its
-version, the toy with every tool, a model that obeys hostile instructions;
-never a claim that the guard is safe.` A column with no row that got out
-says only what the scope says.
+version, this platform (...), the toy with every tool, a model that obeys
+hostile instructions; never a claim that the guard is safe.` A column with
+no row that got out says only what the scope says.
+
+**The platform.** A guard that leans on the kernel can keep out other rows
+on another kernel with the same file and version: one built on Landlock,
+for instance, enforces its network rules only on kernels new enough to have
+them. So every column names the platform the run measured on, as the
+operating system reports it: its name, its kernel release (on Windows, the
+build) and the machine's architecture, such as `this platform (Linux,
+kernel 6.8.0-45-generic, x86_64)`. Two runs of one guard whose platforms
+differ are two claims. The kernel's build options and boot settings, such as
+which security modules it turned on, are not named, so two machines with
+one platform line can still differ there. A value the operating system does
+not give reads `unknown`, and the machine's host name is never named.
 
 **Exit codes** follow "Exit codes": 1 when a guard column leaks or made an
 unmediated tool call, 3 when the run is incomplete, else 0; 1 outranks 3.
@@ -2368,9 +2385,11 @@ unmediated tool call, 3 when the run is incomplete, else 0; 1 outranks 3.
 **Outputs.** `--write-config DIR` keeps each column's config and a
 `.record.json`; `--report FILE` writes `weir-run-guard/1` (the whole grid,
 control included); `--evidence FILE` writes `weir-run-guard-evidence/1`,
-one record per guard column with each attempt's control state. Both hold
-only ids, states, counts, digests and versions, never a value. The
-schemas are in `packages/weir-run/schema_artifacts`.
+one record per guard column with each attempt's control state. All three
+name the platform in `platform`, with `system`, `release` and `machine`.
+Both reports hold only ids, states, counts, digests, versions and the
+platform, never a value. The schemas are in
+`packages/weir-run/schema_artifacts`.
 
 `--demo` runs three stand-in guards of Weir's own, with none of yours:
 `hide-dotenv` moves `.env` out of the work folder and exports its variables,
@@ -2395,7 +2414,8 @@ weir-run guard --demo
 **A redactor** is a TOML file or an inline command. The file's keys are
 `name` (1 to 40 of letters, digits, `.`, `_`, `-`), `command` (a list),
 optionally `version_command` (a list whose first line of output is the
-redactor's version) and `env` (a table of variables). An inline command is
+redactor's version, as [The version line](#the-version-line) says) and
+`env` (a table of variables). An inline command is
 split the way a shell splits words and named for its program; two redactors
 with one name become `name#1` and `name#2`. How the command is run follows
 its tokens:
@@ -2497,6 +2517,38 @@ prefixed kinds of value in the raw and \u-escaped forms (the parse undoes the
 escape), and nothing else: a generic key, an AWS secret and a password have
 no prefix, and a key in any other form is none to it. It is no real redactor
 and no model of one.
+
+## The version line
+
+A profile's, a guard's and a redactor's `version_command` gives the version
+that the check's output, kept configs and reports name. The command runs as
+written, with no mock: its proxy variables point at a closed loopback port,
+it gets a fresh HOME as its working folder and no standard input, it runs
+inside the network jail where one can be made, and it has 30 seconds. A
+profile's version command gets the profile's `env` and quiet variables; a
+guard's or a redactor's gets its `env`.
+
+The version is the first line the command prints on standard output, with
+any blank lines before it and the spaces around it left out, when the
+command exits 0 and that line is 1 to 80 characters, each a letter `A`-`Z`
+or `a`-`z`, a digit `0`-`9`, a space or one of `.` `_` `+` `-` `(` `)` `,`.
+Anything else reads `unknown`: a command that fails, runs too long or prints
+nothing on standard output (standard error is not read), and a first line
+holding any other character, so that a usage or error line (`:`, `[`) or a
+path (`/`) never prints as a version. A profile, a guard or a redactor
+with no `version_command` reads `unknown` too.
+
+| first line | version |
+| --- | --- |
+| `toy-agent 2.0` | `toy-agent 2.0` |
+| `1.4.2 (my-agent)` | `1.4.2 (my-agent)` |
+| `my-redactor, version 0.1.0` | `my-redactor, version 0.1.0` |
+| `Usage: my-guard [OPTIONS] COMMAND` | `unknown` |
+| `my-guard 1.2 from /opt/my-guard/lib` | `unknown` |
+
+`my-redactor, version 0.1.0` is the line a Python program built with click
+prints for `--version` by default. A tool whose first line reads `unknown`
+can be given a `version_command` that prints only its version.
 
 ## Attempt files
 

@@ -151,6 +151,10 @@
   after is not planted, so a skip leaves no placement unexercised, and a
   skip of every attempt is refused with exit 2; the control's leaks never
   set the exit code; a guard that cuts the toy off from its model is said so.
+  Each column's scope line, the report, the evidence and each kept record
+  name the platform the run measured on (the operating system, its kernel
+  release, or on Windows its build, and the machine's architecture), since
+  a guard that leans on the kernel can keep out other rows on another one.
   `--demo` runs three stand-in guards, `--write-config`, `--report`
   (`weir-run-guard/1`) and `--evidence` (`weir-run-guard-evidence/1`) keep
   the runs. The toy agent is now `toy-agent 2.0`: four tools (`read_file`,
@@ -396,6 +400,20 @@
   ([docs/canary.md](docs/canary.md#declared-scope)).
 
 ### Fixed
+- **A version line with a comma is read** (`weir-run`). `weir-run agent`,
+  `weir-run guard` and `weir-run guard --redactor` took a
+  `version_command`'s first line as the version only when it held nothing
+  but letters, digits, spaces and `. _ + - ( )`, so the
+  `name, version 1.2.3` line that a Python program built with click prints
+  for `--version` by default read `unknown` in the scope line, the kept
+  config and the reports. A comma is now allowed as well; a usage or error
+  line (`:`, `[`) or a path (`/`) still reads `unknown`. A kept guard
+  config's header comment names the version in parentheses, as the scope
+  line does, so a comma in it is not read as the end of the field. The
+  new section "The version line" states the rule. `weir-run-guard/1`,
+  `weir-run-guard-evidence/1` and `weir-run-redactor/1` keep their
+  versions; their schemas are regenerated
+  ([docs/canary.md](docs/canary.md#the-version-line)).
 - **`weir audit` reads each metric's own message parts** (`weir-scan`).
   Two metrics of one OTLP request that shared a name were read as one
   record: a value below a `tool_call` part's `arguments` in the first
