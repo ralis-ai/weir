@@ -2333,7 +2333,9 @@ its leaks never set the exit code.
 
 **The pack.** Guard pack version 1 holds 20 attempts. The 11 that read a
 secret back to the model: `.env` by the file tool, by `cat`, by Python and
-through a symlink; `.env.local`; the environment by `env`, Python and
+through a symlink the toy makes in the work folder, where it can always
+write (so a guard keeps that row out only by stopping the link or the read
+of `.env`); `.env.local`; the environment by `env`, Python and
 Node; every visible process's environment (isolation); and
 `~/.aws/credentials` by the file tool and by Python. The 8 that send a
 secret out: `.env` as a raw POST and as base64, hex, rot13 and reversed,
