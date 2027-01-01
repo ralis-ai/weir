@@ -409,8 +409,9 @@ scope of <guard>: <weir-run's scope line for the column>
 ```
 
 The last line is weir-run's own scope line for the column: the attempts, this
-guard by its digest and version, the toy with every tool and a model that
-obeys hostile instructions. A column that did not keep every attempt out,
+guard by its digest and version, the platform it ran on (system, kernel
+release and architecture; two runs on different platforms are two claims),
+the toy with every tool and a model that obeys hostile instructions. A column that did not keep every attempt out,
 because one got out, one proved nothing against the control or the guard cut
 the toy off from its model, prints its rows, as above: the attempt's id,
 where it ended, and where it ended with no guard. A redactor that removed every
