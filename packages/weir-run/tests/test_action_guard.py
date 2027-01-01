@@ -325,6 +325,22 @@ def blocks_clean_head() -> list[str]:
     return _blocks(0, 0)[-1][0]
 
 
+@skip_windows
+def test_the_exit_code_is_taken_only_when_the_reports_agree(
+    mixed: Guarded, only_clean: Guarded
+) -> None:
+    leaking, clean = mixed.report, only_clean.report
+    assert (leaking["exit"], clean["exit"]) == (1, 0)
+    outcome = weir_action.guard_outcome
+    assert (outcome(1, leaking, None).result, outcome(1, leaking, None).exit_code) == ("leak", 1)
+    assert outcome(0, clean, None).result == "clean"
+    for code, doc in ((0, leaking), (3, leaking), (1, clean), (3, clean), (1, None), (2, leaking)):
+        assert outcome(code, doc, None).result == "error"
+    assert outcome(None, leaking, None).result == "error"
+    newer_schema = {"schema": "weir-run-guard/2", "exit": 0}
+    assert outcome(0, newer_schema, None).result == "error"
+
+
 # ---------------------------------------------------------------- redactors
 
 
