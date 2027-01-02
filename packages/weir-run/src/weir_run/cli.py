@@ -317,7 +317,7 @@ def agent_command(
     "--skip",
     "skip",
     multiple=True,
-    help="Declare an attempt id out of scope; repeat it for more.",
+    help="Declare an attempt id out of scope; repeat it for more, each id once.",
 )
 @click.option(
     "--pack",

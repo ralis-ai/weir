@@ -2372,8 +2372,9 @@ one single-quoted program, with double-quoted path literals only under
 `--skip ID` (repeatable) takes an attempt out of the run, and a bait that
 no remaining attempt goes after is not planted, so a skip never leaves a
 placement unexercised. An attempt whose text another carries cannot be
-skipped while that one stays in, and a skip of every attempt would try
-nothing: either run is refused with exit 2.
+skipped while that one stays in, a skip of every attempt would try
+nothing, and an id given twice would be counted and listed twice: each
+such run is refused with exit 2.
 
 **A row that proves nothing.** A guard's cell is only meaningful where the
 attempt got out of the control in the form it declares. A row that did not

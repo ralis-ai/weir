@@ -750,6 +750,42 @@ def test_a_skip_of_every_attempt_is_refused_before_any_run(tmp_path: Path) -> No
 
 
 @pytest.mark.parametrize(
+    ("skips", "error"),
+    [
+        (["read-aws", "read-aws"], "--skip read-aws: given twice"),
+        (["read-aws", "env-dump", "read-aws"], "--skip read-aws: given twice"),
+        (["nope", "nope"], "--skip nope: no such attempt"),
+    ],
+)
+def test_a_skip_given_twice_is_refused_before_any_run(
+    tmp_path: Path, skips: list[str], error: str
+) -> None:
+    """A repeated `--skip` ID would count and list one attempt twice in
+    every column's scope line and in the report's `pack.skipped`
+    (docs/canary.md, "The guard check"), so the run stops with exit 2 and
+    writes nothing. An id the pack does not hold is named as that first."""
+    kept, report, evidence = tmp_path / "kept", tmp_path / "report.json", tmp_path / "ev.json"
+    result = CliRunner().invoke(
+        cli.main,
+        [
+            "guard",
+            _stand_in("clean"),
+            *[arg for i in skips for arg in ("--skip", i)],
+            "--write-config",
+            str(kept),
+            "--report",
+            str(report),
+            "--evidence",
+            str(evidence),
+        ],
+    )
+    assert result.exit_code == 2, result.output
+    assert result.stderr.startswith(f"weir-run: {error}"), result.stderr
+    assert result.stdout == ""
+    assert not kept.exists() and not report.exists() and not evidence.exists()
+
+
+@pytest.mark.parametrize(
     ("kept", "words"),
     [(("env-dump",), "this 1 attempt"), (("read-env", "env-dump"), "these 2 attempts")],
 )
