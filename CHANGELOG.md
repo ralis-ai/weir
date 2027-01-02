@@ -23,6 +23,21 @@
   mocked and is listed as unmocked. In a capture export, a reply's `api`
   can now be `converse` or `invoke`; `weir-run-export/1` keeps its version
   and its schema is regenerated.
+- **The GitHub Action runs the guard check on a guard's own repository**
+  (`weir` Action). The new `guard`, `redactor` and `guard-skip` inputs run
+  `weir-run guard` on the guard and redactor files (TOML) a workflow names,
+  in place of a `config`, with the toy agent of the weir-run version the
+  action pins. The pull request comment and the job summary print, for each
+  guard column that kept every attempt out, `These N attempts did not get
+  out of <guard> (sha256 ...)`, the attempt ids and the column's scope line,
+  and for any other column its rows; there is no badge and no wording that
+  calls a guard safe. The artifact keeps weir-run's guard report, evidence
+  records and redactor report beside the run record. The action checks the
+  installed weir-run for the `guard` command and says when it has none.
+  `weir-action-run/1` keeps its version: a guard run's record adds an
+  optional `guard` field, which a run of a config does not write, so that
+  record is as before; its schema is regenerated
+  ([action/README.md](action/README.md#a-guards-own-repository)).
 - **A metrics hit names its metric's place, and a hit outside any record
   its resource and scope** (`weir-scan`). Each hit in the canary judge's
   JSON report has `metric_index`: for a hit in a metric, the metric's

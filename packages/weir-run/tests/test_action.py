@@ -17,15 +17,17 @@ as a unit, and its output is supplied as the runner would set it.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -152,7 +154,7 @@ def test_the_comment_shows_the_verdict_lines_and_nothing_else() -> None:
     report = "\n".join(noise[:2] + VERDICT[:3] + noise[2:] + VERDICT[3:]) + "\n"
     body = weir_action.render(1, report, key="canary.toml", config="canary.toml", run_url=None)
     assert body.splitlines()[0] == weir_action.marker("canary.toml")
-    assert _block(body) == VERDICT
+    assert comment_block(body) == VERDICT
     for line in noise[:3]:
         assert line not in body
 
@@ -212,10 +214,10 @@ def test_a_failing_result_is_annotated_and_an_unmediated_one_never_as_a_leak(
 
 def test_an_error_shows_no_verdict_lines_and_names_the_code() -> None:
     body = weir_action.render(2, _report("clean"), key="k", config="c", run_url=None)
-    assert _block(body) == []
+    assert comment_block(body) == []
     assert "exited 2" in body
     body = weir_action.render(None, "", key="k", config="c", run_url=None)
-    assert _block(body) == []
+    assert comment_block(body) == []
 
 
 def test_the_run_link_and_the_config_are_shown() -> None:
@@ -232,7 +234,7 @@ def test_a_long_report_is_cut_but_keeps_its_summary_lines() -> None:
     ]
     report = "\n".join(hits + VERDICT[-3:]) + "\n"
     body = weir_action.render(1, report, key="k", config="c", run_url=None)
-    block = _block(body)
+    block = comment_block(body)
     assert len(body) <= weir_action.MAX_BODY
     assert block[-3:] == VERDICT[-3:]
     shown = [line for line in block if line.startswith("LEAK ")]
@@ -282,12 +284,12 @@ def test_the_install_command_pins_both_packages_exactly_and_takes_wheels_only() 
 # ---------------------------------------------------------------- action.yml
 
 
-def _action() -> dict[str, Any]:
+def load_action() -> dict[str, Any]:
     return cast(dict[str, Any], msgspec.yaml.decode(ACTION.read_bytes()))
 
 
 def test_every_action_it_uses_is_allowed_and_pinned_by_full_commit_sha() -> None:
-    steps = cast(list[dict[str, Any]], _action()["runs"]["steps"])
+    steps = cast(list[dict[str, Any]], load_action()["runs"]["steps"])
     uses = [cast(str, s["uses"]) for s in steps if "uses" in s]
     for ref in uses:
         name, _, sha = ref.partition("@")
@@ -297,7 +299,7 @@ def test_every_action_it_uses_is_allowed_and_pinned_by_full_commit_sha() -> None
 
 def test_no_run_script_interpolates_an_expression() -> None:
     # Inputs reach scripts through env only, so no input can inject shell.
-    steps = cast(list[dict[str, Any]], _action()["runs"]["steps"])
+    steps = cast(list[dict[str, Any]], load_action()["runs"]["steps"])
     for step in steps:
         if "run" in step:
             assert "${{" not in step["run"], step.get("name")
@@ -391,8 +393,8 @@ def _handler(stub: StubGitHub) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
-@pytest.fixture
-def github() -> Iterator[StubGitHub]:
+@contextlib.contextmanager
+def serving() -> Generator[StubGitHub]:
     stub = StubGitHub()
     server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(stub))
     stub.url = f"http://127.0.0.1:{server.server_address[1]}"
@@ -403,6 +405,12 @@ def github() -> Iterator[StubGitHub]:
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.fixture
+def github() -> Iterator[StubGitHub]:
+    with serving() as stub:
+        yield stub
 
 
 # ---------------------------------------------------------------- the steps
@@ -449,7 +457,7 @@ def _condition(expr: str, context: dict[str, Any]) -> bool:
     return True
 
 
-def _parse_outputs(path: Path) -> dict[str, str]:
+def parse_outputs(path: Path) -> dict[str, str]:
     outputs: dict[str, str] = {}
     for line in path.read_text("utf-8").splitlines():
         name, sep, value = line.partition("=")
@@ -462,7 +470,7 @@ def _context(inputs: dict[str, str], runner_temp: Path) -> dict[str, Any]:
     """The expression context the runner would give action.yml's steps."""
     defaults = {
         name: str(spec.get("default", ""))
-        for name, spec in cast(dict[str, dict[str, Any]], _action()["inputs"]).items()
+        for name, spec in cast(dict[str, dict[str, Any]], load_action()["inputs"]).items()
     }
     unknown = set(inputs) - set(defaults)
     assert not unknown, f"not inputs of action.yml: {unknown}"
@@ -474,6 +482,13 @@ def _context(inputs: dict[str, str], runner_temp: Path) -> dict[str, Any]:
         # The install step needs PyPI; the runner would set this output.
         "steps": {"install": {"outputs": {"python": sys.executable}}},
     }
+
+
+def _tool_dirs(*names: str) -> list[str]:
+    """The folders of tools a guard's attempts run, such as node, which the
+    job's own PATH would have and this harness's fixed one may not."""
+    found = (shutil.which(name) for name in names)
+    return sorted({str(Path(path).parent) for path in found if path})
 
 
 def run_action(
@@ -488,7 +503,7 @@ def run_action(
     """Run action.yml's run steps as the runner would, one bash per step.
     A `uses` step named in `failing` fails, which ends the job unless the
     step continues on error, as on the runner."""
-    action = _action()
+    action = load_action()
     runner_temp = tmp / "runner-temp"
     runner_temp.mkdir(exist_ok=True)
     event_path = tmp / "event.json"
@@ -497,7 +512,9 @@ def run_action(
     summary.write_text("", encoding="utf-8")
     context = _context(inputs, runner_temp)
     base = {
-        "PATH": os.pathsep.join([str(Path(sys.executable).parent), "/usr/bin", "/bin"]),
+        "PATH": os.pathsep.join(
+            [str(Path(sys.executable).parent), *_tool_dirs("node"), "/usr/bin", "/bin"]
+        ),
         "HOME": str(tmp / "home"),
         "LANG": "C.UTF-8",
         "GITHUB_ACTIONS": "true",
@@ -554,7 +571,7 @@ def run_action(
         envs[step_id] = env
         stdout += done.stdout
         stderr += done.stderr
-        context["steps"][step_id] = {"outputs": _parse_outputs(output)}
+        context["steps"][step_id] = {"outputs": parse_outputs(output)}
         code = done.returncode
         if code != 0:
             break
@@ -584,7 +601,7 @@ def _direct(config: Path) -> tuple[int, str]:
     return done.returncode, done.stdout
 
 
-def _block(body: str) -> list[str]:
+def comment_block(body: str) -> list[str]:
     match = re.search(r"^(`{3,})text\n(.*?)^\1$", body, re.MULTILINE | re.DOTALL)
     return [] if match is None else match.group(2).splitlines()
 
@@ -601,7 +618,7 @@ skip_windows = pytest.mark.skipif(
 )
 
 
-def _posted(github: StubGitHub) -> list[str]:
+def posted(github: StubGitHub) -> list[str]:
     return [cast(str, r[3]["body"]) for r in github.requests if r[0] in ("POST", "PATCH")]
 
 
@@ -625,11 +642,11 @@ def test_a_pr_run_posts_one_comment_with_the_report_weir_run_prints(
     method, path, headers, _ = github.calls("POST")[0]
     assert path == f"/repos/{REPO}/issues/{PR}/comments", method
     assert headers["authorization"] == f"Bearer {TOKEN}"
-    (body,) = _posted(github)
+    (body,) = posted(github)
     assert body.splitlines()[0] == weir_action.marker("canary.toml")
     assert body.splitlines()[1] == weir_action.headline(result)
-    assert _block(body) == direct_report.splitlines()
-    assert _block(run.summary) == direct_report.splitlines()
+    assert comment_block(body) == direct_report.splitlines()
+    assert comment_block(run.summary) == direct_report.splitlines()
     report = json.loads(Path(run.outputs["check"]["report"]).read_text("utf-8"))
     assert report["result"] == report["judge"]["result"] == result
     value = side.read_text("utf-8")
@@ -691,19 +708,19 @@ def test_an_error_fails_with_2_and_says_so(tmp_path: Path, github: StubGitHub) -
     run = _pr_run(tmp_path, github, config="missing.toml")
     assert run.code == 2
     assert run.outputs["check"]["result"] == "error"
-    (body,) = _posted(github)
+    (body,) = posted(github)
     assert body.splitlines()[1] == weir_action.headline("error")
-    assert _block(body) == []
+    assert comment_block(body) == []
 
 
 @skip_windows
 def test_require_isolation_is_passed_to_weir_run(tmp_path: Path, github: StubGitHub) -> None:
     config, _ = _config(tmp_path)
     run = _pr_run(tmp_path, github, config=config.name, **{"require-isolation": "true"})
-    (body,) = _posted(github)
+    (body,) = posted(github)
     if "network not isolated" in body:
         assert run.code == 3
-        assert "incomplete: network_not_isolated" in _block(body)
+        assert "incomplete: network_not_isolated" in comment_block(body)
     else:
         assert run.code == 0, run.stderr
     assert "--require-isolation" in run.stdout + run.stderr
@@ -855,8 +872,8 @@ def test_install_names_the_output_the_later_steps_read(
     ((command, cwd),) = calls
     assert "weir-scan==0.6.0" in command and "weir-run==0.2.0" in command
     assert Path(cwd).resolve() != Path.cwd().resolve()
-    (name,) = _parse_outputs(output)
-    steps = cast(list[dict[str, Any]], _action()["runs"]["steps"])
+    (name,) = parse_outputs(output)
+    steps = cast(list[dict[str, Any]], load_action()["runs"]["steps"])
     readers = [s for s in steps if s.get("id") in ("check", "report")]
     assert len(readers) == 2
     for step in readers:
@@ -871,8 +888,8 @@ def test_the_token_is_only_the_report_steps(tmp_path: Path, github: StubGitHub) 
     assert run.ran[-2:] == ["check", "report"]
     holders = [step for step, env in run.envs.items() if any(TOKEN in v for v in env.values())]
     assert holders == ["report"]
-    steps = cast(list[dict[str, Any]], _action()["runs"]["steps"])
-    inputs = {name: "set" for name in cast(dict[str, Any], _action()["inputs"])}
+    steps = cast(list[dict[str, Any]], load_action()["runs"]["steps"])
+    inputs = {name: "set" for name in cast(dict[str, Any], load_action()["inputs"])}
     context = _context(inputs, tmp_path)
     given = {
         str(step.get("id", step["name"])): [
@@ -902,7 +919,7 @@ def test_a_pr_comment_names_the_pull_requests_head(tmp_path: Path, github: StubG
         tmp_path, {"config": config.name}, event=event, event_name="pull_request", api=github.url
     )
     assert run.code == 0, run.stderr
-    (body,) = _posted(github)
+    (body,) = posted(github)
     assert f"Head commit: `{sha[:12]}`" in body
 
 
@@ -972,7 +989,19 @@ class Approved(_Strict):
     not_compared: list[Field]
 
 
-class RunRecord(_Strict):
+class GuardFile(_Strict):
+    file: str
+    sha256: Sha256 | None
+
+
+class GuardRun(_Strict):
+    guards: list[GuardFile]
+    redactors: list[GuardFile]
+    skip: list[str]
+    redactor_report_sha256: Sha256 | None
+
+
+class RunRecord(_Strict, omit_defaults=True):
     schema: Literal["weir-action-run/1"]
     trigger: Trigger
     commit: Commit | None
@@ -987,6 +1016,7 @@ class RunRecord(_Strict):
     export_sha256: Sha256 | None
     fingerprint: list[FlowFingerprint] | None
     approved: Approved | None
+    guard: GuardRun | None = None
 
 
 def test_the_committed_record_schema_is_generated_from_its_structs() -> None:
@@ -1331,7 +1361,7 @@ def test_a_failed_upload_still_reports_the_verdict(
     assert "Upload the run's records" in run.uses
     assert run.ran[-1] == "report", run.stdout + run.stderr
     assert run.code == direct_code == (1 if mode else 0)
-    assert _block(run.summary) == direct_report.splitlines()
+    assert comment_block(run.summary) == direct_report.splitlines()
 
 
 @skip_windows
@@ -1368,8 +1398,8 @@ def test_an_unreadable_approved_record_is_said_and_keeps_the_verdict(
         " `weir-action-run/1` record, so nothing was compared."
     )
     assert line in run.summary and "Approved release: none given" not in run.summary
-    assert all(line in body for body in _posted(github))
-    assert len(_posted(github)) == (event_name == "pull_request")
+    assert all(line in body for body in posted(github))
+    assert len(posted(github)) == (event_name == "pull_request")
 
 
 @pytest.mark.parametrize(
@@ -1544,7 +1574,7 @@ def test_a_weir_run_without_records_still_writes_the_record(
     assert weir_action.main(["check"]) == 0
     (command,) = commands
     assert "--evidence" not in command and "--export" not in command
-    outputs = _parse_outputs(output)
+    outputs = parse_outputs(output)
     data = Path(outputs["record"]).read_bytes()
     record = msgspec.json.decode(data, type=RunRecord, strict=True)
     assert record.fingerprint is None and record.approved is None

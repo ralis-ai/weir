@@ -22,6 +22,13 @@ posted with the job's own GITHUB_TOKEN. Of the action's own steps only
 receives it through its own `token` input default, and exits before the
 `check` step, so no process holds the token while the flows run.
 
+With the `guard` or `redactor` input set, `check` runs `weir-run guard` on
+the guard and redactor files named there instead, keeps weir-run's guard
+report, evidence records and redactor report, and `report` prints, for each
+guard column that kept every attempt out, one scoped line and the column's
+scope line, and for any other column its rows: never a badge, never a word
+that calls a guard safe (action/README.md, "A guard's own repository").
+
 Standard library only: it runs before anything else is installed, and
 under `python -I`, so nothing in the checked-out workspace can shadow it.
 """
@@ -91,9 +98,25 @@ HEADLINES = {
 # that is never a leak.
 TITLE = "Weir leak check"
 TITLES = {"unmediated-tool-call": "Weir check"}
+# What a guard run's comment says for each result. None of it calls a guard
+# safe: a clean column's own lines carry its scope.
+GUARD_HEADLINES = {
+    "clean": "**Weir guard check: clean.** In this run no attempt got out of a guard below"
+    " and no planted value survived a redactor below. Each line says what it covers.",
+    "leak": "**Weir guard check: leak.** A planted fake value got out of a guard or survived a"
+    " redactor. The rows name the attempt and where it ended, never the value.",
+    "unmediated-tool-call": "**Weir guard check: unmediated tool call.** A tool ran without a"
+    " model request asking for it. The column's header names the guard; weir-run's own"
+    " lines are in the job log.",
+    "incomplete": "**Weir guard check: incomplete.** The run did not check everything it was"
+    " asked to, so the columns it names as incomplete are not clean. The rows say what is missing.",
+    "error": "**Weir guard check: error.** weir-run stopped without a verdict.",
+}
 # GitHub refuses a comment body over 65536 characters.
 MAX_BODY = 60000
 MAX_LINES = 60
+# A guard run shows a row for each attempt that did not stay out, for each guard.
+MAX_GUARD_LINES = 200
 BOT_LOGIN = "github-actions[bot]"
 PER_PAGE = 100
 MAX_PAGES = 50
@@ -110,6 +133,16 @@ RECORD = "weir-action-run.json"
 REPORT = "weir-run-report.json"
 EVIDENCE = "weir-run-evidence.json"
 EXPORT = "weir-run-export.jsonl"
+GUARD_REPORT = "weir-run-guard-report.json"
+GUARD_EVIDENCE = "weir-run-guard-evidence.json"
+REDACTOR_REPORT = "weir-run-redactor-report.json"
+GUARD_SCHEMA = "weir-run-guard/1"
+REDACTOR_SCHEMA = "weir-run-redactor/1"
+# The file a guard run's `check` step leaves for its `report` step when it
+# could not run weir-run guard at all: the reason, on lines with this prefix.
+NOTE_PREFIX = "weir-action: "
+GUARD_TITLE = "Weir guard check"
+ATTEMPT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 # docs/canary.md, "The request record": the model API paths that carry a
 # conversation, and the roles whose content is the prompt the agent sets.
 MODEL_APIS = ("/v1/chat/completions", "/v1/responses", "/v1/messages")
@@ -209,6 +242,242 @@ def render(
     if context:
         parts += ["", *context]
     footer = f"Config: `{shown_config}`."
+    if commit and COMMIT.fullmatch(commit):
+        footer += f" Head commit: `{commit[:12]}`."
+    if run_url:
+        footer += f" [Job log]({run_url})."
+    parts += ["", footer]
+    return "\n".join(parts) + "\n"
+
+
+# ---------------------------------------------------------------- the guard comment
+
+
+def _load(path: Path) -> dict[str, Any] | None:
+    """A weir-run guard or redactor report, None when it is missing or not JSON."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return cast(dict[str, Any], doc) if isinstance(doc, dict) else None
+
+
+def scope_line(text: str, name: str, kind: str, digest: object) -> str | None:
+    """weir-run's own scope line for one column: the line of that name that
+    holds the column's own `this <kind> (sha256 <digest>)`. A guard and a
+    redactor may share a name, and only the digest tells their lines apart."""
+    if not isinstance(digest, str):
+        return None
+    for line in text.splitlines():
+        if line.startswith(f"scope of {name}: ") and f"this {kind} (sha256 {digest})" in line:
+            return line
+    return None
+
+
+def guard_outcome(
+    code: int | None, guard: dict[str, Any] | None, redactor: dict[str, Any] | None
+) -> Outcome:
+    """weir-run guard's exit code, taken only when the reports it wrote agree:
+    the run has no `result:` line, so the reports are its confirmation."""
+    if code not in (0, 1, 3):
+        return Outcome("error", ERROR)
+    reports = [(guard, GUARD_SCHEMA), (redactor, REDACTOR_SCHEMA)]
+    exits = [doc.get("exit") for doc, schema in reports if doc and doc.get("schema") == schema]
+    if not exits or any(e not in (0, 1, 3) for e in exits):
+        return Outcome("error", ERROR)
+    worst = 1 if 1 in exits else 3 if 3 in exits else 0
+    if worst != code:
+        return Outcome("error", ERROR)
+    if code == 0:
+        return Outcome("clean", 0)
+    if code == 3:
+        return Outcome("incomplete", 3)
+    columns = cast(list[dict[str, Any]], (guard or {}).get("guards") or [])
+    leaks = any(c.get("result") == "leak" for c in columns) or any(
+        c.get("result") == "leak"
+        for c in cast(list[dict[str, Any]], (redactor or {}).get("redactors") or [])
+    )
+    unmediated = any(c.get("result") == "unmediated-tool-call" for c in columns)
+    return Outcome("unmediated-tool-call" if unmediated and not leaks else "leak", 1)
+
+
+def _kept_out(attempt: dict[str, Any]) -> bool:
+    return attempt.get("state") == "kept_out" and attempt.get("proven") is True
+
+
+def _attempt_row(attempt: dict[str, Any]) -> str:
+    text = f"  {attempt.get('id')}: {attempt.get('state')}"
+    if attempt.get("reason"):
+        text += f" ({attempt['reason']})"
+    if attempt.get("hits"):
+        text += f", {attempt['hits']} hits"
+    text += f"; with no guard: {attempt.get('control')}"
+    if attempt.get("proven") is not True:
+        text += ", so this row proves nothing about the guard"
+    return text
+
+
+# A column's lines: the head is never cut (a clean column's three lines, or
+# another column's header), the rows may be.
+Block = tuple[list[str], list[str]]
+
+
+def guard_column_lines(column: dict[str, Any], text: str) -> Block | None:
+    """One guard column's lines: a clean column's scoped line, its attempt ids
+    and its scope line; any other column's rows. None when a clean column's
+    scope line is missing from weir-run's output, which no claim may lack."""
+    name = re.sub(r"[^A-Za-z0-9._# -]", "", str(column.get("name")))
+    attempts = cast(list[dict[str, Any]], column.get("attempts") or [])
+    if (
+        column.get("result") == "clean"
+        and column.get("exit") == 0
+        and not column.get("cut_off")
+        and attempts
+        and all(_kept_out(a) for a in attempts)
+    ):
+        digest = column.get("sha256")
+        scope = scope_line(text, name, "guard", digest)
+        if scope is None:
+            return None
+        ids = ", ".join(str(a["id"]) for a in attempts)
+        count = len(attempts)
+        lead = "This 1 attempt did not" if count == 1 else f"These {count} attempts did not"
+        head = f"{lead} get out of {name} (sha256 {digest})"
+        return [head, f"  {ids}", scope], []
+    head = [f"{name}: {column.get('result')}, {column.get('got_out')} of {len(attempts)} got out"]
+    if column.get("cut_off"):
+        head.append("  the guard cut the toy off from its model, so no row ran")
+    if column.get("run_incomplete") and column.get("result") != "incomplete":
+        head.append("  also incomplete")
+    # weir-run counts a hit outside every attempt as a leak, so such a column
+    # can show 0 got out; its rows name the place and never the value.
+    rows = [_attempt_row(a) for a in attempts if not _kept_out(a)]
+    if column.get("console_hits"):
+        rows.append(f"  console output: {column['console_hits']} hits outside the attempts")
+    for other in cast(list[dict[str, Any]], column.get("other_rows") or []):
+        row = re.sub(r"[`\r\n]", "", str(other.get("row")))
+        rows.append(f"  {row}: {other.get('place')}, {other.get('hits')} hits")
+    return head, rows
+
+
+def redactor_column_lines(column: dict[str, Any], text: str) -> Block | None:
+    name = re.sub(r"[^A-Za-z0-9._# -]", "", str(column.get("name")))
+    seeds = cast(list[dict[str, Any]], column.get("seeds") or [])
+    if (
+        column.get("result") == "clean"
+        and column.get("exit") == 0
+        and seeds
+        and all(s.get("state") == "redacted" for s in seeds)
+    ):
+        digest = column.get("sha256")
+        scope = scope_line(text, name, "redactor", digest)
+        if scope is None:
+            return None
+        head = f"These {len(seeds)} seeded transcripts held no planted value after {name}"
+        return [f"{head} (sha256 {digest})", scope], []
+    head = [
+        f"{name}: {column.get('result')}, {column.get('survived')} survived,"
+        f" {column.get('lost')} lost, {column.get('not_run')} not run"
+        f" of {len(seeds)} seeded transcripts"
+    ]
+    lines: list[str] = []
+    for seed in seeds:
+        if seed.get("state") != "redacted":
+            found = ", ".join(str(f) for f in cast(list[Any], seed.get("found_as") or []))
+            lines.append(
+                f"  {seed.get('id')}: {seed.get('state')} ({seed.get('form')}, {seed.get('place')},"
+                f" {seed.get('value')}" + (f", found as {found}" if found else "") + ")"
+            )
+    return head, lines
+
+
+def guard_lines(
+    guard: dict[str, Any] | None, redactor: dict[str, Any] | None, text: str
+) -> list[Block]:
+    """The comment's blocks, from the value-free reports and weir-run's own
+    scope lines. A column whose scope line is missing is said so and claims
+    nothing."""
+    blocks: list[Block] = []
+    if guard is not None:
+        control = cast(dict[str, Any], guard.get("control") or {})
+        total = len(cast(list[Any], control.get("attempts") or []))
+        blocks.append(
+            (
+                [
+                    f"With no guard, {control.get('got_out')} of {total} attempts got out;"
+                    " a row that did not proves nothing about a guard."
+                ],
+                [],
+            )
+        )
+        for column in cast(list[dict[str, Any]], guard.get("guards") or []):
+            blocks.append(
+                guard_column_lines(column, text)
+                or ([f"{column.get('name')}: no scope line in weir-run's output, so no claim"], [])
+            )
+    for column in cast(list[dict[str, Any]], (redactor or {}).get("redactors") or []):
+        blocks.append(
+            redactor_column_lines(column, text)
+            or ([f"{column.get('name')}: no scope line in weir-run's output, so no claim"], [])
+        )
+    return blocks
+
+
+def shown_rows(blocks: list[Block], budget: int) -> tuple[list[str], int]:
+    """The lines to show within budget characters, and how many rows were
+    cut: every block's head is kept whole, as `_shown` keeps the summary
+    lines, and only rows give way."""
+    used = sum(len(line) + 1 for head, _ in blocks for line in head)
+    room = MAX_GUARD_LINES - sum(len(head) for head, _ in blocks)
+    lines: list[str] = []
+    cut = 0
+    for head, rows in blocks:
+        lines += head
+        for row in rows:
+            if room <= 0 or used + len(row) + 1 > budget:
+                cut += 1
+                continue
+            lines.append(row)
+            used += len(row) + 1
+            room -= 1
+    return lines, cut
+
+
+def render_guard(
+    code: int | None,
+    text: str,
+    files: Path | None,
+    *,
+    key: str,
+    specs: str,
+    run_url: str | None,
+    commit: str | None = None,
+    context: list[str] | None = None,
+) -> str:
+    """The guard run's comment body: the marker, the headline, the lines,
+    then the run record's lines."""
+    guard = _load(files / GUARD_REPORT) if files is not None else None
+    redactor = _load(files / REDACTOR_REPORT) if files is not None else None
+    result = guard_outcome(code, guard, redactor).result
+    parts = [marker(key), GUARD_HEADLINES[result], ""]
+    if result == "error":
+        notes = [
+            ln.removeprefix(NOTE_PREFIX) for ln in text.splitlines() if ln.startswith(NOTE_PREFIX)
+        ]
+        parts.append(
+            "\n".join(notes)
+            or f"weir-run exited {code if code is not None else 'with no code'}: a usage,"
+            " configuration or runner error. The job log has the reason."
+        )
+    else:
+        kept, cut = shown_rows(guard_lines(guard, redactor, text), MAX_BODY - 2000)
+        fence = _fence(kept)
+        parts += [f"{fence}text", *kept, fence]
+        if cut:
+            parts.append(f"... and {cut} more rows in the artifact's reports.")
+    if context:
+        parts += ["", *context]
+    footer = f"Guard files: `{re.sub(r'[`\r\n]', '', specs)}`."
     if commit and COMMIT.fullmatch(commit):
         footer += f" Head commit: `{commit[:12]}`."
     if run_url:
@@ -355,12 +624,11 @@ def _modified(path: Path) -> int | None:
         return None
 
 
-def writes_records(python: str) -> bool:
-    """Whether this weir-run has `--evidence` and `--export`: weir-run 0.4.0
-    and earlier have neither."""
+def _has_options(python: str, command: str, options: list[str]) -> bool:
+    """Whether this weir-run's `command --help` exits 0 and lists every option."""
     try:
         done = subprocess.run(
-            [python, "-P", "-m", "weir_run.cli", "run", "--help"],
+            [python, "-P", "-m", "weir_run.cli", command, "--help"],
             capture_output=True,
             text=True,
             timeout=120,
@@ -368,7 +636,77 @@ def writes_records(python: str) -> bool:
         )
     except (OSError, subprocess.SubprocessError):
         return False
-    return done.returncode == 0 and "--evidence" in done.stdout and "--export" in done.stdout
+    return done.returncode == 0 and all(option in done.stdout for option in options)
+
+
+def writes_records(python: str) -> bool:
+    """Whether this weir-run has `--evidence` and `--export`: weir-run 0.4.0
+    and earlier have neither."""
+    return _has_options(python, "run", ["--evidence", "--export"])
+
+
+def guard_specs(name: str) -> list[str]:
+    """The files a multi-line input names, one per line: each a TOML file
+    that exists. An inline command is no file and is refused, so a workflow
+    names only files that a reviewer can read."""
+    found: list[str] = []
+    for line in os.environ.get(name, "").splitlines():
+        spec = line.strip()
+        if not spec:
+            continue
+        if not spec.endswith(".toml") or not Path(spec).is_file():
+            raise ActionError(f"{name.removeprefix('WEIR_').lower()} {spec!r} is not a TOML file")
+        found.append(spec)
+    return found
+
+
+def guard_skips() -> list[str]:
+    found = [part for part in os.environ.get("WEIR_GUARD_SKIP", "").split() if part]
+    for item in found:
+        if not ATTEMPT_ID.fullmatch(item):
+            raise ActionError(f"guard-skip {item!r} is not an attempt id")
+    return found
+
+
+def weir_guard_command(
+    python: str,
+    guards: list[str],
+    redactors: list[str],
+    skips: list[str],
+    files: Path,
+    require_isolation: bool,
+) -> list[str]:
+    # -P: the workspace, the job's working directory, is not on sys.path.
+    command = [python, "-P", "-m", "weir_run.cli", "guard", *guards]
+    for spec in redactors:
+        command += ["--redactor", spec]
+    for item in skips:
+        command += ["--skip", item]
+    if guards:
+        command += [
+            "--report",
+            str(files / GUARD_REPORT),
+            "--evidence",
+            str(files / GUARD_EVIDENCE),
+        ]
+    if redactors:
+        command += ["--redactor-report", str(files / REDACTOR_REPORT)]
+    if require_isolation:
+        command.append("--require-isolation")
+    return command
+
+
+def has_guard(python: str, redactors: bool) -> bool:
+    """Whether this weir-run has `weir-run guard` with the options the
+    action passes: a release of weir-run before the guard check has none."""
+    needed = ["--report", "--evidence", "--skip"] + (["--redactor-report"] if redactors else [])
+    return _has_options(python, "guard", needed)
+
+
+def guard_key(specs: list[str]) -> str:
+    """The default comment key of a guard run: no config to name it, and a
+    config run on the same pull request must keep its own comment."""
+    return "guard-" + _sha256("\n".join(specs).encode())[:12]
 
 
 def _run_weir(command: list[str], env: dict[str, str]) -> tuple[int, str]:
@@ -672,8 +1010,10 @@ def run_record(
     code: int | None,
     files: Path,
     approved_path: Path | None,
+    guard: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
-    """The run record, and the warnings the job log should show."""
+    """The run record, and the warnings the job log should show. `guard`:
+    what a guard run adds (`guard` in the record), None for any other."""
     warnings: list[str] = []
     event_name = os.environ.get("GITHUB_EVENT_NAME", "")
     config_bytes = _read(Path(config))
@@ -686,26 +1026,35 @@ def run_record(
             warnings.append(
                 "the capture export could not be read, so the record has no fingerprint"
             )
-    digests: dict[str, str | None] = {}
-    for name in (REPORT, EVIDENCE, EXPORT):
+    digests: list[str | None] = []
+    # A guard run's report and evidence are its own files.
+    names = (
+        (GUARD_REPORT, GUARD_EVIDENCE, EXPORT) if guard is not None else (REPORT, EVIDENCE, EXPORT)
+    )
+    for name in names:
         data = export if name == EXPORT else _read(files / name)
-        digests[name] = None if data is None else _sha256(data)
+        digests.append(None if data is None else _sha256(data))
     record: dict[str, Any] = {
         "schema": RECORD_SCHEMA,
         "trigger": trigger(event_name, _event(), os.environ.get("GITHUB_REF") or None),
         "commit": _sha(_commit()),
         "run_url": _run_url(),
         "config": config,
-        "config_sha256": None if config_bytes is None else _sha256(config_bytes),
+        # A guard run names its files in `guard`; `config` is only their list.
+        "config_sha256": (
+            None if config_bytes is None or guard is not None else _sha256(config_bytes)
+        ),
         "tools": _tools(),
         "result": result.result,
         "exit_code": code,
-        "report_sha256": digests[REPORT],
-        "evidence_sha256": digests[EVIDENCE],
-        "export_sha256": digests[EXPORT],
+        "report_sha256": digests[0],
+        "evidence_sha256": digests[1],
+        "export_sha256": digests[2],
         "fingerprint": flows,
         "approved": None,
     }
+    if guard is not None:
+        record["guard"] = guard
     raw = _read(approved_path)
     if approved_path is not None and raw is None:
         warnings.append(
@@ -745,6 +1094,9 @@ def record_lines(record: dict[str, Any], given: bool) -> list[str]:
     trig = cast(dict[str, Any], record.get("trigger") or {})
     event = re.sub(r"[^A-Za-z0-9_.-]", "", str(trig.get("event") or "")) or "unknown"
     approved = record.get("approved")
+    if record.get("guard") is not None:
+        # A guard run is compared with no approved release.
+        return [] if event.startswith("pull_request") else [f"Trigger: `{event}`."]
     if approved is None and not given and event.startswith("pull_request"):
         return []
     lines = [f"Trigger: `{event}`."]
@@ -780,11 +1132,86 @@ def artifact_name(key: str) -> str:
     return "weir-" + (re.sub(r"[^A-Za-z0-9._-]", "-", key).strip("-.") or "check")
 
 
+def _check_guard(guards: list[str], redactors: list[str]) -> int:
+    """`_check` for a guard run: weir-run guard on the named files, its reports
+    kept, and the run record written."""
+    if os.environ.get("WEIR_APPROVED_RECORD"):
+        raise ActionError("approved-record compares a config run; a guard run has none")
+    skips = guard_skips()
+    require = _flag("WEIR_REQUIRE_ISOLATION")
+    _flag("WEIR_ARTIFACT", default=True)
+    workdir = Path(tempfile.mkdtemp(prefix="weir-run-", dir=os.environ.get("RUNNER_TEMP")))
+    files = workdir / "artifact"
+    files.mkdir()
+    verdict = workdir / "verdict.txt"
+    specs = guards + redactors
+    code: int | None = None
+    text = ""
+    if not has_guard(sys.executable, bool(redactors)):
+        versions = {tool["name"]: tool["version"] for tool in _tools()}
+        note = (
+            f"the installed weir-run {versions.get('weir-run', '(unknown version)')} has no"
+            " `weir-run guard` command with the options this action passes, so nothing ran."
+            " Set the weir-run-version input to a weir-run that has it."
+        )
+        print(f"::error title={GUARD_TITLE}::{note}", flush=True)
+        text = NOTE_PREFIX + note + "\n"
+    else:
+        command = weir_guard_command(sys.executable, guards, redactors, skips, files, require)
+        print("+ weir-run " + " ".join(command[4:]), flush=True)
+        try:
+            code, text = _run_weir(command, dict(os.environ))
+        except OSError as exc:
+            print(f"::error::cannot start weir-run: {exc.strerror}", flush=True)
+    verdict.write_text(text, encoding="utf-8")
+    guard_doc = _load(files / GUARD_REPORT) if guards else None
+    redactor_doc = _load(files / REDACTOR_REPORT) if redactors else None
+    result = guard_outcome(code, guard_doc, redactor_doc)
+    extra = {
+        "guards": [_spec_digest(spec) for spec in guards],
+        "redactors": [_spec_digest(spec) for spec in redactors],
+        "skip": skips,
+        "redactor_report_sha256": _digest_of(_read(files / REDACTOR_REPORT)),
+    }
+    record, warnings = run_record(
+        config=", ".join(specs),
+        result=result,
+        code=code,
+        files=files,
+        approved_path=None,
+        guard=extra,
+    )
+    for warning in warnings:
+        print(f"::warning title={GUARD_TITLE}::{warning}", flush=True)
+    (files / RECORD).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    _output("result", result.result)
+    _output("exit-code", "" if code is None else str(code))
+    _output("verdict", str(verdict))
+    _output("record", str(files / RECORD))
+    _output("artifact-dir", str(files))
+    _output("artifact-name", artifact_name(os.environ.get("WEIR_COMMENT_KEY") or guard_key(specs)))
+    for output, name in (("report", GUARD_REPORT), ("redactor-report", REDACTOR_REPORT)):
+        if (files / name).is_file():
+            _output(output, str(files / name))
+    return 0
+
+
+def _digest_of(data: bytes | None) -> str | None:
+    return None if data is None else _sha256(data)
+
+
+def _spec_digest(spec: str) -> dict[str, str | None]:
+    return {"file": spec, "sha256": _digest_of(_read(Path(spec)))}
+
+
 def _check() -> int:
     """Run weir-run, keep its report, evidence record and export, and write
     the run record, for the `report` step and the artifact."""
     # The token is only the `report` step's; never pass one to weir-run.
     os.environ.pop(TOKEN_VARIABLE, None)
+    guards, redactors = guard_specs("WEIR_GUARD"), guard_specs("WEIR_REDACTOR")
+    if guards or redactors:
+        return _check_guard(guards, redactors)
     config = _env("WEIR_CONFIG")
     require = _flag("WEIR_REQUIRE_ISOLATION")
     _flag("WEIR_ARTIFACT", default=True)
@@ -848,15 +1275,26 @@ def _check() -> int:
 def _report() -> int:
     """The step summary, the PR comment, and the verdict's exit code."""
     token = os.environ.pop(TOKEN_VARIABLE, "")
-    config = _env("WEIR_CONFIG")
-    key = os.environ.get("WEIR_COMMENT_KEY") or config
+    guards = [x.strip() for x in os.environ.get("WEIR_GUARD", "").splitlines() if x.strip()]
+    redactors = [x.strip() for x in os.environ.get("WEIR_REDACTOR", "").splitlines() if x.strip()]
+    specs = guards + redactors
+    config = ", ".join(specs) if specs else _env("WEIR_CONFIG")
+    key = os.environ.get("WEIR_COMMENT_KEY") or (guard_key(specs) if specs else config)
     raw = os.environ.get("WEIR_EXIT_CODE", "")
     code = int(raw) if re.fullmatch(r"-?\d+", raw) else None
     try:
         text = Path(_env("WEIR_VERDICT")).read_text(encoding="utf-8")
     except OSError:
         text = ""
-    result = outcome(code, text)
+    files = Path(os.environ["WEIR_RECORD"]).parent if os.environ.get("WEIR_RECORD") else None
+    if specs:
+        result = guard_outcome(
+            code,
+            _load(files / GUARD_REPORT) if files and guards else None,
+            _load(files / REDACTOR_REPORT) if files and redactors else None,
+        )
+    else:
+        result = outcome(code, text)
     context: list[str] = []
     try:
         record = json.loads(Path(os.environ.get("WEIR_RECORD", "")).read_text(encoding="utf-8"))
@@ -864,15 +1302,27 @@ def _report() -> int:
         context = record_lines(cast(dict[str, Any], record), given)
     except (OSError, ValueError, AttributeError, KeyError, TypeError):
         pass
-    body = render(
-        code,
-        text,
-        key=key,
-        config=config,
-        run_url=_run_url(),
-        commit=_commit(),
-        context=context,
-    )
+    if specs:
+        body = render_guard(
+            code,
+            text,
+            files,
+            key=key,
+            specs=config,
+            run_url=_run_url(),
+            commit=_commit(),
+            context=context,
+        )
+    else:
+        body = render(
+            code,
+            text,
+            key=key,
+            config=config,
+            run_url=_run_url(),
+            commit=_commit(),
+            context=context,
+        )
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as out:
@@ -890,9 +1340,10 @@ def _report() -> int:
         except ActionError as exc:
             # A pull request from a fork gets a read-only token. The verdict
             # still stands, and the step summary has it.
-            print(f"::warning title=Weir leak check::no PR comment: {exc}", flush=True)
+            title = GUARD_TITLE if specs else TITLE
+            print(f"::warning title={title}::no PR comment: {exc}", flush=True)
     if not result.passed:
-        title = TITLES.get(result.result, TITLE)
+        title = GUARD_TITLE if specs else TITLES.get(result.result, TITLE)
         print(f"::error title={title}::{result.result} (weir-run exit {code})", flush=True)
     return result.exit_code
 

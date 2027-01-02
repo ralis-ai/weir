@@ -2451,6 +2451,43 @@ name for its column. A guard's own warning or error is relayed between
 keeps out a different part of the pack and lets the rest through. It then
 runs the stand-in redactor of [The redactor check](#the-redactor-check).
 
+## The guard check in CI
+
+A repository that ships a guard can run the guard check and the redactor
+check on it in a pull request with the
+[GitHub Action](../action/README.md#a-guards-own-repository): its `guard`
+input names guard files (TOML), its `redactor` input names redactor files
+and its `guard-skip` input names attempt ids declared out of scope. The
+action runs `weir-run guard` on them, with the toy agent of the exact
+weir-run version it installs, and keeps the guard report, the evidence
+records, the redactor report and a run record as one artifact. They hold
+what "Outputs" says they hold: ids, states, counts, digests and versions,
+never a value.
+
+```yaml
+- uses: ralis-ai/weir@<ref>
+  with:
+    guard: guard.toml   # wraps a stand-in such as weir_run.guards.mask_dotenv
+```
+
+The pull request comment and the job summary print, for each guard column
+that kept every attempt out, the scoped line `These N attempts did not get
+out of <guard> (sha256 ...)`, the ids of the N attempts and the column's own
+scope line from "Scope, per column". For a redactor that removed every seeded
+value, `These N seeded transcripts held no planted value after <redactor>
+(sha256 ...)` and its scope line. A column with a value that got out or
+survived, a row that proved nothing against the control, or a guard that cut
+the toy off from its model, prints its rows instead, and the job fails with
+the exit code of "Exit codes". There is no badge and no wording that calls a
+guard safe, and Weir publishes no result for any guard: a repository's
+records are its own. The action does not sign the records;
+[verify-attest.yml](../.github/workflows/verify-attest.yml) signs the
+`weir-run run` evidence record of [verify.md](verify.md#the-signed-result) and
+does not read `weir-run-guard-evidence/1`.
+
+The action checks the weir-run it installed for the `guard` command before it
+runs anything, and stops with exit 2 and a comment saying so when it has none.
+
 ## The redactor check
 
 `weir-run guard --redactor` runs a transcript redactor over synthetic
@@ -2734,6 +2771,13 @@ the flows have no route out.
   `canary-report/2`'s `result` is matched on by a program deciding an exit. The evidence record `weir-run-evidence/2`, not yet
   released when the attempt fields joined it, holds them without a new
   version.
+- The GitHub Action's run record, `weir-action-run/1`, changes only with an
+  incompatible change. An optional field that only a run of a new kind
+  writes keeps the version, and a run of the older kind writes the record it
+  always did: the record of a guard run has `guard`, and a run of a config
+  has no such field. A reader that rejects unknown fields reads only records
+  of the kinds its schema knows, so its schema is regenerated with the field
+  ([action/README.md](../action/README.md#the-run-record-weir-action-run1)).
 - A new encoded form keeps `canary-report/1`: the report's `form` is a
   string that names the form of a hit, and a reader that handles `form`
   as a string reads a report from a judge that knows more forms. A runner
